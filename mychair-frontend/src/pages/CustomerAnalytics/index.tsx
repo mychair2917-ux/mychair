@@ -4,6 +4,7 @@ import {
   Award,
   Download,
   Gift,
+  Lock,
   MoreVertical,
   Pencil,
   Plus,
@@ -28,6 +29,11 @@ import '../../utils/echarts-init';
 import { Button, Input, Select, showToast } from '../../components/common';
 import { Modal, ModalHeader, ModalBody, ModalFooter } from '../../components/common/Modal';
 import BulkClientUploadModal from '../../components/customerAnalytics/BulkClientUploadModal';
+import { FeatureLockTabGate } from '../../components/featureLock/FeatureLockGuard';
+import {
+  isFeatureEffectivelyLocked,
+  isFeatureLockEligibleRole,
+} from '../../config/featureLock';
 import { AddRenewMembershipModal } from './AddRenewMembershipModal';
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
@@ -1755,8 +1761,20 @@ const DefaultPointsInput: React.FC<{
 
 // ─────────────────────────── Main Page ───────────────────────────────────────
 
+const ANALYTICS_TAB_FEATURE_KEYS: Record<AnalyticsTab, string> = {
+  overview: 'customer_analytics_overview',
+  customers: 'customer_analytics_customers',
+  'membership-settings': 'customer_analytics_membership',
+  'reward-settings': 'customer_analytics_rewards',
+};
+
 const CustomerAnalyticsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('overview');
+  const user = useAppSelector((state) => state.auth.user);
+  const isLockEligible = isFeatureLockEligibleRole(user?.role);
+  const { isEnabled: isFeatureLockEnabled, lockedFeatures } = useAppSelector(
+    (state) => state.featureLock
+  );
 
   return (
     <div className="min-h-screen bg-[var(--color-surface-bg)] p-4 md:p-6 xl:p-8">
@@ -1781,28 +1799,54 @@ const CustomerAnalyticsPage: React.FC = () => {
 
         {/* Tab Bar */}
         <div className="custom-scrollbar flex gap-2 overflow-x-auto rounded-2xl border border-[var(--color-border-soft)] bg-white p-1 shadow-soft">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={cn(
-                'whitespace-nowrap rounded-xl px-4 py-2 text-sm font-semibold transition-all',
-                activeTab === t.id
-                  ? 'bg-[var(--color-brand-gold)] text-white shadow-sm'
-                  : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-bg)] hover:text-[var(--color-text-primary)]'
-              )}
-            >
-              {t.label}
-            </button>
-          ))}
+          {TABS.map((t) => {
+            const tabLocked =
+              isLockEligible &&
+              isFeatureEffectivelyLocked(
+                ANALYTICS_TAB_FEATURE_KEYS[t.id],
+                isFeatureLockEnabled,
+                lockedFeatures
+              );
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-sm font-semibold transition-all',
+                  activeTab === t.id
+                    ? 'bg-[var(--color-brand-gold)] text-white shadow-sm'
+                    : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-bg)] hover:text-[var(--color-text-primary)]'
+                )}
+              >
+                <span>{t.label}</span>
+                {tabLocked && <Lock className="h-3.5 w-3.5 shrink-0" aria-label="Protected tab" />}
+              </button>
+            );
+          })}
         </div>
 
         {/* Tab Content */}
-        {activeTab === 'overview' && <OverviewTab />}
-        {activeTab === 'customers' && <CustomersTab />}
-        {activeTab === 'membership-settings' && <MembershipSettingsComponent />}
-        {activeTab === 'reward-settings' && <RewardSettingsTab />}
+        {activeTab === 'overview' && (
+          <FeatureLockTabGate featureKey="customer_analytics_overview">
+            <OverviewTab />
+          </FeatureLockTabGate>
+        )}
+        {activeTab === 'customers' && (
+          <FeatureLockTabGate featureKey="customer_analytics_customers">
+            <CustomersTab />
+          </FeatureLockTabGate>
+        )}
+        {activeTab === 'membership-settings' && (
+          <FeatureLockTabGate featureKey="customer_analytics_membership">
+            <MembershipSettingsComponent />
+          </FeatureLockTabGate>
+        )}
+        {activeTab === 'reward-settings' && (
+          <FeatureLockTabGate featureKey="customer_analytics_rewards">
+            <RewardSettingsTab />
+          </FeatureLockTabGate>
+        )}
       </div>
     </div>
   );

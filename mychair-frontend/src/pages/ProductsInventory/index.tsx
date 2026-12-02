@@ -6,6 +6,7 @@ import {
   Boxes,
   Download,
   Layers3,
+  Lock,
   PackagePlus,
   Sliders,
   TrendingDown,
@@ -15,6 +16,7 @@ import {
   Scissors,
   Plus,
   Minus,
+  Pencil,
 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 
@@ -32,6 +34,14 @@ import {
   ModalHeader,
 } from '../../components/common';
 import { isSuperAdmin } from '../../config/rbac';
+import {
+  isFeatureEffectivelyLocked,
+  isFeatureLockEligibleRole,
+} from '../../config/featureLock';
+import {
+  FeatureLockTabGate,
+  useFeatureLockAccess,
+} from '../../components/featureLock/FeatureLockGuard';
 import { useDebouncedSearch } from '../../hooks';
 import { useAppSelector } from '../../redux/hooks';
 import {
@@ -44,6 +54,7 @@ import {
   useGetInventoryOverviewQuery,
   useGetInventoryReportsQuery,
   useGetInventoryStocksQuery,
+  useUpdateInventoryStockMutation,
 } from '../../redux/slices/inventory/inventoryApi';
 import type { InventoryStockItem } from '../../redux/slices/inventory/Types';
 import { getApiErrorMessage } from '../../utils/apiErrors';
@@ -62,7 +73,18 @@ const tabs: Array<{ key: InventoryTab; label: string }> = [
   { key: 'reports', label: 'Reports' },
 ];
 
+const INVENTORY_TAB_FEATURE_KEYS: Record<InventoryTab, string> = {
+  overview: 'inventory_overview',
+  stocks: 'inventory_stocks',
+  purchase: 'inventory_purchase',
+  usage: 'inventory_usage',
+  reports: 'inventory_reports',
+};
+
 const categories = ['General', 'Shampoo', 'Wax', 'Color', 'Conditioner', 'Treatment', 'Retail'];
+
+const roundMoney = (value: number): number =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
 
 const emptyPurchase = {
   inventoryId: undefined as string | undefined,
@@ -126,15 +148,35 @@ const ProductsInventory: React.FC = () => {
   const [adjustItem, setAdjustItem] = useState<InventoryStockItem | null>(null);
   const [adjustQty, setAdjustQty] = useState<number>(1);
   const [adjustMode, setAdjustMode] = useState<'ADD' | 'DEDUCT'>('DEDUCT');
+  const [editingStock, setEditingStock] = useState<InventoryStockItem | null>(null);
+  const [editStockDraft, setEditStockDraft] = useState({
+    productName: '',
+    brandId: undefined as string | undefined,
+    brandName: '',
+    category: 'General',
+    productType: 'SELLING' as ProductTypeFilter,
+    buyingPrice: '',
+    sellingPrice: '',
+    minThreshold: '5',
+  });
   const [billFile, setBillFile] = useState<File | null>(null);
   const [reportStart, setReportStart] = useState('');
   const [reportEnd, setReportEnd] = useState('');
   const debouncedSearch = useDebouncedSearch(search, 300);
 
+  const isLockEligible = isFeatureLockEligibleRole(user?.role);
+  const { isEnabled: isFeatureLockEnabled, lockedFeatures } = useAppSelector(
+    (state) => state.featureLock
+  );
+  const { canRender: canAccessOverview } = useFeatureLockAccess('inventory_overview');
+  const { canRender: canAccessStocks } = useFeatureLockAccess('inventory_stocks');
+  const { canRender: canAccessReports } = useFeatureLockAccess('inventory_reports');
+  const { canRender: canAccessProducts } = useFeatureLockAccess('inventory_products');
+
   const skip = !salonId;
   const { data: overviewData, isLoading: isLoadingOverview } = useGetInventoryOverviewQuery(
     { salon_id: salonId || '' },
-    { skip }
+    { skip: skip || !canAccessOverview }
   );
   const { data: stocksData, isLoading: isLoadingStocks } = useGetInventoryStocksQuery(
     {
@@ -144,7 +186,11 @@ const ProductsInventory: React.FC = () => {
       brand: brandFilter || undefined,
       product_type: productType,
     },
-    { skip }
+    { skip: skip || !canAccessStocks }
+  );
+  const { data: allStocksData } = useGetInventoryStocksQuery(
+    { salon_id: salonId || '' },
+    { skip: skip || !canAccessStocks }
   );
   const { data: reportsData, isLoading: isLoadingReports } = useGetInventoryReportsQuery(
     {
@@ -155,7 +201,7 @@ const ProductsInventory: React.FC = () => {
       brand: brandFilter || undefined,
       product_type: productType,
     },
-    { skip }
+    { skip: skip || !canAccessReports }
   );
   const currentProductTypeQuery =
     activeTab === 'purchase' || isAddStockModalOpen
@@ -164,18 +210,20 @@ const ProductsInventory: React.FC = () => {
 
   const { data: productsData, isLoading: isLoadingProducts } = useGetSalonProductsQuery(
     { salon_id: salonId || '', product_type: currentProductTypeQuery },
-    { skip: !salonId }
+    { skip: !salonId || !canAccessProducts }
   );
   const { data: brandsData, isLoading: isLoadingBrands } = useGetBrandsQuery(
     salonId ? { salon_id: salonId } : undefined,
-    { skip }
+    { skip: skip || !canAccessProducts }
   );
 
   const [createPurchase, { isLoading: isCreatingPurchase }] = useCreateInventoryPurchaseMutation();
   const [createUse, { isLoading: isCreatingUse }] = useCreateInventoryUseMutation();
+  const [updateStockItem, { isLoading: isUpdatingStock }] = useUpdateInventoryStockMutation();
 
   const overview = overviewData?.data;
   const stocks = stocksData?.data ?? [];
+  const allStocks = allStocksData?.data ?? stocks;
   const reports = reportsData?.data;
   const productOptions = useMemo(
     () =>
@@ -227,45 +275,230 @@ const ProductsInventory: React.FC = () => {
     [overview]
   );
 
+  const findMatchingStock = (
+    targetProductId: string | undefined,
+    targetProductName: string | undefined,
+    targetBrandId: string | undefined | null,
+    targetBrandName: string | undefined | null,
+    targetType: string | undefined
+  ) =>
+    allStocks.find((s) => {
+      const sameType =
+        (s.product_type || 'SELLING').toUpperCase() ===
+        (targetType || 'SELLING').toUpperCase();
+      const sameProd = targetProductId
+        ? s.product_id === targetProductId
+        : Boolean(targetProductName) &&
+          s.product_name.trim().toLowerCase() === (targetProductName || '').trim().toLowerCase();
+      const normalizedTargetBrand = targetBrandId || null;
+      const normalizedStockBrand = s.brand_id || null;
+      const sameBrand =
+        normalizedTargetBrand !== null || normalizedStockBrand !== null
+          ? normalizedTargetBrand === normalizedStockBrand
+          : (s.brand_name || '').trim().toLowerCase() === (targetBrandName || '').trim().toLowerCase();
+      return sameType && sameProd && sameBrand;
+    });
+
   const updatePurchaseProduct = (value: string) => {
+    if (!value) {
+      setPurchaseDraft((current) => ({
+        ...current,
+        selectedSalonProductId: undefined,
+        inventoryId: undefined,
+        productName: '',
+        productId: undefined,
+        brandName: '',
+        brandId: undefined,
+        buyingPrice: '',
+        sellingPrice: '',
+      }));
+      return;
+    }
+
     const matched = (productsData?.data ?? []).find((p) => p.id === value);
-    const matchingStock = stocks.find(
-      (s) =>
-        (matched?.product_id && s.product_id === matched.product_id) ||
-        (matched?.product_name && s.product_name.toLowerCase() === matched.product_name.toLowerCase()) ||
-        (matched?.custom_product_name && s.product_name.toLowerCase() === matched.custom_product_name.toLowerCase())
-    );
+    const matchedBaseName = matched?.base_product_name || matched?.custom_product_name || matched?.product_name;
+    const matchedBrandName = matched?.brand_name || matched?.custom_brand_name || '';
+    const matchingStock = matched
+      ? findMatchingStock(
+          matched.product_id || undefined,
+          matchedBaseName,
+          matched.brand_id || null,
+          matchedBrandName,
+          matched.product_type || purchaseDraft.productType
+        )
+      : undefined;
+
     setPurchaseDraft((current) => ({
       ...current,
       selectedSalonProductId: matched?.id,
       inventoryId: matchingStock?.id,
-      productName: matched?.base_product_name || matched?.custom_product_name || matched?.product_name || value,
+      productName: matchedBaseName || value,
       productId: matched?.product_id || undefined,
-      brandName: matched?.brand_name || matched?.custom_brand_name || current.brandName,
+      brandName: matchedBrandName,
       brandId: matched?.brand_id || undefined,
-      buyingPrice: matchingStock?.buying_price ? String(matchingStock.buying_price) : (matched?.price ? String(matched.price) : current.buyingPrice),
-      sellingPrice: matched?.price ? String(matched.price) : current.sellingPrice,
+      buyingPrice:
+        matchingStock && matchingStock.buying_price !== undefined && matchingStock.buying_price !== null
+          ? String(matchingStock.buying_price)
+          : '',
+      sellingPrice:
+        matched?.price !== undefined && matched?.price !== null
+          ? String(matched.price)
+          : matchingStock && matchingStock.selling_price !== undefined && matchingStock.selling_price !== null
+            ? String(matchingStock.selling_price)
+            : '',
       productType: (matched?.product_type as ProductTypeFilter) || current.productType,
       category: matchingStock?.category || current.category,
-      minThreshold: matchingStock?.min_threshold ? String(matchingStock.min_threshold) : current.minThreshold,
+      minThreshold:
+        matchingStock?.min_threshold !== undefined && matchingStock?.min_threshold !== null
+          ? String(matchingStock.min_threshold)
+          : current.minThreshold,
     }));
   };
 
   const updatePurchaseBrand = (value: string) => {
-    const matched = brandOptions.find((option) => option.value === value);
-    setPurchaseDraft((current) => ({
-      ...current,
-      brandName: matched?.label ?? value,
-      brandId: matched?.value,
-    }));
+    if (!value) {
+      setPurchaseDraft((current) => ({
+        ...current,
+        brandName: '',
+        brandId: undefined,
+        inventoryId: undefined,
+        selectedSalonProductId: undefined,
+      }));
+      return;
+    }
+
+    const matchedBrand = brandOptions.find((option) => option.value === value);
+    const nextBrandName = matchedBrand?.label ?? value;
+    const nextBrandId = matchedBrand?.value;
+
+    setPurchaseDraft((current) => {
+      const matchingStock = current.productId || current.productName
+        ? findMatchingStock(
+            current.productId,
+            current.productName,
+            nextBrandId || null,
+            nextBrandName,
+            current.productType
+          )
+        : undefined;
+      const matchingSalonProd = (productsData?.data ?? []).find(
+        (p) =>
+          (current.productId ? p.product_id === current.productId : false) &&
+          (p.brand_id || null) === (nextBrandId || null)
+      );
+      return {
+        ...current,
+        brandName: nextBrandName,
+        brandId: nextBrandId,
+        inventoryId: matchingStock?.id,
+        selectedSalonProductId: matchingSalonProd?.id,
+        ...(matchingStock
+          ? {
+              buyingPrice: String(matchingStock.buying_price),
+              sellingPrice: String(matchingStock.selling_price),
+              category: matchingStock.category,
+              minThreshold: String(matchingStock.min_threshold),
+            }
+          : {}),
+      };
+    });
   };
 
-  const isExistingProduct = Boolean(
-    purchaseDraft.selectedSalonProductId ||
-    purchaseDraft.productId ||
-    purchaseDraft.inventoryId
-  );
-  const showSellingPrice = purchaseDraft.productType === 'SELLING' && !isExistingProduct;
+  const updatePurchaseProductType = (nextType: ProductTypeFilter) => {
+    setPurchaseDraft((current) => {
+      if (current.productType === nextType) return current;
+      return {
+        ...emptyPurchase,
+        productType: nextType,
+        quantity: current.quantity || '1',
+        category: current.category || 'General',
+        minThreshold: current.minThreshold || '5',
+        notes: current.notes || '',
+      };
+    });
+  };
+
+  const handleOpenEditStock = (row: InventoryStockItem) => {
+    setEditingStock(row);
+    setEditStockDraft({
+      productName: row.product_name || '',
+      brandId: row.brand_id || undefined,
+      brandName: row.brand_name || '',
+      category: row.category || 'General',
+      productType: (
+        (row.product_type || productType).toUpperCase() === 'SERVICE' ? 'SERVICE' : 'SELLING'
+      ) as ProductTypeFilter,
+      buyingPrice:
+        row.buying_price !== undefined && row.buying_price !== null
+          ? String(row.buying_price)
+          : '0',
+      sellingPrice:
+        row.selling_price !== undefined && row.selling_price !== null
+          ? String(row.selling_price)
+          : '0',
+      minThreshold:
+        row.min_threshold !== undefined && row.min_threshold !== null
+          ? String(row.min_threshold)
+          : '5',
+    });
+  };
+
+  const handleUpdateStock = async () => {
+    if (!salonId || !editingStock) return;
+    const productName = editStockDraft.productName.trim();
+    const brandName = editStockDraft.brandName.trim();
+    const buyingRaw = String(editStockDraft.buyingPrice ?? '').trim();
+    const sellingRaw = String(editStockDraft.sellingPrice ?? '').trim();
+    const buyingPrice = Number(buyingRaw);
+    const isSellingType = editStockDraft.productType === 'SELLING';
+    const sellingPrice = sellingRaw === '' && !isSellingType ? 0 : Number(sellingRaw);
+    const minThreshold = Number(editStockDraft.minThreshold === '' ? 0 : editStockDraft.minThreshold);
+
+    if (!productName) {
+      showToast('warning', 'Product name is required');
+      return;
+    }
+    if (buyingRaw === '' || !Number.isFinite(buyingPrice) || buyingPrice < 0) {
+      showToast('warning', 'Please enter a valid non-negative Buying Price');
+      return;
+    }
+    if (isSellingType) {
+      if (sellingRaw === '' || !Number.isFinite(sellingPrice) || sellingPrice <= 0) {
+        showToast('warning', 'Selling price must be strictly greater than ₹0 for selling products');
+        return;
+      }
+    } else if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+      showToast('warning', 'Please enter a valid non-negative Selling Price');
+      return;
+    }
+    if (!Number.isFinite(minThreshold) || minThreshold < 0 || !Number.isInteger(minThreshold)) {
+      showToast('warning', 'Low Stock Alert Level must be a non-negative whole number');
+      return;
+    }
+
+    try {
+      const response = await updateStockItem({
+        id: editingStock.id,
+        salon_id: salonId,
+        body: {
+          product_name: productName,
+          brand_id: editStockDraft.brandId || null,
+          custom_brand_name: !editStockDraft.brandId ? brandName || null : null,
+          category: editStockDraft.category || 'General',
+          product_type: editStockDraft.productType,
+          buying_price: roundMoney(buyingPrice),
+          selling_price: roundMoney(sellingPrice),
+          min_threshold: minThreshold,
+        },
+      }).unwrap();
+      if (response.success) {
+        showToast('success', response.message || 'Stock item updated successfully');
+        setEditingStock(null);
+      }
+    } catch (err: unknown) {
+      showToast('error', getApiErrorMessage(err, 'Failed to update stock item'));
+    }
+  };
 
   const handleQuickDeduct = async (stockItem: InventoryStockItem, qty = 1) => {
     if (!salonId) return;
@@ -329,29 +562,33 @@ const ProductsInventory: React.FC = () => {
     const productName = purchaseDraft.productName.trim();
     const brandName = purchaseDraft.brandName.trim();
     const quantity = Number(purchaseDraft.quantity);
-    const buyingPrice = Number(purchaseDraft.buyingPrice);
-    const sellingPrice = Number(purchaseDraft.sellingPrice);
+    const buyingPriceRaw = String(purchaseDraft.buyingPrice ?? '').trim();
+    const sellingPriceRaw = String(purchaseDraft.sellingPrice ?? '').trim();
+    const buyingPrice = Number(buyingPriceRaw);
+    const sellingPrice = Number(sellingPriceRaw);
     const minThreshold = Number(purchaseDraft.minThreshold || 0);
-    const isNewProduct =
-      !purchaseDraft.productId &&
-      !purchaseDraft.selectedSalonProductId &&
-      !purchaseDraft.inventoryId &&
-      Boolean(productName);
     const isSellingType = purchaseDraft.productType === 'SELLING';
 
-    if (!productName || !quantity || quantity <= 0 || Number.isNaN(quantity)) {
-      showToast('warning', 'Select a product and enter a valid quantity');
+    if (!productName) {
+      showToast('warning', 'Select or enter a product name');
       return;
     }
-    if (!purchaseDraft.buyingPrice.toString().trim() || Number.isNaN(buyingPrice) || buyingPrice < 0) {
+    if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isInteger(quantity)) {
+      showToast('warning', 'Please enter a valid whole number quantity');
+      return;
+    }
+    if (buyingPriceRaw === '' || !Number.isFinite(buyingPrice) || buyingPrice < 0) {
       showToast('warning', 'Please enter a valid Buying Price');
       return;
     }
-    if (isSellingType && isNewProduct) {
-      if (!purchaseDraft.sellingPrice.toString().trim() || Number.isNaN(sellingPrice) || sellingPrice <= 0) {
-        showToast('warning', 'Please enter a valid Selling Price for the new selling product');
+    if (isSellingType) {
+      if (sellingPriceRaw === '' || !Number.isFinite(sellingPrice) || sellingPrice <= 0) {
+        showToast('warning', 'Please enter a valid Selling Price greater than ₹0');
         return;
       }
+    } else if (sellingPriceRaw !== '' && (!Number.isFinite(sellingPrice) || sellingPrice < 0)) {
+      showToast('warning', 'Please enter a valid Selling Price (0 or greater)');
+      return;
     }
 
     try {
@@ -374,10 +611,8 @@ const ProductsInventory: React.FC = () => {
               ? { brand_id: purchaseDraft.brandId }
               : { custom_brand_name: brandName }
             : {}),
-          buying_price: buyingPrice,
-          ...(isSellingType && (sellingPrice > 0 || isNewProduct) && !Number.isNaN(sellingPrice)
-            ? { selling_price: sellingPrice }
-            : {}),
+          buying_price: roundMoney(buyingPrice),
+          ...(sellingPriceRaw !== '' ? { selling_price: roundMoney(sellingPrice) } : {}),
           quantity,
           category: purchaseDraft.category,
           product_type: purchaseDraft.productType,
@@ -392,7 +627,7 @@ const ProductsInventory: React.FC = () => {
             ? `Inventory purchase recorded and bill "${billFile.name}" submitted successfully!`
             : response.message || 'Inventory purchase recorded'
         );
-        setPurchaseDraft({ ...emptyPurchase, productType });
+        setPurchaseDraft({ ...emptyPurchase, productType: purchaseDraft.productType });
         setBillFile(null);
         setIsAddStockModalOpen(false);
       }
@@ -530,7 +765,7 @@ const ProductsInventory: React.FC = () => {
             type="button"
             onClick={() => {
               setProductType('SELLING');
-              setPurchaseDraft((current) => ({ ...current, productType: 'SELLING' }));
+              updatePurchaseProductType('SELLING');
             }}
             className={cn(
               'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition',
@@ -546,7 +781,7 @@ const ProductsInventory: React.FC = () => {
             type="button"
             onClick={() => {
               setProductType('SERVICE');
-              setPurchaseDraft((current) => ({ ...current, productType: 'SERVICE' }));
+              updatePurchaseProductType('SERVICE');
             }}
             className={cn(
               'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition',
@@ -570,26 +805,37 @@ const ProductsInventory: React.FC = () => {
       </div>
 
       <div className="mb-6 flex flex-wrap gap-3">
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key)}
-            className={cn(
-              'inline-flex items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-medium transition',
-              activeTab === tab.key
-                ? 'border-[var(--color-brand-gold)] bg-[var(--color-brand-gold)] text-white shadow-sm'
-                : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900'
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
+        {tabs.map((tab) => {
+          const tabLocked =
+            isLockEligible &&
+            isFeatureEffectivelyLocked(
+              INVENTORY_TAB_FEATURE_KEYS[tab.key],
+              isFeatureLockEnabled,
+              lockedFeatures
+            );
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={cn(
+                'inline-flex items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-medium transition',
+                activeTab === tab.key
+                  ? 'border-[var(--color-brand-gold)] bg-[var(--color-brand-gold)] text-white shadow-sm'
+                  : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900'
+              )}
+            >
+              <span>{tab.label}</span>
+              {tabLocked && <Lock className="h-3.5 w-3.5 shrink-0" aria-label="Protected tab" />}
+            </button>
+          );
+        })}
       </div>
 
       <div className="space-y-6">
 
       {activeTab === 'overview' && (
+        <FeatureLockTabGate featureKey="inventory_overview">
         <div className="space-y-6">
           <div className="grid gap-4 md:grid-cols-4">
             <MetricCard
@@ -665,15 +911,17 @@ const ProductsInventory: React.FC = () => {
             </div>
           </div>
         </div>
+        </FeatureLockTabGate>
       )}
 
       {activeTab === 'stocks' && (
+        <FeatureLockTabGate featureKey="inventory_stocks">
         <CommonTable
           data={stocks}
           rowKey="id"
           loading={isLoadingStocks}
           title={`${productType === 'SELLING' ? 'Selling Products' : 'Service Products'} Stock`}
-          subtitle={`Track ${productType === 'SELLING' ? 'retail selling products' : 'in-salon service products'} by brand and category. Use + and - for quick quantity adjustments.`}
+          subtitle={`Track ${productType === 'SELLING' ? 'retail selling products' : 'in-salon service products'} by brand and category.`}
           enableGlobalSearch={false}
           filters={
             <div className="flex flex-col gap-3 w-full sm:flex-row sm:items-center">
@@ -722,38 +970,18 @@ const ProductsInventory: React.FC = () => {
             { key: 'category', header: 'Category', accessor: 'category', sortable: true },
             {
               key: 'stock_quantity',
-              header: 'Current Stock (+ / -)',
+              header: 'Current Stock',
               render: (row) => (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={row.stock_quantity <= 0 || isCreatingUse}
-                    onClick={() => handleQuickDeduct(row, 1)}
-                    title="Quick Deduct 1 unit"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-700 transition hover:bg-red-100 disabled:opacity-40"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span
-                    className={cn(
-                      'tabular-nums font-bold min-w-[2.5rem] text-center px-1 text-sm',
-                      row.stock_quantity <= 0
-                        ? 'rounded-md bg-red-100 px-2 py-0.5 text-xs text-red-800 border border-red-200 font-semibold'
-                        : 'text-gray-900'
-                    )}
-                  >
-                    {row.stock_quantity}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isCreatingPurchase}
-                    onClick={() => handleQuickAdd(row, 1)}
-                    title="Quick Add 1 unit"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-40"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <span
+                  className={cn(
+                    'tabular-nums font-bold text-sm',
+                    row.stock_quantity <= 0
+                      ? 'rounded-md bg-red-100 px-2 py-0.5 text-xs text-red-800 border border-red-200 font-semibold'
+                      : 'text-gray-900'
+                  )}
+                >
+                  {row.stock_quantity}
+                </span>
               ),
               sortable: true,
             },
@@ -770,6 +998,12 @@ const ProductsInventory: React.FC = () => {
           ]}
           actions={[
             {
+              type: 'edit',
+              label: 'Edit',
+              icon: <Pencil className="h-4 w-4" />,
+              onClick: handleOpenEditStock,
+            },
+            {
               type: 'custom',
               label: 'Deduct (-1)',
               icon: <Minus className="h-4 w-4" />,
@@ -780,22 +1014,35 @@ const ProductsInventory: React.FC = () => {
               label: 'Add Stock',
               icon: <Plus className="h-4 w-4" />,
               onClick: (row) => {
-                const matchedProduct = (productsData?.data ?? []).find(
-                  (p) =>
-                    (row.product_id && p.product_id === row.product_id) ||
-                    p.product_name.toLowerCase() === row.product_name.toLowerCase()
-                );
+                const matchedProduct = (productsData?.data ?? []).find((p) => {
+                  const sameProd = row.product_id
+                    ? p.product_id === row.product_id
+                    : p.product_name.toLowerCase() === row.product_name.toLowerCase();
+                  const rowBrandId = row.brand_id || null;
+                  const pBrandId = p.brand_id || null;
+                  return sameProd && rowBrandId === pBrandId;
+                });
                 setPurchaseDraft({
                   ...emptyPurchase,
-                  productType,
+                  productType: (
+                    (row.product_type || productType).toUpperCase() === 'SERVICE'
+                      ? 'SERVICE'
+                      : 'SELLING'
+                  ) as ProductTypeFilter,
                   inventoryId: row.id,
                   selectedSalonProductId: matchedProduct?.id,
                   productId: row.product_id,
                   productName: row.product_name,
                   brandId: row.brand_id || undefined,
                   brandName: row.brand_name || '',
-                  buyingPrice: String(row.buying_price),
-                  sellingPrice: String(row.selling_price || ''),
+                  buyingPrice:
+                    row.buying_price !== undefined && row.buying_price !== null
+                      ? String(row.buying_price)
+                      : '0',
+                  sellingPrice:
+                    row.selling_price !== undefined && row.selling_price !== null
+                      ? String(row.selling_price)
+                      : '',
                   category: row.category,
                   minThreshold: String(row.min_threshold),
                   quantity: '1',
@@ -818,9 +1065,11 @@ const ProductsInventory: React.FC = () => {
           emptyTitle={`No ${productType === 'SELLING' ? 'selling' : 'service'} products found`}
           emptyDescription="Use the + Add Stock button above to create products, brands, and stock records."
         />
+        </FeatureLockTabGate>
       )}
 
       {activeTab === 'purchase' && (
+        <FeatureLockTabGate featureKey="inventory_purchase">
         <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
           <h2 className="text-lg font-semibold text-gray-900">Purchase entry</h2>
           <p className="mt-1 text-sm text-gray-500">
@@ -837,12 +1086,7 @@ const ProductsInventory: React.FC = () => {
                     { value: 'SERVICE', label: 'Service Product' },
                   ]}
                   value={purchaseDraft.productType}
-                  onChange={(value) =>
-                    setPurchaseDraft((current) => ({
-                      ...current,
-                      productType: String(value) as ProductTypeFilter,
-                    }))
-                  }
+                  onChange={(value) => updatePurchaseProductType(String(value) as ProductTypeFilter)}
                   searchable={false}
                   clearable={false}
                 />
@@ -876,13 +1120,19 @@ const ProductsInventory: React.FC = () => {
                   placeholder="Or type new product"
                   value={purchaseDraft.productName}
                   onChange={(event) =>
-                    setPurchaseDraft((current) => ({
-                      ...current,
-                      productName: event.target.value,
-                      productId: undefined,
-                      selectedSalonProductId: undefined,
-                      inventoryId: undefined,
-                    }))
+                    setPurchaseDraft((current) => {
+                      const hadSelected = Boolean(
+                        current.selectedSalonProductId || current.productId || current.inventoryId
+                      );
+                      return {
+                        ...current,
+                        productName: event.target.value,
+                        productId: undefined,
+                        selectedSalonProductId: undefined,
+                        inventoryId: undefined,
+                        ...(hadSelected ? { buyingPrice: '', sellingPrice: '' } : {}),
+                      };
+                    })
                   }
                 />
               </FormField>
@@ -905,6 +1155,8 @@ const ProductsInventory: React.FC = () => {
                         ...current,
                         brandName: event.target.value,
                         brandId: undefined,
+                        inventoryId: undefined,
+                        selectedSalonProductId: undefined,
                       }))
                     }
                   />
@@ -922,13 +1174,14 @@ const ProductsInventory: React.FC = () => {
               </FormField>
             </div>
 
-            {/* Row 3: Buying Price, Selling Price (if new selling product), Quantity & Low Stock Alert Level */}
-            <div className={cn('grid gap-4', showSellingPrice ? 'grid-cols-1 md:grid-cols-4' : 'grid-cols-1 md:grid-cols-3')}>
+            {/* Row 3: Buying Price, Selling Price, Quantity & Low Stock Alert Level */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
               <FormField label="Buying Price" name="buyingPrice" required>
                 <Input
                   type="number"
                   min="0"
                   step="0.01"
+                  placeholder="e.g. 150.00"
                   value={purchaseDraft.buyingPrice}
                   onChange={(event) =>
                     setPurchaseDraft((current) => ({ ...current, buyingPrice: event.target.value }))
@@ -936,20 +1189,22 @@ const ProductsInventory: React.FC = () => {
                 />
               </FormField>
 
-              {showSellingPrice && (
-                <FormField label="Selling Price" name="sellingPrice" required>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="e.g. 25.00"
-                    value={purchaseDraft.sellingPrice}
-                    onChange={(event) =>
-                      setPurchaseDraft((current) => ({ ...current, sellingPrice: event.target.value }))
-                    }
-                  />
-                </FormField>
-              )}
+              <FormField
+                label="Selling Price"
+                name="sellingPrice"
+                required={purchaseDraft.productType === 'SELLING'}
+              >
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder={purchaseDraft.productType === 'SELLING' ? 'e.g. 250.00' : 'Optional (e.g. 0.00)'}
+                  value={purchaseDraft.sellingPrice}
+                  onChange={(event) =>
+                    setPurchaseDraft((current) => ({ ...current, sellingPrice: event.target.value }))
+                  }
+                />
+              </FormField>
 
               <FormField label="Quantity" name="quantity" required>
                 <div className="flex items-center gap-2">
@@ -1021,8 +1276,18 @@ const ProductsInventory: React.FC = () => {
               Preview:{' '}
               <span className="font-semibold text-[var(--color-text-primary)]">
                 {purchaseDraft.productName.trim()}
-                {purchaseDraft.brandName.trim() ? ` (${purchaseDraft.brandName.trim()})` : ''} -{' '}
-                {formatCurrency(Number(purchaseDraft.buyingPrice || 0))}{' '}
+                {purchaseDraft.brandName.trim() ? ` (${purchaseDraft.brandName.trim()})` : ''} — Buy:{' '}
+                {formatCurrency(roundMoney(Number(purchaseDraft.buyingPrice || 0)))} ×{' '}
+                {Math.max(1, Number(purchaseDraft.quantity || 1))} ={' '}
+                {formatCurrency(
+                  roundMoney(
+                    (Number(purchaseDraft.buyingPrice) || 0) *
+                      Math.max(1, Number(purchaseDraft.quantity) || 1)
+                  )
+                )}
+                {String(purchaseDraft.sellingPrice ?? '').trim() !== ''
+                  ? ` | Sell: ${formatCurrency(roundMoney(Number(purchaseDraft.sellingPrice || 0)))}`
+                  : ''}{' '}
                 <span className="text-xs font-medium text-gray-500">
                   ({purchaseDraft.productType === 'SELLING' ? 'Selling Product' : 'Service Product'})
                 </span>
@@ -1035,9 +1300,11 @@ const ProductsInventory: React.FC = () => {
             </Button>
           </div>
         </div>
+        </FeatureLockTabGate>
       )}
 
       {activeTab === 'usage' && (
+        <FeatureLockTabGate featureKey="inventory_usage">
         <div className="grid gap-6 lg:grid-cols-[0.9fr_1.1fr]">
           <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
             <h2 className="text-lg font-semibold text-gray-900">Usage & Sales</h2>
@@ -1222,9 +1489,11 @@ const ProductsInventory: React.FC = () => {
             ]}
           />
         </div>
+        </FeatureLockTabGate>
       )}
 
       {activeTab === 'reports' && (
+        <FeatureLockTabGate featureKey="inventory_reports">
         <div className="space-y-6">
           <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
             <div className="grid gap-3 md:grid-cols-[1fr_1fr_1fr_1fr_auto]">
@@ -1294,6 +1563,7 @@ const ProductsInventory: React.FC = () => {
             </div>
           </div>
         </div>
+        </FeatureLockTabGate>
       )}
 
       {/* Quick Quantity Adjust Modal (+ / -) */}
@@ -1396,10 +1666,15 @@ const ProductsInventory: React.FC = () => {
       </Modal>
 
       {/* Add Stock Modal */}
-      <Modal open={isAddStockModalOpen} onClose={() => {
-        setIsAddStockModalOpen(false);
-        setBillFile(null);
-      }}>
+      <Modal
+        open={isAddStockModalOpen}
+        size="2xl"
+        isShowIcon
+        onClose={() => {
+          setIsAddStockModalOpen(false);
+          setBillFile(null);
+        }}
+      >
         <ModalHeader>
           {purchaseDraft.productType === 'SELLING'
             ? 'Add Selling Product Stock'
@@ -1420,12 +1695,7 @@ const ProductsInventory: React.FC = () => {
                     { value: 'SERVICE', label: 'Service Product' },
                   ]}
                   value={purchaseDraft.productType}
-                  onChange={(value) =>
-                    setPurchaseDraft((current) => ({
-                      ...current,
-                      productType: String(value) as ProductTypeFilter,
-                    }))
-                  }
+                  onChange={(value) => updatePurchaseProductType(String(value) as ProductTypeFilter)}
                   searchable={false}
                   clearable={false}
                 />
@@ -1459,13 +1729,19 @@ const ProductsInventory: React.FC = () => {
                   placeholder="Or type new product name"
                   value={purchaseDraft.productName}
                   onChange={(event) =>
-                    setPurchaseDraft((current) => ({
-                      ...current,
-                      productName: event.target.value,
-                      productId: undefined,
-                      selectedSalonProductId: undefined,
-                      inventoryId: undefined,
-                    }))
+                    setPurchaseDraft((current) => {
+                      const hadSelected = Boolean(
+                        current.selectedSalonProductId || current.productId || current.inventoryId
+                      );
+                      return {
+                        ...current,
+                        productName: event.target.value,
+                        productId: undefined,
+                        selectedSalonProductId: undefined,
+                        inventoryId: undefined,
+                        ...(hadSelected ? { buyingPrice: '', sellingPrice: '' } : {}),
+                      };
+                    })
                   }
                 />
               </FormField>
@@ -1488,6 +1764,8 @@ const ProductsInventory: React.FC = () => {
                         ...current,
                         brandName: event.target.value,
                         brandId: undefined,
+                        inventoryId: undefined,
+                        selectedSalonProductId: undefined,
                       }))
                     }
                   />
@@ -1505,13 +1783,14 @@ const ProductsInventory: React.FC = () => {
               </FormField>
             </div>
 
-            {/* Row 3: Buying Price, Selling Price (if new selling product), Quantity & Low Stock Alert Level */}
-            <div className={cn('grid gap-4', showSellingPrice ? 'sm:grid-cols-2 md:grid-cols-4' : 'sm:grid-cols-3')}>
+            {/* Row 3: Buying Price, Selling Price, Quantity & Low Stock Alert Level */}
+            <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-4">
               <FormField label="Buying Price" name="buyingPrice" required>
                 <Input
                   type="number"
                   min="0"
                   step="0.01"
+                  placeholder="e.g. 150.00"
                   value={purchaseDraft.buyingPrice}
                   onChange={(event) =>
                     setPurchaseDraft((current) => ({ ...current, buyingPrice: event.target.value }))
@@ -1519,20 +1798,22 @@ const ProductsInventory: React.FC = () => {
                 />
               </FormField>
 
-              {showSellingPrice && (
-                <FormField label="Selling Price" name="sellingPrice" required>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="e.g. 25.00"
-                    value={purchaseDraft.sellingPrice}
-                    onChange={(event) =>
-                      setPurchaseDraft((current) => ({ ...current, sellingPrice: event.target.value }))
-                    }
-                  />
-                </FormField>
-              )}
+              <FormField
+                label="Selling Price"
+                name="sellingPrice"
+                required={purchaseDraft.productType === 'SELLING'}
+              >
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder={purchaseDraft.productType === 'SELLING' ? 'e.g. 250.00' : 'Optional (e.g. 0.00)'}
+                  value={purchaseDraft.sellingPrice}
+                  onChange={(event) =>
+                    setPurchaseDraft((current) => ({ ...current, sellingPrice: event.target.value }))
+                  }
+                />
+              </FormField>
 
               <FormField label="Quantity" name="quantity" required>
                 <div className="flex items-center gap-2">
@@ -1645,8 +1926,18 @@ const ProductsInventory: React.FC = () => {
                 Preview:{' '}
                 <span className="font-semibold text-[var(--color-text-primary)]">
                   {purchaseDraft.productName.trim()}
-                  {purchaseDraft.brandName.trim() ? ` (${purchaseDraft.brandName.trim()})` : ''} -{' '}
-                  {formatCurrency(Number(purchaseDraft.buyingPrice || 0))}{' '}
+                  {purchaseDraft.brandName.trim() ? ` (${purchaseDraft.brandName.trim()})` : ''} — Buy:{' '}
+                  {formatCurrency(roundMoney(Number(purchaseDraft.buyingPrice || 0)))} ×{' '}
+                  {Math.max(1, Number(purchaseDraft.quantity || 1))} ={' '}
+                  {formatCurrency(
+                    roundMoney(
+                      (Number(purchaseDraft.buyingPrice) || 0) *
+                        Math.max(1, Number(purchaseDraft.quantity) || 1)
+                    )
+                  )}
+                  {String(purchaseDraft.sellingPrice ?? '').trim() !== ''
+                    ? ` | Sell: ${formatCurrency(roundMoney(Number(purchaseDraft.sellingPrice || 0)))}`
+                    : ''}{' '}
                   <span className="text-xs font-medium text-gray-500">
                     ({purchaseDraft.productType === 'SELLING' ? 'Selling Product' : 'Service Product'})
                   </span>
@@ -1673,6 +1964,190 @@ const ProductsInventory: React.FC = () => {
               isLoading={isCreatingPurchase}
             >
               Record Purchase
+            </Button>
+          </div>
+        </ModalFooter>
+      </Modal>
+
+      {/* Edit Stock Item Modal */}
+      <Modal open={!!editingStock} size="2xl" isShowIcon onClose={() => setEditingStock(null)}>
+        <ModalHeader>
+          Edit {editStockDraft.productType === 'SELLING' ? 'Selling' : 'Service'} Product
+        </ModalHeader>
+        <ModalBody>
+          <div className="space-y-4 py-2">
+            <div className="flex items-center justify-between rounded-2xl border border-gray-200 bg-gray-50 p-4">
+              <div>
+                <p className="text-xs text-gray-500">Current Stock (Preserved)</p>
+                <p className="text-xl font-bold text-gray-900">
+                  {editingStock?.stock_quantity ?? 0}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-xs text-gray-500">Total Stock Value</p>
+                <p className="text-sm font-semibold text-gray-900">
+                  {formatCurrency(
+                    roundMoney(
+                      (editingStock?.stock_quantity ?? 0) *
+                        (Number(editStockDraft.buyingPrice) || 0)
+                    )
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField label="Product Type" name="editProductType" required>
+                <CommonDropdown
+                  options={[
+                    { value: 'SELLING', label: 'Selling Product' },
+                    { value: 'SERVICE', label: 'Service Product' },
+                  ]}
+                  value={editStockDraft.productType}
+                  onChange={(value) =>
+                    setEditStockDraft((current) => ({
+                      ...current,
+                      productType: String(value) as ProductTypeFilter,
+                    }))
+                  }
+                  searchable={false}
+                  clearable={false}
+                />
+              </FormField>
+
+              <FormField label="Category" name="editCategory" required>
+                <CommonDropdown
+                  options={Array.from(
+                    new Set([...categories, ...(editStockDraft.category ? [editStockDraft.category] : [])])
+                  ).map((category) => ({ value: category, label: category }))}
+                  value={editStockDraft.category}
+                  onChange={(value) =>
+                    setEditStockDraft((current) => ({ ...current, category: String(value) }))
+                  }
+                  searchable={false}
+                  clearable={false}
+                />
+              </FormField>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField label="Product Name" name="editProductName" required>
+                <Input
+                  id="editProductName"
+                  placeholder="Enter product name"
+                  value={editStockDraft.productName}
+                  onChange={(event) =>
+                    setEditStockDraft((current) => ({
+                      ...current,
+                      productName: event.target.value,
+                    }))
+                  }
+                />
+              </FormField>
+
+              <FormField label="Brand" name="editBrandName">
+                <div className="space-y-2">
+                  <CommonDropdown
+                    options={brandOptions}
+                    value={editStockDraft.brandId}
+                    onChange={(value) => {
+                      const strVal = String(value);
+                      if (!strVal) {
+                        setEditStockDraft((current) => ({
+                          ...current,
+                          brandId: undefined,
+                          brandName: '',
+                        }));
+                        return;
+                      }
+                      const matched = brandOptions.find((option) => option.value === strVal);
+                      setEditStockDraft((current) => ({
+                        ...current,
+                        brandId: matched?.value,
+                        brandName: matched?.label ?? strVal,
+                      }));
+                    }}
+                    placeholder="Select brand (optional)"
+                    searchable
+                    loading={isLoadingBrands}
+                  />
+                  <Input
+                    id="editBrandName"
+                    placeholder="Or type brand name"
+                    value={editStockDraft.brandName}
+                    onChange={(event) =>
+                      setEditStockDraft((current) => ({
+                        ...current,
+                        brandName: event.target.value,
+                        brandId: undefined,
+                      }))
+                    }
+                  />
+                </div>
+              </FormField>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <FormField label="Buying Price" name="editBuyingPrice" required>
+                <Input
+                  id="editBuyingPrice"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editStockDraft.buyingPrice}
+                  onChange={(event) =>
+                    setEditStockDraft((current) => ({
+                      ...current,
+                      buyingPrice: event.target.value,
+                    }))
+                  }
+                />
+              </FormField>
+
+              <FormField
+                label="Selling Price"
+                name="editSellingPrice"
+                required={editStockDraft.productType === 'SELLING'}
+              >
+                <Input
+                  id="editSellingPrice"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editStockDraft.sellingPrice}
+                  onChange={(event) =>
+                    setEditStockDraft((current) => ({
+                      ...current,
+                      sellingPrice: event.target.value,
+                    }))
+                  }
+                />
+              </FormField>
+
+              <FormField label="Low Stock Alert Level" name="editMinThreshold">
+                <Input
+                  id="editMinThreshold"
+                  type="number"
+                  min="0"
+                  value={editStockDraft.minThreshold}
+                  onChange={(event) =>
+                    setEditStockDraft((current) => ({
+                      ...current,
+                      minThreshold: event.target.value,
+                    }))
+                  }
+                />
+              </FormField>
+            </div>
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <div className="flex justify-end gap-3">
+            <Button variant="outline" type="button" onClick={() => setEditingStock(null)}>
+              Cancel
+            </Button>
+            <Button onClick={handleUpdateStock} isLoading={isUpdatingStock}>
+              Save Changes
             </Button>
           </div>
         </ModalFooter>

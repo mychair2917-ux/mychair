@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Search, Shield } from 'lucide-react';
 
+import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import PermissionToggle from '../../components/permissions/PermissionToggle';
 import { Button, CommonCard, Input, showToast } from '../../components/common';
 import { ROLES } from '../../constants';
@@ -38,7 +39,10 @@ const RolesPermissions: React.FC = () => {
   const registry = registryRes?.data ?? [];
 
   const { data: roleRes, isLoading: roleLoading } = useGetRolePermissionsQuery(activeRoleTab);
-  const { data: employeesRes } = useListEmployeesQuery();
+  const { canRender: canFetchEmployees } = useFeatureLockAccess('employees');
+  const { data: employeesRes } = useListEmployeesQuery(undefined, {
+    skip: !canFetchEmployees,
+  });
   const { data: userPermRes, isLoading: userPermLoading } = useGetUserPermissionsQuery(
     selectedUserId,
     { skip: !selectedUserId }

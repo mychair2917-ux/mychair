@@ -94,3 +94,14 @@ export interface InventoryUseRequest {
   reference_id?: string;
   notes?: string;
 }
+
+export interface InventoryStockUpdateRequest {
+  product_name: string;
+  brand_id?: string | null;
+  custom_brand_name?: string | null;
+  category: string;
+  product_type: 'SELLING' | 'SERVICE' | string;
+  buying_price: number;
+  selling_price: number;
+  min_threshold: number;
+}

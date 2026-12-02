@@ -1,20 +1,28 @@
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Optional
 
 from beanie import PydanticObjectId
+from fastapi import HTTPException
 
+from app.db.connection import optional_mongo_transaction
 from app.models.inventory import InventoryItem, InventoryTransaction, ProductInventory
 from app.models.salon_product import SalonProduct
 from app.repositories.inventory import InventoryItemRepository, InventoryTransactionRepository
-from app.core.exceptions import ResourceNotFoundException, InsufficientStockException
+from app.core.exceptions import (
+    BookingConflictException,
+    InsufficientStockException,
+    ResourceNotFoundException,
+)
 from app.core import tenant_context
 from app.models.user import User
 from app.schemas.inventory import (
     InventoryOverview,
     InventoryReports,
     InventoryStockItem,
+    InventoryStockUpdateRequest,
     InventoryTransactionItem,
 )
 from app.schemas.salon_product import SalonProductCreate
@@ -30,6 +38,30 @@ class InventoryService:
         self.salon_product_service = SalonProductService()
 
     @staticmethod
+    def _round_money(value: float | int | None) -> float:
+        if value is None:
+            return 0.0
+        return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    @staticmethod
+    def _norm_brand_id(brand_id: str | None) -> str | None:
+        cleaned = (brand_id or "").strip()
+        return cleaned or None
+
+    @staticmethod
+    def _effective_tenant_id(salon_id: str, actor: User | None = None) -> str:
+        ctx_tenant = tenant_context.get_tenant_id()
+        if ctx_tenant and ctx_tenant != "system":
+            return ctx_tenant
+        if actor and getattr(actor, "tenant_id", None):
+            return str(actor.tenant_id)
+        return salon_id
+
+    @staticmethod
+    def _session_kwargs(session: Any) -> dict[str, Any]:
+        return {"session": session} if session is not None else {}
+
+    @staticmethod
     def _display_name(product_name: str, brand_name: str | None) -> str:
         return f"{product_name} ({brand_name})" if brand_name else product_name
 
@@ -43,12 +75,21 @@ class InventoryService:
             return "LOW"
         return "OK"
 
-    def _inventory_to_item(self, item: ProductInventory, selling_price: float = 0.0) -> InventoryStockItem:
+    def _inventory_to_item(
+        self,
+        item: ProductInventory,
+        selling_price: float | None = None,
+    ) -> InventoryStockItem:
+        resolved_selling = (
+            self._round_money(selling_price)
+            if selling_price is not None
+            else self._round_money(getattr(item, "selling_price", None))
+        )
         return InventoryStockItem(
             id=str(item.id),
             salon_id=item.salon_id,
             product_id=item.product_id,
-            brand_id=item.brand_id,
+            brand_id=self._norm_brand_id(item.brand_id),
             product_name=item.product_name_snapshot,
             brand_name=item.brand_name_snapshot,
             display_name=self._display_name(
@@ -56,12 +97,12 @@ class InventoryService:
                 item.brand_name_snapshot,
             ),
             category=item.category,
-            product_type=getattr(item, "product_type", "SELLING") or "SELLING",
+            product_type=(getattr(item, "product_type", "SELLING") or "SELLING").strip().upper(),
             stock_quantity=item.stock_quantity,
             min_threshold=item.min_threshold,
-            buying_price=item.buying_price,
-            selling_price=selling_price,
-            total_value=item.total_value,
+            buying_price=self._round_money(item.buying_price),
+            selling_price=resolved_selling,
+            total_value=self._round_money(item.total_value),
             status=self._stock_status(item.stock_quantity, item.min_threshold),
             last_updated=item.updated_at,
         )
@@ -97,20 +138,20 @@ class InventoryService:
     async def _ensure_salon_products_inventory(self, salon_id: str) -> None:
         """
         Ensures that every active, non-deleted SalonProduct for the given salon
-        has a corresponding ProductInventory record with 0 stock if none exists.
+        has a corresponding ProductInventory record with 0 stock if none exists,
+        and keeps product_type / selling_price snapshot aligned without touching buying_price.
         """
         from app.models.salon_product import SalonProduct
         from app.models.product import Product
         from app.models.brand import Brand
-        from beanie import PydanticObjectId
-        
+
         salon_products = await SalonProduct.find(
             {"salon_id": salon_id, "is_deleted": False, "status": "ACTIVE"}
         ).to_list()
-        
+
         if not salon_products:
             return
-            
+
         # Get all master products in one query
         product_ids = []
         for sp in salon_products:
@@ -119,9 +160,13 @@ class InventoryService:
                     product_ids.append(PydanticObjectId(sp.product_id))
                 except Exception:
                     continue
-        products = await Product.find({"_id": {"$in": product_ids}, "is_deleted": False}).to_list() if product_ids else []
+        products = (
+            await Product.find({"_id": {"$in": product_ids}, "is_deleted": False}).to_list()
+            if product_ids
+            else []
+        )
         product_map = {str(p.id): p.name for p in products}
-        
+
         # Get all brands in one query
         brand_ids = []
         for sp in salon_products:
@@ -130,52 +175,94 @@ class InventoryService:
                     brand_ids.append(PydanticObjectId(sp.brand_id))
                 except Exception:
                     continue
-        brands = await Brand.find({"_id": {"$in": brand_ids}, "is_deleted": False}).to_list() if brand_ids else []
+        brands = (
+            await Brand.find({"_id": {"$in": brand_ids}, "is_deleted": False}).to_list()
+            if brand_ids
+            else []
+        )
         brand_map = {str(b.id): b.name for b in brands}
-        
+
+        sp_by_key: dict[tuple[str | None, str | None], SalonProduct] = {}
+        for sp in salon_products:
+            key = (sp.product_id, self._norm_brand_id(sp.brand_id))
+            if key not in sp_by_key:
+                sp_by_key[key] = sp
+
         # Load existing inventories
         existing_inventories = await ProductInventory.find(
             {"salon_id": salon_id, "is_deleted": False}
         ).sort("-updated_at").to_list()
-        
-        existing_keys = set()
+
+        existing_keys: set[tuple[str | None, str | None]] = set()
         duplicates_to_delete = []
         for inv in existing_inventories:
-            key = (inv.product_id, inv.brand_id)
+            norm_brand = self._norm_brand_id(inv.brand_id)
+            key = (inv.product_id, norm_brand)
             if key in existing_keys:
                 duplicates_to_delete.append(inv)
-            else:
-                existing_keys.add(key)
+                continue
+            existing_keys.add(key)
+
+            sp = sp_by_key.get(key)
+            if sp:
+                sp_type = (getattr(sp, "product_type", None) or "SELLING").strip().upper()
+                sp_price = self._round_money(sp.price)
+                needs_save = False
+                if (getattr(inv, "product_type", None) or "SELLING").strip().upper() != sp_type:
+                    inv.product_type = sp_type
+                    needs_save = True
+                if getattr(inv, "selling_price", None) != sp_price:
+                    inv.selling_price = sp_price
+                    needs_save = True
+                if inv.brand_id != norm_brand:
+                    inv.brand_id = norm_brand
+                    needs_save = True
+                if needs_save:
+                    await inv.save()
 
         if duplicates_to_delete:
             dup_ids = [dup.id for dup in duplicates_to_delete]
             await ProductInventory.find({"_id": {"$in": dup_ids}}).update({"$set": {"is_deleted": True}})
-        
+
         to_create = []
-        seen_keys = set()
+        seen_keys: set[tuple[str | None, str | None]] = set()
+        effective_tenant = self._effective_tenant_id(salon_id)
         for sp in salon_products:
-            key = (sp.product_id, sp.brand_id)
+            norm_brand = self._norm_brand_id(sp.brand_id)
+            key = (sp.product_id, norm_brand)
             if key not in existing_keys and key not in seen_keys:
                 seen_keys.add(key)
-                product_name = product_map.get(sp.product_id) or sp.custom_product_name or "Unknown Product"
-                brand_name = brand_map.get(sp.brand_id) or sp.custom_brand_name or None
-                
+                product_name = (
+                    product_map.get(sp.product_id)
+                    or sp.custom_product_name
+                    or "Unknown Product"
+                )
+                brand_name = brand_map.get(norm_brand) or sp.custom_brand_name or None
+                sp_type = (getattr(sp, "product_type", None) or "SELLING").strip().upper()
+                sp_tenant = (
+                    sp.tenant_id
+                    if (getattr(sp, "tenant_id", None) and sp.tenant_id != "system")
+                    else effective_tenant
+                )
+
                 to_create.append(
                     ProductInventory(
                         salon_id=salon_id,
                         product_id=sp.product_id,
-                        brand_id=sp.brand_id,
+                        brand_id=norm_brand,
                         product_name_snapshot=product_name,
                         brand_name_snapshot=brand_name,
                         category="General",
+                        product_type=sp_type,
                         stock_quantity=0,
                         min_threshold=5,
                         buying_price=0.0,
+                        selling_price=self._round_money(sp.price),
                         total_value=0.0,
-                        tenant_id=sp.tenant_id or tenant_context.get_tenant_id(),
+                        tenant_id=sp_tenant,
                     )
                 )
-                
+
         if to_create:
             await ProductInventory.insert_many(to_create)
 
@@ -186,23 +273,35 @@ class InventoryService:
         product_id: str | None,
         custom_product_name: str | None,
         price: float,
+        product_type: str = "SELLING",
     ) -> tuple[str, str]:
+        resolved_type = (product_type or "SELLING").strip().upper()
+        catalog_price = self._round_money(price)
+        if resolved_type != "SERVICE" and catalog_price <= 0:
+            catalog_price = 1.0
         payload = SalonProductCreate(
             product_id=product_id,
             custom_product_name=custom_product_name,
-            price=price,
+            price=catalog_price,
+            product_type=resolved_type,
         )
         return await self.salon_product_service._get_or_create_product(actor, payload, salon_id)
 
-    async def _sync_product_inventory(self, inventory: ProductInventory) -> ProductInventory:
+    async def _sync_product_inventory(
+        self,
+        inventory: ProductInventory,
+        session: Any = None,
+    ) -> ProductInventory:
         stock = await self.calculate_product_stock(
             inventory.salon_id,
             inventory.product_id,
-            inventory.brand_id,
+            self._norm_brand_id(inventory.brand_id),
+            session=session,
         )
         inventory.stock_quantity = stock
-        inventory.total_value = round(inventory.stock_quantity * inventory.buying_price, 2)
-        await inventory.save()
+        inventory.buying_price = self._round_money(inventory.buying_price)
+        inventory.total_value = self._round_money(inventory.stock_quantity * inventory.buying_price)
+        await inventory.save(**self._session_kwargs(session))
         await self._create_stock_alert_if_needed(inventory)
         return inventory
 
@@ -260,19 +359,23 @@ class InventoryService:
     async def calculate_product_stock(
         self,
         salon_id: str,
-        product_id: str,
+        product_id: str | None,
         brand_id: str | None = None,
+        session: Any = None,
     ) -> int:
+        norm_brand = self._norm_brand_id(brand_id)
         query: dict[str, Any] = {
             "salon_id": salon_id,
             "product_id": product_id,
-            "brand_id": brand_id,
             "is_deleted": False,
         }
-        active_tenant = tenant_context.get_tenant_id()
-        if active_tenant:
-            query["tenant_id"] = active_tenant
-        transactions = await InventoryTransaction.find(query).to_list()
+        if norm_brand is None:
+            query["brand_id"] = {"$in": [None, ""]}
+        else:
+            query["brand_id"] = norm_brand
+        transactions = await InventoryTransaction.find(
+            query, **self._session_kwargs(session)
+        ).to_list()
         total = 0
         for tx in transactions:
             if tx.quantity_change is not None:
@@ -296,28 +399,41 @@ class InventoryService:
         # Ensure all active salon products have inventory entries
         await self._ensure_salon_products_inventory(salon_id)
 
+        requested_type = product_type.strip().upper() if product_type else None
+
         # Load active, non-deleted SalonProducts to get selling price and check presence
         from app.models.salon_product import SalonProduct
-        sp_query: dict[str, Any] = {"salon_id": salon_id, "is_deleted": False, "status": "ACTIVE"}
-        if product_type:
-            sp_query["product_type"] = product_type.strip().upper()
 
-        salon_products = await SalonProduct.find(sp_query).to_list()
-        
-        configured_keys = {(sp.product_id, sp.brand_id) for sp in salon_products}
-        price_map = {(sp.product_id, sp.brand_id): sp.price for sp in salon_products}
-        type_map = {(sp.product_id, sp.brand_id): getattr(sp, "product_type", "SELLING") for sp in salon_products}
+        all_salon_products = await SalonProduct.find(
+            {"salon_id": salon_id, "is_deleted": False, "status": "ACTIVE"}
+        ).to_list()
+
+        salon_products = [
+            sp
+            for sp in all_salon_products
+            if not requested_type
+            or (getattr(sp, "product_type", None) or "SELLING").strip().upper() == requested_type
+        ]
+
+        configured_keys = {(sp.product_id, self._norm_brand_id(sp.brand_id)) for sp in salon_products}
+        price_map = {
+            (sp.product_id, self._norm_brand_id(sp.brand_id)): self._round_money(sp.price)
+            for sp in salon_products
+        }
+        type_map = {
+            (sp.product_id, self._norm_brand_id(sp.brand_id)): (
+                getattr(sp, "product_type", None) or "SELLING"
+            )
+            .strip()
+            .upper()
+            for sp in salon_products
+        }
 
         query: dict[str, Any] = {"salon_id": salon_id, "is_deleted": False}
-        active_tenant = tenant_context.get_tenant_id()
-        if active_tenant:
-            query["tenant_id"] = active_tenant
         if category:
             query["category"] = {"$regex": category.strip(), "$options": "i"}
         if brand:
             query["brand_name_snapshot"] = {"$regex": brand.strip(), "$options": "i"}
-        if product_type:
-            query["product_type"] = product_type.strip().upper()
         if search:
             term = search.strip()
             query["$or"] = [
@@ -326,26 +442,33 @@ class InventoryService:
                 {"category": {"$regex": term, "$options": "i"}},
             ]
         items = await ProductInventory.find(query).sort("-updated_at").to_list()
-        
+
         # Filter: only keep items corresponding to currently active, configured salon products
         # and deduplicate by (product_id, brand_id) so we never return duplicate rows for the same product
         filtered_items = []
         seen_filtered_keys = set()
         for item in items:
-            key = (item.product_id, item.brand_id)
+            norm_brand = self._norm_brand_id(item.brand_id)
+            key = (item.product_id, norm_brand)
             if key in configured_keys and key not in seen_filtered_keys:
                 seen_filtered_keys.add(key)
                 if key in type_map:
                     item.product_type = type_map[key]
                 filtered_items.append(item)
 
-        return [
-            self._inventory_to_item(
-                item,
-                price_map.get((item.product_id, item.brand_id), 0.0)
-            )
-            for item in filtered_items
-        ]
+        result: list[InventoryStockItem] = []
+        for item in filtered_items:
+            key = (item.product_id, self._norm_brand_id(item.brand_id))
+            sp_price = price_map.get(key)
+            inv_selling = getattr(item, "selling_price", None)
+            if sp_price is not None and (sp_price > 0 or inv_selling is None):
+                effective_selling = sp_price
+            elif inv_selling is not None:
+                effective_selling = self._round_money(inv_selling)
+            else:
+                effective_selling = 0.0
+            result.append(self._inventory_to_item(item, effective_selling))
+        return result
 
     async def record_purchase(
         self,
@@ -365,145 +488,389 @@ class InventoryService:
         inventory_id: str | None = None,
     ) -> InventoryStockItem:
         resolved_product_type = (product_type or "SELLING").strip().upper()
-        product_retail_price = selling_price if (selling_price is not None and selling_price > 0) else buying_price
-        active_tenant = tenant_context.get_tenant_id() or actor.tenant_id
+        if resolved_product_type not in {"SELLING", "SERVICE"}:
+            raise HTTPException(
+                status_code=422, detail="product_type must be either SELLING or SERVICE"
+            )
 
-        inventory: Optional[ProductInventory] = None
-        if inventory_id:
-            try:
-                inv_oid = PydanticObjectId(inventory_id)
-                inv_query: dict[str, Any] = {
-                    "_id": inv_oid,
+        clean_buying_price = self._round_money(buying_price)
+        if clean_buying_price < 0:
+            raise HTTPException(status_code=422, detail="Buying price cannot be negative")
+
+        clean_selling_price: float | None = (
+            self._round_money(selling_price) if selling_price is not None else None
+        )
+        if clean_selling_price is not None:
+            if resolved_product_type == "SELLING" and clean_selling_price <= 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Selling price must be strictly greater than ₹0",
+                )
+            if clean_selling_price < 0:
+                raise HTTPException(
+                    status_code=422, detail="Selling price cannot be negative"
+                )
+
+        norm_brand_id = self._norm_brand_id(brand_id)
+        active_tenant = self._effective_tenant_id(salon_id, actor)
+        resolved_category = (category or "General").strip() or "General"
+
+        async with optional_mongo_transaction() as session:
+            sk = self._session_kwargs(session)
+            inventory: Optional[ProductInventory] = None
+            if inventory_id:
+                try:
+                    inv_oid = PydanticObjectId(inventory_id)
+                    inv_query: dict[str, Any] = {
+                        "_id": inv_oid,
+                        "salon_id": salon_id,
+                        "is_deleted": False,
+                    }
+                    inventory = await ProductInventory.find_one(inv_query, **sk)
+                except Exception:
+                    inventory = None
+
+            if inventory:
+                resolved_product_id = inventory.product_id
+                resolved_brand_id = self._norm_brand_id(inventory.brand_id)
+                product_name = inventory.product_name_snapshot
+                brand_name = inventory.brand_name_snapshot
+                if resolved_product_type:
+                    inventory.product_type = resolved_product_type
+                if category:
+                    inventory.category = resolved_category
+                inventory.min_threshold = min_threshold
+                inventory.buying_price = clean_buying_price
+                if clean_selling_price is not None:
+                    inventory.selling_price = clean_selling_price
+                inventory.updated_by = str(actor.id)
+                await inventory.save(**sk)
+            else:
+                catalog_seed_price = (
+                    clean_selling_price
+                    if clean_selling_price is not None
+                    else (
+                        clean_buying_price
+                        if (resolved_product_type == "SELLING" and clean_buying_price > 0)
+                        else (1.0 if resolved_product_type == "SELLING" else 0.0)
+                    )
+                )
+                resolved_product_id, product_name = await self._resolve_product_for_inventory(
+                    actor,
+                    salon_id,
+                    product_id,
+                    custom_product_name,
+                    catalog_seed_price,
+                    product_type=resolved_product_type,
+                )
+                resolved_brand_id, brand_name = await self.brand_service.resolve_brand(
+                    actor,
+                    norm_brand_id,
+                    custom_brand_name,
+                    salon_id,
+                )
+                resolved_brand_id = self._norm_brand_id(resolved_brand_id)
+
+                inv_lookup: dict[str, Any] = {
                     "salon_id": salon_id,
+                    "product_id": resolved_product_id,
                     "is_deleted": False,
+                    "brand_id": (
+                        {"$in": [None, ""]}
+                        if resolved_brand_id is None
+                        else resolved_brand_id
+                    ),
                 }
-                if active_tenant:
-                    inv_query["tenant_id"] = active_tenant
-                inventory = await ProductInventory.find_one(inv_query)
-            except Exception:
-                inventory = None
+                inventory = await ProductInventory.find_one(inv_lookup, **sk)
+                if not inventory:
+                    inventory = ProductInventory(
+                        tenant_id=active_tenant,
+                        salon_id=salon_id,
+                        product_id=resolved_product_id,
+                        brand_id=resolved_brand_id,
+                        product_name_snapshot=product_name,
+                        brand_name_snapshot=brand_name,
+                        category=resolved_category,
+                        product_type=resolved_product_type,
+                        stock_quantity=0,
+                        min_threshold=min_threshold,
+                        buying_price=clean_buying_price,
+                        selling_price=clean_selling_price,
+                        total_value=0.0,
+                        created_by=str(actor.id),
+                    )
+                    await inventory.insert(**sk)
+                else:
+                    inventory.brand_id = resolved_brand_id
+                    inventory.product_name_snapshot = product_name
+                    inventory.brand_name_snapshot = brand_name
+                    inventory.category = resolved_category
+                    inventory.product_type = resolved_product_type
+                    inventory.min_threshold = min_threshold
+                    inventory.buying_price = clean_buying_price
+                    if clean_selling_price is not None:
+                        inventory.selling_price = clean_selling_price
+                    inventory.updated_by = str(actor.id)
+                    await inventory.save(**sk)
 
-        if inventory:
-            resolved_product_id = inventory.product_id
-            resolved_brand_id = inventory.brand_id
-            product_name = inventory.product_name_snapshot
-            brand_name = inventory.brand_name_snapshot
-            if resolved_product_type:
-                inventory.product_type = resolved_product_type
-            if category:
-                inventory.category = category.strip()
-            inventory.min_threshold = min_threshold
-            inventory.buying_price = buying_price
-            inventory.updated_by = str(actor.id)
-            await inventory.save()
-        else:
-            resolved_product_id, product_name = await self._resolve_product_for_inventory(
-                actor,
-                salon_id,
-                product_id,
-                custom_product_name,
-                product_retail_price,
-            )
-            resolved_brand_id, brand_name = await self.brand_service.resolve_brand(
-                actor,
-                brand_id,
-                custom_brand_name,
-                salon_id,
-            )
-
-            query = {
+            sp_lookup: dict[str, Any] = {
                 "salon_id": salon_id,
                 "product_id": resolved_product_id,
-                "brand_id": resolved_brand_id,
                 "is_deleted": False,
+                "brand_id": (
+                    {"$in": [None, ""]}
+                    if resolved_brand_id is None
+                    else resolved_brand_id
+                ),
             }
-            if active_tenant:
-                query["tenant_id"] = active_tenant
-            inventory = await ProductInventory.find_one(query)
-            if not inventory:
-                inventory = ProductInventory(
+            salon_product = await SalonProduct.find_one(sp_lookup, **sk)
+            if not salon_product:
+                if clean_selling_price is not None:
+                    catalog_price = clean_selling_price
+                elif resolved_product_type == "SERVICE":
+                    catalog_price = 0.0
+                else:
+                    catalog_price = clean_buying_price if clean_buying_price > 0 else 1.0
+
+                salon_product = SalonProduct(
                     tenant_id=active_tenant,
                     salon_id=salon_id,
                     product_id=resolved_product_id,
                     brand_id=resolved_brand_id,
-                    product_name_snapshot=product_name,
-                    brand_name_snapshot=brand_name,
-                    category=(category or "General").strip() or "General",
+                    custom_product_name=None,
+                    custom_brand_name=brand_name if not resolved_brand_id else None,
+                    price=self._round_money(catalog_price),
+                    status="ACTIVE",
                     product_type=resolved_product_type,
-                    stock_quantity=0,
-                    min_threshold=min_threshold,
-                    buying_price=buying_price,
-                    total_value=0,
                     created_by=str(actor.id),
                 )
-                await inventory.insert()
+                await salon_product.insert(**sk)
             else:
-                inventory.product_name_snapshot = product_name
-                inventory.brand_name_snapshot = brand_name
-                inventory.category = (category or inventory.category or "General").strip() or "General"
-                inventory.product_type = resolved_product_type
-                inventory.min_threshold = min_threshold
-                inventory.buying_price = buying_price
-                inventory.updated_by = str(actor.id)
-                await inventory.save()
+                if getattr(salon_product, "product_type", None) != resolved_product_type:
+                    salon_product.product_type = resolved_product_type
+                if getattr(salon_product, "status", None) != "ACTIVE":
+                    salon_product.status = "ACTIVE"
+                if clean_selling_price is not None:
+                    salon_product.price = clean_selling_price
+                salon_product.updated_by = str(actor.id)
+                await salon_product.save(**sk)
 
-        stock_before = await self.calculate_product_stock(
-            salon_id,
-            resolved_product_id,
-            resolved_brand_id,
-        )
-        stock_after = stock_before + quantity
+            final_selling_price = self._round_money(salon_product.price)
+            if getattr(inventory, "selling_price", None) != final_selling_price:
+                inventory.selling_price = final_selling_price
+                await inventory.save(**sk)
 
-        tx = InventoryTransaction(
-            tenant_id=active_tenant or inventory.tenant_id,
-            salon_id=salon_id,
-            product_id=resolved_product_id,
-            brand_id=resolved_brand_id,
-            type="PURCHASE",
-            transaction_type="PURCHASE",
-            quantity=quantity,
-            quantity_change=quantity,
-            price=buying_price,
-            unit_cost=buying_price,
-            notes=notes or "Stock purchase",
-            reference_id=str(inventory.id),
-            created_by=str(actor.id),
-            stock_before=stock_before,
-            stock_after=stock_after,
-            sold_while_out_of_stock=False,
-        )
-        await tx.insert()
-        inventory = await self._sync_product_inventory(inventory)
+            stock_before = await self.calculate_product_stock(
+                salon_id,
+                resolved_product_id,
+                resolved_brand_id,
+                session=session,
+            )
+            stock_after = stock_before + quantity
 
-        salon_product = await SalonProduct.find_one(
+            tx = InventoryTransaction(
+                tenant_id=active_tenant,
+                salon_id=salon_id,
+                product_id=resolved_product_id,
+                brand_id=resolved_brand_id,
+                type="PURCHASE",
+                transaction_type="PURCHASE",
+                quantity=quantity,
+                quantity_change=quantity,
+                price=clean_buying_price,
+                unit_cost=clean_buying_price,
+                selling_price=final_selling_price,
+                total_cost=self._round_money(quantity * clean_buying_price),
+                notes=notes or "Stock purchase",
+                reference_id=str(inventory.id),
+                created_by=str(actor.id),
+                stock_before=stock_before,
+                stock_after=stock_after,
+                sold_while_out_of_stock=False,
+            )
+            await tx.insert(**sk)
+            inventory = await self._sync_product_inventory(inventory, session=session)
+
+        return self._inventory_to_item(inventory, final_selling_price)
+
+    async def update_stock_item(
+        self,
+        actor: User,
+        salon_id: str,
+        inventory_id: str,
+        payload: InventoryStockUpdateRequest,
+    ) -> InventoryStockItem:
+        try:
+            inv_oid = PydanticObjectId(inventory_id)
+        except Exception as exc:
+            raise ResourceNotFoundException("Stock item not found") from exc
+
+        inventory = await ProductInventory.find_one(
             {
+                "_id": inv_oid,
                 "salon_id": salon_id,
-                "product_id": resolved_product_id,
-                "brand_id": resolved_brand_id,
                 "is_deleted": False,
             }
         )
-        if not salon_product:
-            catalog_price = product_retail_price if product_retail_price > 0 else max(buying_price, 1.0)
-            salon_product = await self.salon_product_service.create_salon_product(
+        if not inventory:
+            raise ResourceNotFoundException("Stock item not found")
+
+        old_product_id = inventory.product_id
+        old_brand_id = self._norm_brand_id(inventory.brand_id)
+
+        new_buying_price = self._round_money(payload.buying_price)
+        new_selling_price = self._round_money(payload.selling_price)
+        resolved_type = payload.product_type.strip().upper()
+        if resolved_type == "SELLING" and new_selling_price <= 0:
+            raise HTTPException(
+                status_code=422,
+                detail="Selling price must be strictly greater than ₹0",
+            )
+
+        cleaned_product_name = payload.product_name.strip()
+        if (
+            old_product_id
+            and inventory.product_name_snapshot
+            and cleaned_product_name.casefold()
+            == inventory.product_name_snapshot.strip().casefold()
+        ):
+            resolved_product_id = old_product_id
+            product_name = inventory.product_name_snapshot
+        else:
+            resolved_product_id, product_name = await self._resolve_product_for_inventory(
                 actor,
-                SalonProductCreate(
+                salon_id,
+                None,
+                cleaned_product_name,
+                new_selling_price,
+                product_type=resolved_type,
+            )
+
+        resolved_brand_id, brand_name = await self.brand_service.resolve_brand(
+            actor,
+            self._norm_brand_id(payload.brand_id),
+            payload.custom_brand_name,
+            salon_id,
+        )
+        resolved_brand_id = self._norm_brand_id(resolved_brand_id)
+
+        # Ensure we do not create a duplicate stock record for another product+brand combo
+        duplicate_inv_query: dict[str, Any] = {
+            "_id": {"$ne": inventory.id},
+            "salon_id": salon_id,
+            "product_id": resolved_product_id,
+            "is_deleted": False,
+            "brand_id": (
+                {"$in": [None, ""]}
+                if resolved_brand_id is None
+                else resolved_brand_id
+            ),
+        }
+        duplicate_inv = await ProductInventory.find_one(duplicate_inv_query)
+        if duplicate_inv:
+            raise BookingConflictException(
+                detail="A stock record with this product and brand already exists for this salon"
+            )
+
+        sp_lookup: dict[str, Any] = {
+            "salon_id": salon_id,
+            "product_id": old_product_id,
+            "is_deleted": False,
+            "brand_id": (
+                {"$in": [None, ""]} if old_brand_id is None else old_brand_id
+            ),
+        }
+        salon_product = await SalonProduct.find_one(sp_lookup)
+
+        duplicate_sp_query: dict[str, Any] = {
+            "salon_id": salon_id,
+            "product_id": resolved_product_id,
+            "is_deleted": False,
+            "brand_id": (
+                {"$in": [None, ""]}
+                if resolved_brand_id is None
+                else resolved_brand_id
+            ),
+        }
+        if salon_product:
+            duplicate_sp_query["_id"] = {"$ne": salon_product.id}
+        duplicate_sp = await SalonProduct.find_one(duplicate_sp_query)
+        if duplicate_sp:
+            raise BookingConflictException(
+                detail="This product and brand combination already exists in the salon catalog"
+            )
+
+        active_tenant = self._effective_tenant_id(salon_id, actor)
+
+        async with optional_mongo_transaction() as session:
+            sk = self._session_kwargs(session)
+
+            # Update ProductInventory without modifying stock_quantity or historical transactions' prices
+            inventory.product_id = resolved_product_id
+            inventory.brand_id = resolved_brand_id
+            inventory.product_name_snapshot = product_name
+            inventory.brand_name_snapshot = brand_name
+            inventory.category = (payload.category or "General").strip() or "General"
+            inventory.product_type = resolved_type
+            inventory.buying_price = new_buying_price
+            inventory.selling_price = new_selling_price
+            inventory.min_threshold = payload.min_threshold
+            inventory.total_value = self._round_money(
+                inventory.stock_quantity * new_buying_price
+            )
+            inventory.updated_by = str(actor.id)
+            await inventory.save(**sk)
+
+            # Keep ledger linkage intact if product/brand identity changed (without altering prices/quantities)
+            if (old_product_id, old_brand_id) != (resolved_product_id, resolved_brand_id):
+                tx_filter: dict[str, Any] = {
+                    "salon_id": salon_id,
+                    "product_id": old_product_id,
+                    "is_deleted": False,
+                    "brand_id": (
+                        {"$in": [None, ""]}
+                        if old_brand_id is None
+                        else old_brand_id
+                    ),
+                }
+                await InventoryTransaction.find(tx_filter, **sk).update(
+                    {
+                        "$set": {
+                            "product_id": resolved_product_id,
+                            "brand_id": resolved_brand_id,
+                        }
+                    }
+                )
+
+            if salon_product:
+                salon_product.product_id = resolved_product_id
+                salon_product.brand_id = resolved_brand_id
+                salon_product.custom_product_name = None
+                salon_product.custom_brand_name = (
+                    brand_name if not resolved_brand_id else None
+                )
+                salon_product.price = new_selling_price
+                salon_product.product_type = resolved_type
+                salon_product.status = "ACTIVE"
+                salon_product.updated_by = str(actor.id)
+                await salon_product.save(**sk)
+            else:
+                salon_product = SalonProduct(
+                    tenant_id=active_tenant,
+                    salon_id=salon_id,
                     product_id=resolved_product_id,
                     brand_id=resolved_brand_id,
-                    price=catalog_price,
-                    product_type=resolved_product_type,
-                ),
-                salon_id=salon_id,
-            )
-        else:
-            if getattr(salon_product, "product_type", None) != resolved_product_type:
-                salon_product.product_type = resolved_product_type
-            if selling_price is not None and selling_price > 0:
-                salon_product.price = selling_price
-            await salon_product.save()
+                    custom_product_name=None,
+                    custom_brand_name=brand_name if not resolved_brand_id else None,
+                    price=new_selling_price,
+                    status="ACTIVE",
+                    product_type=resolved_type,
+                    created_by=str(actor.id),
+                )
+                await salon_product.insert(**sk)
 
-        final_selling_price = salon_product.price if salon_product else buying_price
-        return self._inventory_to_item(inventory, final_selling_price)
+        await self._create_stock_alert_if_needed(inventory)
+        return self._inventory_to_item(inventory, new_selling_price)
 
     async def record_use(
         self,
@@ -555,16 +922,18 @@ class InventoryService:
         stock_after = stock_before - quantity
         sold_while_out_of_stock = (normalized_type == "SALE" and stock_before <= 0)
 
+        norm_brand_id = self._norm_brand_id(inventory.brand_id)
         tx = InventoryTransaction(
+            tenant_id=self._effective_tenant_id(salon_id, actor),
             salon_id=salon_id,
             product_id=inventory.product_id,
-            brand_id=inventory.brand_id,
+            brand_id=norm_brand_id,
             type=normalized_type,
             transaction_type=normalized_type,
             quantity=quantity,
             quantity_change=-quantity,
-            price=inventory.buying_price,
-            unit_cost=inventory.buying_price,
+            price=self._round_money(inventory.buying_price),
+            unit_cost=self._round_money(inventory.buying_price),
             reference_id=reference_id,
             notes=notes,
             created_by=str(actor.id),
@@ -590,11 +959,15 @@ class InventoryService:
             {
                 "salon_id": salon_id,
                 "product_id": inventory.product_id,
-                "brand_id": inventory.brand_id,
+                "brand_id": {"$in": [None, ""]} if norm_brand_id is None else norm_brand_id,
                 "is_deleted": False,
             }
         )
-        selling_price = salon_product.price if salon_product else inventory.buying_price
+        selling_price = (
+            salon_product.price
+            if salon_product
+            else (getattr(inventory, "selling_price", None) or 0.0)
+        )
         return self._inventory_to_item(inventory, selling_price)
 
     async def deduct_sold_product(
@@ -837,12 +1210,17 @@ class InventoryService:
                 )
         transactions = await InventoryTransaction.find(query).sort("-created_at").limit(200).to_list()
         stocks = await self.list_stocks(salon_id, category=category, brand=brand, product_type=product_type)
-        product_lookup = {(item.product_id, item.brand_id): item for item in stocks}
+        product_lookup = {
+            (item.product_id, self._norm_brand_id(item.brand_id)): item for item in stocks
+        }
 
         # Build name lookup for all inventory items (including inactive/deleted ones for logs)
         all_inventories = await ProductInventory.find({"salon_id": salon_id}).to_list()
         inventory_name_map = {
-            (inv.product_id, inv.brand_id): (inv.product_name_snapshot, inv.brand_name_snapshot)
+            (inv.product_id, self._norm_brand_id(inv.brand_id)): (
+                inv.product_name_snapshot,
+                inv.brand_name_snapshot,
+            )
             for inv in all_inventories
         }
 
@@ -852,40 +1230,47 @@ class InventoryService:
         brand_spending: dict[str, float] = {}
         filtered_transactions = []
         for tx in transactions:
-            item = product_lookup.get((tx.product_id, tx.brand_id))
+            tx_key = (tx.product_id, self._norm_brand_id(tx.brand_id))
+            item = product_lookup.get(tx_key)
             if (category or brand or product_type) and not item:
                 continue
             filtered_transactions.append(tx)
             quantity = tx.quantity or abs(tx.quantity_change or 0)
-            price = tx.price if tx.price is not None else tx.unit_cost
+            price = self._round_money(tx.price if tx.price is not None else tx.unit_cost)
             if tx.type == "PURCHASE":
-                amount = quantity * price
-                total_purchase_cost += amount
+                amount = self._round_money(quantity * price)
+                total_purchase_cost = self._round_money(total_purchase_cost + amount)
                 brand_label = item.brand_name if item and item.brand_name else "Unbranded"
-                brand_spending[brand_label] = brand_spending.get(brand_label, 0.0) + amount
+                brand_spending[brand_label] = self._round_money(
+                    brand_spending.get(brand_label, 0.0) + amount
+                )
             if tx.type in {"USAGE", "SALE"}:
-                amount = quantity * price
-                usage_cost_summary += amount
+                amount = self._round_money(quantity * price)
+                usage_cost_summary = self._round_money(usage_cost_summary + amount)
                 category_label = item.category if item else "General"
                 category_consumption[category_label] = category_consumption.get(category_label, 0) + quantity
 
         return InventoryReports(
-            total_purchase_cost=round(total_purchase_cost, 2),
-            usage_cost_summary=round(usage_cost_summary, 2),
-            profit_impact_estimation=round(total_purchase_cost - usage_cost_summary, 2),
+            total_purchase_cost=self._round_money(total_purchase_cost),
+            usage_cost_summary=self._round_money(usage_cost_summary),
+            profit_impact_estimation=self._round_money(total_purchase_cost - usage_cost_summary),
             category_consumption=[
                 {"category": key, "quantity": value}
                 for key, value in sorted(category_consumption.items())
             ],
             brand_spending=[
-                {"brand": key, "amount": round(value, 2)}
+                {"brand": key, "amount": self._round_money(value)}
                 for key, value in sorted(brand_spending.items())
             ],
             transactions=[
                 self._transaction_to_item(
                     tx,
-                    product_name=inventory_name_map.get((tx.product_id, tx.brand_id), (None, None))[0],
-                    brand_name=inventory_name_map.get((tx.product_id, tx.brand_id), (None, None))[1],
+                    product_name=inventory_name_map.get(
+                        (tx.product_id, self._norm_brand_id(tx.brand_id)), (None, None)
+                    )[0],
+                    brand_name=inventory_name_map.get(
+                        (tx.product_id, self._norm_brand_id(tx.brand_id)), (None, None)
+                    )[1],
                 )
                 for tx in filtered_transactions
             ],

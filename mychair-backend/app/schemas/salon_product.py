@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
 from pydantic import BaseModel, Field, model_validator
@@ -18,13 +19,27 @@ class SalonProductCreate(BaseModel):
     brand_id: str | None = None
     custom_product_name: str | None = Field(default=None, max_length=150)
     custom_brand_name: str | None = Field(default=None, max_length=100)
-    price: float = Field(..., gt=0, description="Selling price must be strictly greater than ₹0")
+    price: float = Field(..., description="Selling price")
     product_type: str = Field(default="SELLING", max_length=20)
 
     @model_validator(mode="after")
     def validate_product_source(self) -> "SalonProductCreate":
-        if self.price is None or self.price <= 0:
-            raise ValueError("Selling price must be strictly greater than ₹0")
+        if self.product_type:
+            self.product_type = self.product_type.strip().upper()
+        else:
+            self.product_type = "SELLING"
+        if self.product_type not in {"SELLING", "SERVICE"}:
+            raise ValueError("product_type must be either SELLING or SERVICE")
+
+        if self.price is None or not math.isfinite(self.price):
+            raise ValueError("Selling price must be a valid number")
+        if self.product_type == "SERVICE":
+            if self.price < 0:
+                raise ValueError("Selling price cannot be negative")
+        else:
+            if self.price <= 0:
+                raise ValueError("Selling price must be strictly greater than ₹0")
+
         has_product_id = bool((self.product_id or "").strip())
         has_custom_name = bool((self.custom_product_name or "").strip())
         if has_product_id == has_custom_name:
@@ -39,8 +54,6 @@ class SalonProductCreate(BaseModel):
             self.custom_product_name = self.custom_product_name.strip()
         if self.custom_brand_name is not None:
             self.custom_brand_name = self.custom_brand_name.strip()
-        if self.product_type:
-            self.product_type = self.product_type.strip().upper()
         return self
 
 
@@ -49,14 +62,27 @@ class SalonProductUpdate(BaseModel):
     brand_id: str | None = None
     custom_product_name: str | None = Field(default=None, max_length=150)
     custom_brand_name: str | None = Field(default=None, max_length=100)
-    price: float = Field(..., gt=0, description="Selling price must be strictly greater than ₹0")
+    price: float = Field(..., description="Selling price")
     status: str = Field(default="ACTIVE", max_length=20)
-    product_type: str = Field(default="SELLING", max_length=20)
+    product_type: str | None = Field(default=None, max_length=20)
 
     @model_validator(mode="after")
     def validate_product_source(self) -> "SalonProductUpdate":
-        if self.price is None or self.price <= 0:
-            raise ValueError("Selling price must be strictly greater than ₹0")
+        if self.product_type is not None:
+            self.product_type = self.product_type.strip().upper() or None
+        if self.product_type is not None and self.product_type not in {"SELLING", "SERVICE"}:
+            raise ValueError("product_type must be either SELLING or SERVICE")
+
+        effective_type = self.product_type or "SELLING"
+        if self.price is None or not math.isfinite(self.price):
+            raise ValueError("Selling price must be a valid number")
+        if effective_type == "SERVICE":
+            if self.price < 0:
+                raise ValueError("Selling price cannot be negative")
+        else:
+            if self.price <= 0:
+                raise ValueError("Selling price must be strictly greater than ₹0")
+
         has_product_id = bool((self.product_id or "").strip())
         has_custom_name = bool((self.custom_product_name or "").strip())
         if has_product_id == has_custom_name:
@@ -72,8 +98,6 @@ class SalonProductUpdate(BaseModel):
         if self.custom_brand_name is not None:
             self.custom_brand_name = self.custom_brand_name.strip()
         self.status = self.status.strip().upper()
-        if self.product_type:
-            self.product_type = self.product_type.strip().upper()
         return self
 
 

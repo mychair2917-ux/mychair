@@ -13,6 +13,7 @@ import {
 import { useAuthActions } from '../../hooks/useAuthActions';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { Button, CommonCard, EmptyState, FormField, Input, PageLoader, PasswordInput, Select } from '../../components/common';
+import FeatureSecuritySection from '../../components/featureLock/FeatureSecuritySection';
 import { showToast } from '../../components/common/Toast/toastService';
 import { useAppSelector } from '../../redux/hooks';
 import {
@@ -534,6 +535,8 @@ const Profile: React.FC = () => {
               </Button>
             </form>
           </CommonCard>
+
+          <FeatureSecuritySection />
 
           <CommonCard title="Account Actions" subtitle="Session & Application Controls">
             <div className="space-y-3">

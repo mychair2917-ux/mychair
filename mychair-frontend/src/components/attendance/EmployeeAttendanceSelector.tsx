@@ -9,6 +9,7 @@ import type { RootState } from '../../redux/store';
 import { resolveEmployeeListTenantId } from '../../config/rbac';
 import { cn } from '../../utils/cn';
 import { CommonCard, FormField, Input, Select } from '../common';
+import { FeatureLockTabGate } from '../featureLock/FeatureLockGuard';
 
 interface EmployeeAttendanceSelectorProps {
   selectedEmployee: EmployeeListItem | null;
@@ -28,7 +29,7 @@ const getInitials = (name: string): string => {
   return name.substring(0, 2).toUpperCase();
 };
 
-const EmployeeAttendanceSelector: React.FC<EmployeeAttendanceSelectorProps> = ({
+const EmployeeAttendanceSelectorInner: React.FC<EmployeeAttendanceSelectorProps> = ({
   selectedEmployee,
   onSelect,
 }) => {
@@ -235,5 +236,11 @@ const EmployeeAttendanceSelector: React.FC<EmployeeAttendanceSelectorProps> = ({
     </CommonCard>
   );
 };
+
+const EmployeeAttendanceSelector: React.FC<EmployeeAttendanceSelectorProps> = (props) => (
+  <FeatureLockTabGate featureKey="employees" compact autoPrompt={false}>
+    <EmployeeAttendanceSelectorInner {...props} />
+  </FeatureLockTabGate>
+);
 
 export default EmployeeAttendanceSelector;

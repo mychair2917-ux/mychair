@@ -7,6 +7,7 @@ import { baseApi } from '../../redux/slices/api/baseApi';
 import {
   useGetNotificationPreferencesQuery,
 } from '../../redux/slices/notifications/notificationsApi';
+import { useFeatureLockAccess } from '../featureLock/FeatureLockGuard';
 
 type WindowWithWebkitAudio = Window & typeof globalThis & {
   webkitAudioContext?: typeof AudioContext;
@@ -47,8 +48,11 @@ const NotificationRealtimeBridge = () => {
   const audioContextRef = useRef<AudioContext | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const lastSoundRef = useRef<{ key: string; playedAt: number } | null>(null);
+  const { canRender: canFetchNotificationPreferences } = useFeatureLockAccess(
+    'notifications_communication'
+  );
   const { data: preferencesData } = useGetNotificationPreferencesQuery(undefined, {
-    skip: !token,
+    skip: !token || !canFetchNotificationPreferences,
   });
 
   const socketUrl = useMemo(() => {

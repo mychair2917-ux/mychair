@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends
 
 from app.api.dependencies.auth import PermissionChecker
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.core import tenant_context
 from app.models.customer import Customer
 from app.models.customer_reward_transaction import CustomerRewardTransaction
@@ -14,7 +15,9 @@ from app.models.user import User
 from app.utils.api_response import success_response
 from app.utils.timezone import now_utc
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(require_feature_unlocked("customer_analytics_overview"))]
+)
 
 
 def _effective_tenant(current_user: User) -> Optional[str]:

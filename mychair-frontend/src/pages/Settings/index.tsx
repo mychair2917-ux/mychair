@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { MapPin, MessageSquare, ShieldAlert } from 'lucide-react';
 import AttendanceLocationSettings from '../../components/attendance/AttendanceLocationSettings';
+import { FeatureLockTabGate } from '../../components/featureLock/FeatureLockGuard';
 import { MembershipSettingsComponent } from '../../components/membership/MembershipSettingsComponent';
 import { useAppSelector } from '../../redux/hooks';
 import { WhatsAppSettingsTab } from '../../components/whatsapp/WhatsAppSettingsTab';
@@ -67,8 +68,12 @@ const Settings: React.FC = () => {
 
       {activeTab === 'attendance' && (
         <div className="space-y-6">
-          <MembershipSettingsComponent />
-          <AttendanceLocationSettings />
+          <FeatureLockTabGate featureKey="customer_analytics_membership" compact autoPrompt={false}>
+            <MembershipSettingsComponent />
+          </FeatureLockTabGate>
+          <FeatureLockTabGate featureKey="attendance" compact autoPrompt={false}>
+            <AttendanceLocationSettings />
+          </FeatureLockTabGate>
         </div>
       )}
 

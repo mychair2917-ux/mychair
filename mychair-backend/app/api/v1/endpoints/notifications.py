@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 
 from app.api.dependencies.auth import PermissionChecker, get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.models.user import User
 from app.schemas.notifications import (
     CampaignCreateRequest,
@@ -15,7 +16,9 @@ from app.schemas.notifications import (
 from app.services.notifications import notification_service
 from app.utils.api_response import success_response
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(require_feature_unlocked("notifications_communication"))]
+)
 
 
 @router.get("")

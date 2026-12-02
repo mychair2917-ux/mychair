@@ -5,6 +5,7 @@ from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, Query
 
 from app.api.dependencies.auth import PermissionChecker
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
 from app.models.user import User
@@ -13,7 +14,7 @@ from app.services.leave import LeaveService
 from app.services.notifications import notification_service
 from app.utils.api_response import success_response
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("leave"))])
 leave_service = LeaveService()
 logger = logging.getLogger(__name__)
 

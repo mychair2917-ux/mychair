@@ -174,6 +174,9 @@ class ProfileService:
         current_user.refresh_token_version += 1
         current_user.updated_by = str(current_user.id)
         await current_user.save()
+        from app.services.feature_lock_service import feature_lock_service
+
+        await feature_lock_service.revoke_user_tokens(current_user)
 
     async def upload_avatar(self, current_user: User, file: UploadFile) -> ProfileResponse:
         raw_ct = (file.content_type or "").lower().split(";")[0].strip()

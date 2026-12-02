@@ -11,7 +11,11 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.router import api_router
 from app.core.config import Settings, settings
-from app.core.exceptions import SalonERPException
+from app.core.exceptions import (
+    FeatureLockedException,
+    FeatureLockRateLimitException,
+    SalonERPException,
+)
 from app.core.logging_config import setup_logging
 from app.db.connection import close_db, init_db, ping_db
 from app.db.seed_super_admin import ensure_super_admin
@@ -115,6 +119,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Feature-Lock-Token"],
 )
 
 app.add_middleware(TenantMiddleware)
@@ -122,6 +127,45 @@ app.add_middleware(RequestLoggingMiddleware)
 
 Path(settings.PUBLIC_ASSET_DIR).mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=settings.PUBLIC_ASSET_DIR), name="static")
+
+
+@app.exception_handler(FeatureLockedException)
+async def feature_locked_exception_handler(
+    request: Request, exc: FeatureLockedException
+) -> JSONResponse:
+    """Returns 403 with machine-readable feature lock metadata without leaking secrets."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "success": False,
+            "message": exc.detail if isinstance(exc.detail, str) else str(exc.detail),
+            "data": {
+                "error_code": "FEATURE_LOCKED",
+                "feature_key": exc.feature_key,
+            },
+            "errors": None,
+        },
+    )
+
+
+@app.exception_handler(FeatureLockRateLimitException)
+async def feature_lock_rate_limit_exception_handler(
+    request: Request, exc: FeatureLockRateLimitException
+) -> JSONResponse:
+    """Returns 429 with Retry-After metadata when PIN verification is temporarily locked out."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        headers=exc.headers,
+        content={
+            "success": False,
+            "message": exc.detail if isinstance(exc.detail, str) else str(exc.detail),
+            "data": {
+                "error_code": "FEATURE_LOCK_RATE_LIMITED",
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+            "errors": None,
+        },
+    )
 
 
 @app.exception_handler(SalonERPException)

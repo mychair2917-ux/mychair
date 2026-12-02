@@ -1,5 +1,6 @@
+from contextlib import asynccontextmanager
 import logging
-from typing import Optional
+from typing import Any, AsyncIterator, Optional
 
 from beanie import init_beanie
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -55,6 +56,7 @@ from app.models.plan_config import PlanConfig
 from app.models.whatsapp_message import WhatsAppMessageLog
 from app.models.salon_whatsapp_account import SalonWhatsAppAccount
 from app.models.bulk_billing import BulkBillingBatch
+from app.models.feature_lock import FeatureLockConfig
 
 logger = logging.getLogger("db")
 
@@ -115,6 +117,7 @@ BEANIE_MODELS = [
     Expense,
     PermissionRecord,
     WhatsAppMessageLog,
+    FeatureLockConfig,
 ]
 
 _mongo_client: Optional[AsyncIOMotorClient] = None
@@ -194,3 +197,27 @@ async def close_db() -> None:
         _mongo_client.close()
         _mongo_client = None
     _db_initialized = False
+
+
+@asynccontextmanager
+async def optional_mongo_transaction() -> AsyncIterator[Optional[Any]]:
+    """
+    Provides an ACID MongoDB transaction session when connected to a replica set or mongos.
+    Falls back to yielding None on standalone MongoDB instances or uninitialized test clients.
+    """
+    if not _db_initialized or _mongo_client is None:
+        yield None
+        return
+
+    topology_type = getattr(
+        getattr(_mongo_client, "topology_description", None),
+        "topology_type_name",
+        None,
+    )
+    if topology_type not in {"ReplicaSetWithPrimary", "ReplicaSetNoPrimary", "Sharded"}:
+        yield None
+        return
+
+    async with await _mongo_client.start_session() as session:
+        async with session.start_transaction():
+            yield session

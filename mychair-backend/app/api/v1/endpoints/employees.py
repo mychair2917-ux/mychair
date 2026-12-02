@@ -3,6 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Query
 
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
 from app.models.user import User
@@ -16,7 +17,7 @@ from app.schemas.employee import (
 from app.services.employee_service import EmployeeService
 from app.utils.api_response import error_response, success_response
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("employees"))])
 employee_service = EmployeeService()
 logger = logging.getLogger(__name__)
 

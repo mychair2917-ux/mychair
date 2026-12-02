@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
 
+    # Feature Lock Security
+    FEATURE_LOCK_TOKEN_EXPIRE_SECONDS: int = 300  # 5 minutes short-lived unlock token
+    FEATURE_LOCK_MAX_ATTEMPTS: int = 5
+    FEATURE_LOCK_ATTEMPT_WINDOW_SECONDS: int = 300
+    FEATURE_LOCK_LOCKOUT_SECONDS: int = 300
+
     # Database (MONGO_URL is the preferred name; MONGODB_URI kept for backward compatibility)
     MONGODB_URI: str = Field(
         default="",

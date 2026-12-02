@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate, useParams } from 'react-router';
 
+import FeatureLockGuard from '../components/featureLock/FeatureLockGuard';
 import { MODULES, ModuleKey, canAccessModule, canAccessTenant, isSuperAdmin } from '../config/rbac';
 import { ROUTE_PATHS } from '../constants';
 import { useAppSelector } from '../redux/hooks';
@@ -76,7 +77,7 @@ const ProtectedRoute = ({
     return <Navigate to={`/${ROUTE_PATHS.NOT_FOUND}`} replace />;
   }
 
-  return children;
+  return <FeatureLockGuard module={module}>{children}</FeatureLockGuard>;
 };
 
 export default ProtectedRoute;

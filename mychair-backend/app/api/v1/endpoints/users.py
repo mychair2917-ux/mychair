@@ -1,13 +1,14 @@
 from typing import List
 from fastapi import APIRouter, Depends, status
 from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
 from app.models.user import User
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
 from app.services.user_service import UserService
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("employees"))])
 user_service = UserService()
 
 

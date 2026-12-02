@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { ChevronDown, LogOut, Menu, PanelLeftClose } from 'lucide-react';
+import { ChevronDown, Lock, LogOut, Menu, PanelLeftClose } from 'lucide-react';
 
+import {
+  isFeatureLockEligibleRole,
+  isSidebarItemLocked,
+} from '../../../config/featureLock';
 import { canApproveLeave, getSidebarNavItems, isSuperAdmin } from '../../../config/rbac';
+import { useFeatureLockAccess } from '../../featureLock/FeatureLockGuard';
 import { resolveMediaUrl } from '../../../utils/media';
 import { useAuthActions } from '../../../hooks/useAuthActions';
 import { useAppSelector } from '../../../redux/hooks';
@@ -49,6 +54,11 @@ const Sidebar: React.FC = () => {
   const effectiveOrgId = orgId ?? storedOrgId ?? undefined;
   const displayName = getUserDisplayName(user);
 
+  const { canRender: canFetchPendingLeave } = useFeatureLockAccess('leave');
+  const isLockEligible = isFeatureLockEligibleRole(user?.role);
+  const { isEnabled: isFeatureLockEnabled, lockedFeatures } = useAppSelector(
+    (state) => state.featureLock
+  );
   const canApprove = canApproveLeave(user?.role);
   const { data: pendingLeaveData } = useListPendingLeaveQuery(
     {
@@ -56,7 +66,7 @@ const Sidebar: React.FC = () => {
       limit: 1,
       salon_id: selectedSalonId || undefined,
     },
-    { skip: !canApprove }
+    { skip: !canApprove || !canFetchPendingLeave }
   );
   const pendingCount = pendingLeaveData?.data?.total ?? 0;
 
@@ -276,7 +286,21 @@ const Sidebar: React.FC = () => {
                           )}
                         />
                         {isSidebarOpen && (
-                          <span className={cn(labelClass, 'ml-3')}>{item.name}</span>
+                          <span className={cn(labelClass, 'ml-3 flex items-center gap-1.5')}>
+                            <span className="truncate">{item.name}</span>
+                            {isLockEligible &&
+                              isSidebarItemLocked(
+                                item.module,
+                                undefined,
+                                isFeatureLockEnabled,
+                                lockedFeatures
+                              ) && (
+                                <Lock
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--color-brand-gold)]"
+                                  aria-label="Protected feature"
+                                />
+                              )}
+                          </span>
                         )}
                       </div>
                       {isSidebarOpen && (
@@ -300,23 +324,40 @@ const Sidebar: React.FC = () => {
                       >
                         <div className="overflow-hidden">
                           <div className="ml-4 flex min-w-0 flex-col border-l border-[var(--color-sidebar-border)] py-1 pl-3">
-                            {item.children.map((child, childIndex) => (
-                              <Link
-                                key={child.path}
-                                to={child.path}
-                                title={child.name}
-                                onClick={handleNavClick}
-                                className={cn(
-                                  childLinkClass,
-                                  childIndex > 0 && 'mt-1',
-                                  isPathActive(child.path)
-                                    ? 'bg-[rgba(255,255,255,0.09)] text-white shadow-[inset_0_0_0_1px_var(--color-sidebar-border-strong)]'
-                                    : 'text-[var(--color-sidebar-text-muted)] hover:bg-[rgba(255,255,255,0.05)] hover:text-white'
-                                )}
-                              >
-                                {child.name}
-                              </Link>
-                            ))}
+                            {item.children.map((child, childIndex) => {
+                              const childLocked =
+                                isLockEligible &&
+                                isSidebarItemLocked(
+                                  child.module,
+                                  child.permissionKey,
+                                  isFeatureLockEnabled,
+                                  lockedFeatures
+                                );
+                              return (
+                                <Link
+                                  key={child.path}
+                                  to={child.path}
+                                  title={child.name}
+                                  onClick={handleNavClick}
+                                  className={cn(
+                                    childLinkClass,
+                                    'flex items-center justify-between gap-2',
+                                    childIndex > 0 && 'mt-1',
+                                    isPathActive(child.path)
+                                      ? 'bg-[rgba(255,255,255,0.09)] text-white shadow-[inset_0_0_0_1px_var(--color-sidebar-border-strong)]'
+                                      : 'text-[var(--color-sidebar-text-muted)] hover:bg-[rgba(255,255,255,0.05)] hover:text-white'
+                                  )}
+                                >
+                                  <span className="truncate">{child.name}</span>
+                                  {childLocked && (
+                                    <Lock
+                                      className="h-3 w-3 shrink-0 text-[var(--color-brand-gold)]"
+                                      aria-label="Protected feature"
+                                    />
+                                  )}
+                                </Link>
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -367,7 +408,21 @@ const Sidebar: React.FC = () => {
                       )}
                     </div>
                     {isSidebarOpen && (
-                      <span className={cn(labelClass, 'ml-3')}>{item.name}</span>
+                      <span className={cn(labelClass, 'ml-3 flex items-center gap-1.5')}>
+                        <span className="truncate">{item.name}</span>
+                        {isLockEligible &&
+                          isSidebarItemLocked(
+                            item.module,
+                            undefined,
+                            isFeatureLockEnabled,
+                            lockedFeatures
+                          ) && (
+                            <Lock
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--color-brand-gold)]"
+                              aria-label="Protected feature"
+                            />
+                          )}
+                      </span>
                     )}
                   </div>
                   {isSidebarOpen &&

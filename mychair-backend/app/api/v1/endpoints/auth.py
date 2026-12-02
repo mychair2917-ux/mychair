@@ -176,6 +176,9 @@ async def logout(
     current_user.refresh_token_version = (current_user.refresh_token_version or 0) + 1
     current_user.last_login = now_utc()
     await current_user.save()
+    from app.services.feature_lock_service import feature_lock_service
+
+    await feature_lock_service.revoke_user_tokens(current_user)
     return success_response("Logged out successfully")
 
 

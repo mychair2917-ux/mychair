@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, Query, status
 
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
 from app.models.user import User
@@ -7,7 +8,7 @@ from app.schemas.salon_service import SalonServiceCreate, SalonServiceUpdate, Sa
 from app.services.salon_service import SalonServiceService
 from app.utils.api_response import success_response
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("services"))])
 salon_service_service = SalonServiceService()
 
 

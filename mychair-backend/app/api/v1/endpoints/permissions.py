@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 
 from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.models.user import User
 from app.schemas.permissions import (
     FinalPermissionsResponse,
@@ -15,7 +16,7 @@ router = APIRouter()
 permission_service = PermissionService()
 
 
-@router.get("/registry")
+@router.get("/registry", dependencies=[Depends(require_feature_unlocked("roles_permissions"))])
 async def get_permission_registry(
     current_user: User = Depends(get_current_user),
 ):
@@ -37,7 +38,7 @@ async def get_my_permissions(
     )
 
 
-@router.get("/roles/{role}")
+@router.get("/roles/{role}", dependencies=[Depends(require_feature_unlocked("roles_permissions"))])
 async def get_role_permissions(
     role: str,
     current_user: User = Depends(get_current_user),
@@ -56,7 +57,7 @@ async def get_role_permissions(
     )
 
 
-@router.put("/roles/{role}")
+@router.put("/roles/{role}", dependencies=[Depends(require_feature_unlocked("roles_permissions"))])
 async def update_role_permissions(
     role: str,
     payload: UpdatePermissionsRequest,
@@ -71,7 +72,7 @@ async def update_role_permissions(
     )
 
 
-@router.get("/users/{user_id}")
+@router.get("/users/{user_id}", dependencies=[Depends(require_feature_unlocked("roles_permissions"))])
 async def get_user_permissions(
     user_id: str,
     current_user: User = Depends(get_current_user),
@@ -92,7 +93,7 @@ async def get_user_permissions(
     )
 
 
-@router.put("/users/{user_id}")
+@router.put("/users/{user_id}", dependencies=[Depends(require_feature_unlocked("roles_permissions"))])
 async def update_user_permissions(
     user_id: str,
     payload: UpdatePermissionsRequest,

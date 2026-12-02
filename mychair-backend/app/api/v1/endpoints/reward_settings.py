@@ -9,6 +9,7 @@ from beanie import PydanticObjectId
 from pydantic import BaseModel, Field
 
 from app.api.dependencies.auth import PermissionChecker
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.core import tenant_context
 from app.core.exceptions import ResourceNotFoundException
 from app.models.reward_settings import RewardSettings, RewardSegment
@@ -16,7 +17,9 @@ from app.models.user import User
 from app.utils.api_response import success_response, error_response
 from app.utils.timezone import now_utc
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(require_feature_unlocked("customer_analytics_rewards"))]
+)
 
 
 def _effective_tenant(current_user: User) -> Optional[str]:

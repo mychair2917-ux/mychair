@@ -3,6 +3,7 @@ import { CalendarPlus, Filter } from 'lucide-react';
 import { Navigate } from 'react-router-dom';
 
 import LeaveApplyModal from '../../components/leave/LeaveApplyModal';
+import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import LeaveRejectModal from '../../components/leave/LeaveRejectModal';
 import LeaveRequestsTable from '../../components/leave/LeaveRequestsTable';
 import {
@@ -68,12 +69,13 @@ const LeaveManagement: React.FC = () => {
     selectedSalonId ?? orgId
   );
 
+  const { canRender: canFetchEmployees } = useFeatureLockAccess('employees');
   const { data: employeesData } = useListEmployeesQuery(
     {
       tenant_id: employeeTenantId,
       status: 'ACTIVE',
     },
-    { skip: !showEmployeeFilter }
+    { skip: !showEmployeeFilter || !canFetchEmployees }
   );
 
   const employeeOptions = useMemo(() => {

@@ -150,6 +150,9 @@ class ForgotPasswordService:
         user.refresh_token_version = (user.refresh_token_version or 0) + 1
 
         await user.save()
+        from app.services.feature_lock_service import feature_lock_service
+
+        await feature_lock_service.revoke_user_tokens(user)
 
         logger.info("Password reset completed successfully for user_id=%s", str(user.id))
 

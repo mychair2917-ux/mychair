@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from app.api.dependencies.auth import PermissionChecker
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.auth.rbac_config import (
     ROLE_SUPER_ADMIN,
     ROLE_SALON_OWNER,
@@ -21,7 +22,9 @@ from app.models.user import User
 from app.services.customer_membership import get_salon_membership_settings
 from app.utils.api_response import success_response, error_response
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(require_feature_unlocked("customer_analytics_membership"))]
+)
 
 
 def _effective_tenant(current_user: User) -> Optional[str]:

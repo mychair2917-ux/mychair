@@ -13,6 +13,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field
 
 from app.api.dependencies.auth import PermissionChecker, get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.auth.rbac_config import (
     ROLE_SALON_ADMIN,
     ROLE_SALON_MANAGER,
@@ -59,7 +60,9 @@ from app.utils.api_response import error_response, success_response
 from app.utils.phone import PHONE_INVALID, PHONE_MISSING, normalize_mobile
 from app.utils.timezone import now_utc, timezone
 
-router = APIRouter()
+router = APIRouter(
+    dependencies=[Depends(require_feature_unlocked("customer_analytics_customers"))]
+)
 
 
 # ─────────────────────────────── helpers ────────────────────────────────────

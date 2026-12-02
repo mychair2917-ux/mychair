@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from beanie import PydanticObjectId
 
 from app.api.dependencies.auth import PermissionChecker, get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.auth.rbac_config import ROLE_SUPER_ADMIN, ROLE_SALON_OWNER
 from app.core.config import settings
 from app.models.user import User
@@ -106,7 +107,7 @@ def _verify_salon_access(user: User, salon_id: str) -> None:
         )
 
 
-@router.get("/config")
+@router.get("/config", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def get_whatsapp_config(
     current_user: User = Depends(get_current_user),
 ):
@@ -129,7 +130,7 @@ async def get_whatsapp_config(
     )
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def get_whatsapp_status(
     salon_id: str = Query(..., description="Salon ID"),
     current_user: User = Depends(get_current_user),
@@ -171,7 +172,7 @@ async def get_whatsapp_status(
         )
 
 
-@router.post("/embedded-signup/exchange")
+@router.post("/embedded-signup/exchange", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def exchange_embedded_signup(
     payload: WhatsAppEmbeddedSignupPayload,
     current_user: User = Depends(get_current_user),
@@ -209,7 +210,7 @@ async def exchange_embedded_signup(
 
 
 
-@router.post("/connect")
+@router.post("/connect", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def connect_whatsapp(
     payload: WhatsAppConnectPayload,
     current_user: User = Depends(get_current_user),
@@ -236,7 +237,7 @@ async def connect_whatsapp(
     return success_response("WhatsApp connected successfully", data=data)
 
 
-@router.post("/disconnect")
+@router.post("/disconnect", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def disconnect_whatsapp(
     salon_id: str = Query(..., description="Salon ID"),
     current_user: User = Depends(get_current_user),
@@ -248,7 +249,7 @@ async def disconnect_whatsapp(
     return success_response("WhatsApp disconnected successfully", data=data)
 
 
-@router.patch("/settings")
+@router.patch("/settings", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def update_whatsapp_settings(
     payload: WhatsAppSettingsUpdatePayload,
     current_user: User = Depends(get_current_user),
@@ -272,7 +273,7 @@ async def update_whatsapp_settings(
     return success_response("WhatsApp settings updated successfully", data=data)
 
 
-@router.post("/test")
+@router.post("/test", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def send_test_whatsapp_message(
     payload: WhatsAppTestMessagePayload,
     current_user: User = Depends(get_current_user),
@@ -298,7 +299,7 @@ async def send_test_whatsapp_message(
     )
 
 
-@router.get("/messages")
+@router.get("/messages", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def list_whatsapp_messages(
     salon_id: str = Query(..., description="Salon ID"),
     page: int = Query(default=1, ge=1),

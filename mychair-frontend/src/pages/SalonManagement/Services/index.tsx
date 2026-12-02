@@ -1,6 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { AlertCircle, Layers3, Package, Pencil, Plus, Scissors, Sparkles, Tag, Trash2, Warehouse, Upload } from 'lucide-react';
+import { AlertCircle, Layers3, Lock, Package, Pencil, Plus, Scissors, Sparkles, Tag, Trash2, Warehouse, Upload } from 'lucide-react';
+
+import {
+  FeatureLockTabGate,
+  useFeatureLockAccess,
+} from '../../../components/featureLock/FeatureLockGuard';
+import {
+  isFeatureEffectivelyLocked,
+  isFeatureLockEligibleRole,
+} from '../../../config/featureLock';
 
 import {
   Button,
@@ -151,9 +160,18 @@ const Services: React.FC = () => {
   } = useGetSalonServicesQuery(salonId ? { salon_id: salonId } : undefined, {
     skip: !salonId,
   });
+  const isLockEligible = isFeatureLockEligibleRole(user?.role);
+  const { isEnabled: isFeatureLockEnabled, lockedFeatures } = useAppSelector(
+    (state) => state.featureLock
+  );
+  const isProductsTabLocked =
+    isLockEligible &&
+    isFeatureEffectivelyLocked('inventory_products', isFeatureLockEnabled, lockedFeatures);
+  const { canRender: canAccessProducts } = useFeatureLockAccess('inventory_products');
+
   const { data: masterProductsData, isLoading: isLoadingMasterProducts } =
     useGetMasterProductsQuery();
-  const shouldLoadBrands = Boolean(salonId) && activeTab === 'products';
+  const shouldLoadBrands = Boolean(salonId) && activeTab === 'products' && canAccessProducts;
   const { data: brandsData, isLoading: isLoadingBrands } = useGetBrandsQuery(
     salonId ? { salon_id: salonId } : undefined,
     { skip: !shouldLoadBrands }
@@ -163,7 +181,7 @@ const Services: React.FC = () => {
     isLoading: isLoadingSalonProducts,
     isFetching: isFetchingSalonProducts,
   } = useGetSalonProductsQuery(salonId ? { salon_id: salonId } : undefined, {
-    skip: !salonId,
+    skip: !salonId || activeTab !== 'products' || !canAccessProducts,
   });
 
   const [createSalonService, { isLoading: isCreating }] = useCreateSalonServiceMutation();
@@ -775,9 +793,11 @@ const Services: React.FC = () => {
             ? isFetchingSalonServices
               ? 'Refreshing salon data...'
               : `${salonServices.length} services configured`
-            : isFetchingSalonProducts
-              ? 'Refreshing salon data...'
-              : `${salonProducts.length} products configured`}
+            : !canAccessProducts
+              ? 'PIN protected'
+              : isFetchingSalonProducts
+                ? 'Refreshing salon data...'
+                : `${salonProducts.length} products configured`}
         </div>
       </div>
 
@@ -785,6 +805,7 @@ const Services: React.FC = () => {
         {tabConfig.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.key;
+          const tabLocked = tab.key === 'products' && isProductsTabLocked;
           return (
             <button
               key={tab.key}
@@ -798,6 +819,7 @@ const Services: React.FC = () => {
             >
               <Icon className="h-4 w-4" />
               {tab.label}
+              {tabLocked && <Lock className="h-3.5 w-3.5 shrink-0" aria-label="Protected tab" />}
             </button>
           );
         })}
@@ -1102,6 +1124,7 @@ const Services: React.FC = () => {
           )}
         </div>
       ) : (
+        <FeatureLockTabGate featureKey="inventory_products">
         <div className="space-y-6">
           <div className="overflow-hidden rounded-3xl border border-gray-200 bg-white shadow-sm transition-all duration-200 hover:shadow-md">
             <div className="border-b border-gray-100 bg-gradient-to-r from-gray-50/80 via-white to-amber-50/30 px-6 py-5 sm:px-7">
@@ -1409,6 +1432,7 @@ const Services: React.FC = () => {
             </div>
           )}
         </div>
+        </FeatureLockTabGate>
       )}
 
       <CommonModal

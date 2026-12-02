@@ -28,6 +28,11 @@ export const API_PATHS = {
     CHANGE_PASSWORD: '/profile/change-password',
     AVATAR_UPLOAD: '/profile/avatar',
     AVATAR_REMOVE: '/profile/avatar/remove',
+    FEATURE_LOCK: '/profile/feature-lock',
+    FEATURE_LOCK_PIN: '/profile/feature-lock/pin',
+    FEATURE_LOCK_SETTINGS: '/profile/feature-lock/settings',
+    FEATURE_LOCK_VERIFY: '/profile/feature-lock/verify',
+    FEATURE_LOCK_REVOKE: '/profile/feature-lock/revoke',
   },
   EMPLOYEES: {
     LIST: '/employees',
@@ -53,6 +58,7 @@ export const API_PATHS = {
   INVENTORY: {
     OVERVIEW: '/inventory/overview',
     STOCKS: '/inventory/stocks',
+    STOCK_DETAIL: (id: string) => `/inventory/stocks/${id}`,
     PURCHASE: '/inventory/purchase',
     USE: '/inventory/use',
     REPORTS: '/inventory/reports',

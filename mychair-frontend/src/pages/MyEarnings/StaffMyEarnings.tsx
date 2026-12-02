@@ -15,6 +15,7 @@ import {
 
 import '../../utils/echarts-init';
 import { Button, Input, ProgressBar, Select } from '../../components/common';
+import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import {
   useGetMyEarningsSummaryQuery,
   useGetMyIncentiveBreakdownQuery,
@@ -179,8 +180,9 @@ const StaffMyEarnings: React.FC = () => {
     );
   }, [user]);
 
+  const { canRender: canFetchEmployees } = useFeatureLockAccess('employees');
   const { data: employeesRes } = useListEmployeesQuery(undefined, {
-    skip: !isPrivilegedRole,
+    skip: !isPrivilegedRole || !canFetchEmployees,
   });
   const employees = employeesRes?.data ?? [];
 

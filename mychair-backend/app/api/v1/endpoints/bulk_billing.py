@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from pydantic import BaseModel, Field
 
 from app.api.dependencies.auth import PermissionChecker
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.core import tenant_context
 from app.models.bulk_billing import BulkBillingBatch
 from app.models.salon import Salon
@@ -23,7 +24,7 @@ from beanie import PydanticObjectId
 
 logger = logging.getLogger("bulk_billing")
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("billing_bills"))])
 
 
 class ConfirmBulkImportRequest(BaseModel):

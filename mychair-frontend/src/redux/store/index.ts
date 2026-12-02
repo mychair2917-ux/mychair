@@ -4,6 +4,8 @@ import { setupListeners } from '@reduxjs/toolkit/query';
 import apiStateReducer from '../slices/api/apiStatusSlice';
 import { baseApi } from '../slices/api/baseApi';
 import authReducer from '../slices/auth/authSlice';
+import featureLockReducer from '../slices/featureLock/featureLockSlice';
+import '../slices/featureLock/featureLockApi';
 import '../slices/invitations/invitationsApi';
 import '../slices/salonOwner/salonOwnerApi';
 import '../slices/employees/employeesApi';
@@ -27,6 +29,7 @@ export const store = configureStore({
   reducer: {
     [baseApi.reducerPath]: baseApi.reducer,
     auth: authReducer,
+    featureLock: featureLockReducer,
     apiStatus: apiStateReducer,
   },
   middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(baseApi.middleware),

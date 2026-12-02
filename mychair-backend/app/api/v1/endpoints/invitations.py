@@ -2,6 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.invitation import get_invite_actor
 from app.api.dependencies.super_admin import require_super_admin
 from app.models.user import User
@@ -22,7 +23,10 @@ invite_service = InviteService()
 legacy_invitation_service = InvitationService()
 
 
-@router.get("/form-options")
+@router.get(
+    "/form-options",
+    dependencies=[Depends(require_feature_unlocked("invite", user_dependency=get_invite_actor))],
+)
 async def get_invitation_form_options(
     tenant_id: Optional[str] = Query(
         default=None,
@@ -37,7 +41,10 @@ async def get_invitation_form_options(
     )
 
 
-@router.get("")
+@router.get(
+    "",
+    dependencies=[Depends(require_feature_unlocked("invite", user_dependency=get_invite_actor))],
+)
 async def list_invites(
     status: Optional[str] = Query(
         default=None,
@@ -67,7 +74,10 @@ async def list_invites(
     return success_response("Invitations retrieved successfully", data=data)
 
 
-@router.post("")
+@router.post(
+    "",
+    dependencies=[Depends(require_feature_unlocked("invite", user_dependency=get_invite_actor))],
+)
 async def create_invite(
     payload: CreateInviteRequest,
     actor: User = Depends(get_invite_actor),
@@ -93,7 +103,10 @@ async def accept_invitation(payload: AcceptInviteRequest):
     )
 
 
-@router.post("/resend")
+@router.post(
+    "/resend",
+    dependencies=[Depends(require_feature_unlocked("invite", user_dependency=get_invite_actor))],
+)
 async def resend_invitation(
     payload: ResendInviteRequest,
     actor: User = Depends(get_invite_actor),
@@ -104,7 +117,10 @@ async def resend_invitation(
     return success_response("Invitation resent successfully", data=data)
 
 
-@router.post("/cancel")
+@router.post(
+    "/cancel",
+    dependencies=[Depends(require_feature_unlocked("invite", user_dependency=get_invite_actor))],
+)
 async def cancel_invitation(
     payload: CancelInviteRequest,
     actor: User = Depends(get_invite_actor),

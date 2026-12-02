@@ -10,7 +10,7 @@ class ProductInventory(BaseTenantDocument):
     """
 
     salon_id: str = Field(..., index=True)
-    product_id: str = Field(..., index=True)
+    product_id: Optional[str] = Field(default=None, index=True)
     brand_id: Optional[str] = Field(default=None, index=True)
     product_name_snapshot: str = Field(..., max_length=150)
     brand_name_snapshot: Optional[str] = Field(default=None, max_length=100)
@@ -19,6 +19,7 @@ class ProductInventory(BaseTenantDocument):
     stock_quantity: int = Field(default=0)
     min_threshold: int = Field(default=5, ge=0)
     buying_price: float = Field(default=0.0, ge=0.0)
+    selling_price: Optional[float] = Field(default=None, ge=0.0)
     total_value: float = Field(default=0.0)
 
     class Settings:
@@ -85,6 +86,8 @@ class InventoryTransaction(BaseTenantDocument):
     # Price per unit for auditing cost of goods sold (COGS)
     unit_cost: float = Field(default=0.0, ge=0.0)
     price: Optional[float] = Field(default=None, ge=0.0)
+    selling_price: Optional[float] = Field(default=None, ge=0.0)
+    total_cost: Optional[float] = Field(default=None)
     
     # Linked triggers e.g., Appointment ID or Invoice ID
     reference_id: Optional[str] = Field(default=None, index=True)

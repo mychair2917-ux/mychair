@@ -8,6 +8,7 @@ import {
   InventoryQueryParams,
   InventoryReports,
   InventoryStockItem,
+  InventoryStockUpdateRequest,
   InventoryUseRequest,
 } from './Types';
 
@@ -61,6 +62,18 @@ export const inventoryApi = baseApi.injectEndpoints({
       }),
       providesTags: ['Inventory'],
     }),
+    updateInventoryStock: builder.mutation<
+      ApiResponse<InventoryStockItem>,
+      { id: string; salon_id: string; body: InventoryStockUpdateRequest }
+    >({
+      query: ({ id, salon_id, body }) => ({
+        url: API_PATHS.INVENTORY.STOCK_DETAIL(id),
+        method: HTTP_METHODS.PUT,
+        params: { salon_id },
+        body,
+      }),
+      invalidatesTags: ['Inventory', 'SalonProducts', 'Brands'],
+    }),
   }),
 });
 
@@ -70,4 +83,5 @@ export const {
   useCreateInventoryPurchaseMutation,
   useCreateInventoryUseMutation,
   useGetInventoryReportsQuery,
+  useUpdateInventoryStockMutation,
 } = inventoryApi;

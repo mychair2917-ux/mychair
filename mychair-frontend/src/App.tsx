@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import { Outlet, useLocation } from 'react-router';
 
 import { ErrorBoundary } from './components/common';
+import FeatureLockBootstrap from './components/featureLock/FeatureLockBootstrap';
 import PermissionsBootstrap from './components/permissions/PermissionsBootstrap';
 import AuthProfileSync from './components/auth/AuthProfileSync';
 import NotificationRealtimeBridge from './components/notifications/NotificationRealtimeBridge';
@@ -74,6 +75,7 @@ function App() {
     <div className="app-shell min-h-dvh bg-[var(--color-surface-bg)] text-[var(--color-text-primary)]">
       <ScrollToTop />
       <PermissionsBootstrap />
+      <FeatureLockBootstrap />
       <NotificationRealtimeBridge />
       <SubscriptionGuard />
 

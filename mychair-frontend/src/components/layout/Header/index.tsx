@@ -10,10 +10,16 @@ import { useGetSalonsListQuery } from '../../../redux/slices/salons/salonsApi';
 import {
   Bell,
   ChevronDown,
+  Lock,
   LogOut,
   Settings,
   UserCircle2,
 } from 'lucide-react';
+import {
+  isFeatureEffectivelyLocked,
+  isFeatureLockEligibleRole,
+} from '../../../config/featureLock';
+import { useFeatureLockAccess } from '../../featureLock/FeatureLockGuard';
 import { formatDateDMY } from '../../../utils/utilities';
 import { getProfilePath, getSettingsPath } from '../../../redux/slices/auth/authSession';
 import { useAuthActions } from '../../../hooks/useAuthActions';
@@ -37,9 +43,22 @@ const Header: React.FC = () => {
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const notificationMenuRef = useRef<HTMLDivElement>(null);
   const { isLoggingOut, logoutUser } = useAuthActions();
-  const { data: unreadData } = useGetUnreadNotificationCountQuery({
-    salon_id: selectedSalonId || undefined,
-  });
+  const isLockEligible = isFeatureLockEligibleRole(user?.role);
+  const { isEnabled: isFeatureLockEnabled, lockedFeatures } = useAppSelector(
+    (state) => state.featureLock
+  );
+  const {
+    canRender: canFetchUnreadNotifications,
+    isLockedFeature: isNotificationsFeatureLocked,
+  } = useFeatureLockAccess('notifications_communication');
+  const isSettingsLocked =
+    isLockEligible && isFeatureEffectivelyLocked('settings', isFeatureLockEnabled, lockedFeatures);
+  const { data: unreadData } = useGetUnreadNotificationCountQuery(
+    {
+      salon_id: selectedSalonId || undefined,
+    },
+    { skip: !canFetchUnreadNotifications }
+  );
   const { data: salonsData, isLoading: isLoadingSalons } = useGetSalonsListQuery(undefined, {
     skip: !showBranchSelector,
   });
@@ -129,7 +148,15 @@ const Header: React.FC = () => {
             aria-label="Open notifications"
           >
             <Bell className="h-5 w-5" />
-            {(unreadData?.data.unread_count ?? 0) > 0 && (
+            {isNotificationsFeatureLocked && (
+              <span
+                className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-[var(--color-brand-gold)] text-white"
+                title="Notifications are PIN-protected"
+              >
+                <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+              </span>
+            )}
+            {!isNotificationsFeatureLocked && (unreadData?.data.unread_count ?? 0) > 0 && (
               <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-[10px] font-bold text-white">
                 {Math.min(unreadData?.data.unread_count ?? 0, 99)}
               </span>
@@ -190,17 +217,28 @@ const Header: React.FC = () => {
               </div>
 
               <div className="py-2">
-                {profileMenuItems.map((item) => (
-                  <Link
-                    key={item.label}
-                    to={item.to}
-                    onClick={() => setIsProfileMenuOpen(false)}
-                    className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-bg)]"
-                  >
-                    <item.icon className="h-4 w-4 text-[var(--color-brand-gold-dark)]" />
-                    <span>{item.label}</span>
-                  </Link>
-                ))}
+                {profileMenuItems.map((item) => {
+                  const isLockedMenuItem = item.label === 'Settings' && isSettingsLocked;
+                  return (
+                    <Link
+                      key={item.label}
+                      to={item.to}
+                      onClick={() => setIsProfileMenuOpen(false)}
+                      className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-bg)]"
+                    >
+                      <span className="flex items-center gap-3">
+                        <item.icon className="h-4 w-4 text-[var(--color-brand-gold-dark)]" />
+                        <span>{item.label}</span>
+                      </span>
+                      {isLockedMenuItem && (
+                        <Lock
+                          className="h-3.5 w-3.5 text-[var(--color-brand-gold-dark)]"
+                          aria-label="Protected feature"
+                        />
+                      )}
+                    </Link>
+                  );
+                })}
               </div>
 
               <div className="border-t border-[var(--color-border-soft)] pt-2">

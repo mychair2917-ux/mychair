@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.api.dependencies.super_admin import require_super_admin
 from app.auth.rbac_config import Module, ROLE_SALON_OWNER, ROLE_SUPER_ADMIN
@@ -138,7 +139,7 @@ async def update_plan_features(
         return error_response(str(e), status_code=400)
 
 
-@router.get("/plans")
+@router.get("/plans", dependencies=[Depends(require_feature_unlocked("subscription_management"))])
 async def list_plans(
     current_user: User = Depends(require_module(Module.SUBSCRIPTION_MANAGEMENT)),
 ):
@@ -147,7 +148,7 @@ async def list_plans(
     return success_response("Plans loaded", data=SUBSCRIPTION_PLANS)
 
 
-@router.get("/me")
+@router.get("/me", dependencies=[Depends(require_feature_unlocked("subscription_management"))])
 async def get_my_subscription(
     current_user: User = Depends(require_module(Module.SUBSCRIPTION_MANAGEMENT)),
 ):

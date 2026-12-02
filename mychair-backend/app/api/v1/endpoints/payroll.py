@@ -3,6 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
 from app.constants.payroll_options import SALARY_TYPES
@@ -14,7 +15,7 @@ from app.schemas.payroll import (
 from app.services.payroll import PayrollService
 from app.utils.api_response import success_response
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("billing_payroll"))])
 payroll_service = PayrollService()
 logger = logging.getLogger(__name__)
 

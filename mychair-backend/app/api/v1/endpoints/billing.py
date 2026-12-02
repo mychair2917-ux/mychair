@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from typing import Any, Dict, List, Optional
 from beanie import PydanticObjectId
 from app.api.dependencies.auth import PermissionChecker
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.core import tenant_context
 from app.models.user import User
 from app.models.billing import Invoice, Payment
@@ -19,7 +20,7 @@ from app.utils.api_response import success_response
 from app.utils.timezone import KOLKATA_TZ
 from app.api.v1.endpoints.bulk_billing import router as bulk_billing_router
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("billing_bills"))])
 router.include_router(bulk_billing_router)
 billing_service = BillingService()
 whatsapp_service = WhatsAppService()

@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse
 
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
 from app.constants.expense_options import EXPENSE_CATEGORIES, PAYMENT_MODES
@@ -17,7 +18,7 @@ router = APIRouter()
 expense_service = ExpenseService()
 
 
-@router.get("/categories")
+@router.get("/categories", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def get_expense_categories(
     current_user: User = Depends(require_module(Module.BILLING_FINANCE)),
 ):
@@ -27,7 +28,7 @@ async def get_expense_categories(
     )
 
 
-@router.get("/payment-modes")
+@router.get("/payment-modes", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def get_payment_modes(
     current_user: User = Depends(require_module(Module.BILLING_FINANCE)),
 ):
@@ -37,7 +38,7 @@ async def get_payment_modes(
     )
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def list_expenses(
     salon_id: str = Query(..., description="Salon branch ID"),
     page: int = Query(default=1, ge=1),
@@ -77,7 +78,7 @@ async def get_receipt_file(file_name: str):
     return FileResponse(Path(file_path), media_type=media_type)
 
 
-@router.get("/{expense_id}")
+@router.get("/{expense_id}", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def get_expense(
     expense_id: str,
     current_user: User = Depends(require_module(Module.BILLING_FINANCE)),
@@ -89,7 +90,7 @@ async def get_expense(
     )
 
 
-@router.post("")
+@router.post("", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def create_expense(
     payload: ExpenseCreateRequest,
     current_user: User = Depends(require_module(Module.BILLING_FINANCE)),
@@ -101,7 +102,7 @@ async def create_expense(
     )
 
 
-@router.put("/{expense_id}")
+@router.put("/{expense_id}", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def update_expense(
     expense_id: str,
     payload: ExpenseUpdateRequest,
@@ -114,7 +115,7 @@ async def update_expense(
     )
 
 
-@router.delete("/{expense_id}")
+@router.delete("/{expense_id}", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def delete_expense(
     expense_id: str,
     current_user: User = Depends(require_module(Module.BILLING_FINANCE)),
@@ -123,7 +124,7 @@ async def delete_expense(
     return success_response("Expense deleted successfully", data={"deleted": True})
 
 
-@router.post("/{expense_id}/receipt")
+@router.post("/{expense_id}/receipt", dependencies=[Depends(require_feature_unlocked("billing_expenses"))])
 async def upload_expense_receipt(
     expense_id: str,
     receipt: UploadFile = File(...),

@@ -6,6 +6,10 @@ from beanie import PydanticObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 
 from app.api.dependencies.auth import PermissionChecker, get_current_user
+from app.api.dependencies.feature_lock import (
+    require_any_feature_unlocked,
+    require_feature_unlocked,
+)
 from app.auth.rbac_config import (
     ROLE_SALON_ADMIN,
     ROLE_SALON_MANAGER,
@@ -323,7 +327,7 @@ async def _batch_appointment_responses(appointments: List[Appointment]) -> List[
     return results
 
 
-@router.get("/clients")
+@router.get("/clients", dependencies=[Depends(require_any_feature_unlocked("billing", "appointments"))])
 async def search_clients(
     search: str = Query(default="", min_length=1),
     current_user: User = Depends(PermissionChecker("appointments.view")),
@@ -391,7 +395,7 @@ async def search_clients(
     return success_response("Clients retrieved successfully", data=[_customer_response(c) for c in top_customers])
 
 
-@router.get("/clients/generate-id")
+@router.get("/clients/generate-id", dependencies=[Depends(require_any_feature_unlocked("billing", "appointments"))])
 async def generate_appointment_client_id(
     current_user: User = Depends(PermissionChecker("appointments.create")),
 ):
@@ -404,7 +408,7 @@ async def generate_appointment_client_id(
     )
 
 
-@router.get("/clients/check-phone")
+@router.get("/clients/check-phone", dependencies=[Depends(require_any_feature_unlocked("billing", "appointments"))])
 async def check_client_phone(
     phone: str = Query(..., min_length=5, max_length=20),
     current_user: User = Depends(PermissionChecker("appointments.create")),
@@ -435,7 +439,7 @@ async def check_client_phone(
     )
 
 
-@router.post("/clients", status_code=status.HTTP_201_CREATED)
+@router.post("/clients", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_any_feature_unlocked("billing", "appointments"))])
 async def create_client(
     payload: CustomerQuickCreate,
     current_user: User = Depends(PermissionChecker("appointments.create")),
@@ -553,7 +557,7 @@ async def create_client(
     return success_response("Client created successfully", data=_customer_response(customer), status_code=201)
 
 
-@router.get("/clients/{customer_id}/history")
+@router.get("/clients/{customer_id}/history", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def get_client_history(
     customer_id: str,
     salon_id: Optional[str] = Query(default=None),
@@ -579,7 +583,7 @@ async def get_client_history(
     )
 
 
-@router.get("/services")
+@router.get("/services", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def list_services(
     current_user: User = Depends(PermissionChecker("appointments.view")),
 ):
@@ -603,7 +607,7 @@ async def list_services(
     )
 
 
-@router.get("/salon-services")
+@router.get("/salon-services", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def list_salon_services_for_appointments(
     salon_id: Optional[str] = Query(default=None),
     current_user: User = Depends(PermissionChecker("appointments.view")),
@@ -650,7 +654,7 @@ async def list_salon_services_for_appointments(
     return success_response("Salon services retrieved successfully", data=payload)
 
 
-@router.get("/salon-products")
+@router.get("/salon-products", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def list_salon_products_for_appointments(
     salon_id: Optional[str] = Query(default=None),
     current_user: User = Depends(PermissionChecker("appointments.view")),
@@ -732,7 +736,7 @@ async def list_salon_products_for_appointments(
     return success_response("Salon products retrieved successfully", data=payload)
 
 
-@router.get("/staff")
+@router.get("/staff", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def list_staff_users(
     current_user: User = Depends(PermissionChecker("appointments.view")),
 ):
@@ -762,7 +766,7 @@ QUEUE_ACTIVE_STATUSES = {"BOOKED", "CHECKED_IN", "IN_PROGRESS"}
 QUEUE_ALL_STATUSES = QUEUE_ACTIVE_STATUSES | {"COMPLETED", "CANCELLED", "NO_SHOW"}
 
 
-@router.get("/frontdesk/today")
+@router.get("/frontdesk/today", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def get_frontdesk_today(
     salon_id: str,
     status_filter: Optional[str] = Query(default=None),
@@ -801,7 +805,7 @@ async def get_frontdesk_today(
     )
 
 
-@router.post("/frontdesk", status_code=status.HTTP_201_CREATED)
+@router.post("/frontdesk", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_feature_unlocked("billing"))])
 async def create_frontdesk_booking(
     payload: FrontDeskAppointmentCreate,
     background_tasks: BackgroundTasks,
@@ -856,7 +860,7 @@ async def create_frontdesk_booking(
 
 
 
-@router.post("/quick", status_code=status.HTTP_201_CREATED)
+@router.post("/quick", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def create_quick_appointment(
     payload: QuickAppointmentCreate,
     current_user: User = Depends(get_current_user),
@@ -961,7 +965,7 @@ async def create_quick_appointment(
     )
 
 
-@router.get("/today")
+@router.get("/today", dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def get_today_appointments(
     salon_id: str = Query(..., description="Salon Branch ID"),
     search: Optional[str] = Query(default=None, description="Search by name, phone or date"),
@@ -1104,7 +1108,7 @@ async def get_today_appointments(
 
 
 
-@router.put("/{id}", response_model=None)
+@router.put("/{id}", response_model=None, dependencies=[Depends(require_feature_unlocked("billing"))])
 async def update_frontdesk_booking(
     id: str,
     payload: FrontDeskAppointmentCreate,
@@ -1305,7 +1309,7 @@ async def update_frontdesk_booking(
     return success_response("Appointment updated successfully", data=await _appointment_response(appt))
 
 
-@router.get("/list")
+@router.get("/list", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def list_appointments(
     salon_id: str = Query(..., description="Salon branch ID"),
     page: int = Query(default=1, ge=1),
@@ -1406,7 +1410,7 @@ async def list_appointments(
     )
 
 
-@router.post("/", response_model=AppointmentResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/", response_model=AppointmentResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def create_booking(
     payload: AppointmentCreate,
     background_tasks: BackgroundTasks,
@@ -1461,7 +1465,7 @@ async def create_booking(
     return appt
 
 
-@router.put("/{id}/status", response_model=AppointmentResponse)
+@router.put("/{id}/status", response_model=AppointmentResponse, dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def update_booking_status(
     id: str,
     payload: AppointmentStatusUpdate,
@@ -1519,7 +1523,7 @@ async def update_booking_status(
     return appt
 
 
-@router.put("/{id}/payment")
+@router.put("/{id}/payment", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def update_appointment_payment(
     id: str,
     payload: AppointmentPaymentUpdate,
@@ -1556,7 +1560,7 @@ async def update_appointment_payment(
     )
 
 
-@router.get("/calendar", response_model=List[AppointmentResponse])
+@router.get("/calendar", response_model=List[AppointmentResponse], dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def get_salon_calendar(
     salon_id: str,
     start_range: datetime,
@@ -1579,7 +1583,7 @@ async def get_salon_calendar(
     )
 
 
-@router.get("/{id}")
+@router.get("/{id}", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def get_appointment_by_id(
     id: str,
     current_user: User = Depends(get_current_user),

@@ -3,13 +3,14 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.auth.rbac_config import ROLE_SALON_OWNER, normalize_role
 from app.models.user import User
 from app.services.my_earnings import MyEarningsService
 from app.services.salon_earnings import SalonEarningsService
 from app.utils.api_response import success_response
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_feature_unlocked("my_earnings"))])
 my_earnings_service = MyEarningsService()
 salon_earnings_service = SalonEarningsService()
 

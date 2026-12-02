@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from beanie import PydanticObjectId
 
 from app.auth.rbac_config import ROLE_SUPER_ADMIN, normalize_role
@@ -170,18 +172,31 @@ class SalonProductService:
             return str(master_product.id), master_product.name
 
         product_name = (payload.custom_product_name or "").strip()
+        name_regex = {"$regex": f"^{re.escape(product_name)}$", "$options": "i"}
         existing_product = await Product.find_one(
-            Product.tenant_id == tenant_id,
-            Product.name == product_name,
-            Product.is_deleted == False,
+            {
+                "tenant_id": tenant_id,
+                "name": name_regex,
+                "is_deleted": False,
+                "is_active": True,
+            }
         )
+        if not existing_product:
+            existing_product = await Product.find_one(
+                {
+                    "tenant_id": None,
+                    "name": name_regex,
+                    "is_deleted": False,
+                    "is_active": True,
+                }
+            )
         if existing_product:
             return str(existing_product.id), existing_product.name
 
         created_product = Product(
             tenant_id=tenant_id,
             name=product_name,
-            price=payload.price,
+            price=max(round(float(payload.price or 0.0), 2), 0.0),
             tax_rate=0.0,
             is_active=True,
             created_by=str(actor.id),
@@ -192,7 +207,12 @@ class SalonProductService:
     async def create_salon_product(
         self, actor: User, payload: SalonProductCreate, salon_id: str | None = None
     ) -> SalonProductListItem:
-        if payload.price is None or payload.price <= 0:
+        effective_type = (payload.product_type or "SELLING").strip().upper()
+        if effective_type == "SERVICE":
+            if payload.price is None or payload.price < 0:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=422, detail="Selling price cannot be negative")
+        elif payload.price is None or payload.price <= 0:
             from fastapi import HTTPException
             raise HTTPException(status_code=422, detail="Selling price must be strictly greater than ₹0")
         resolved_salon_id = await self._resolve_actor_salon_scope(actor, salon_id)
@@ -220,9 +240,9 @@ class SalonProductService:
             brand_id=resolved_brand_id,
             custom_product_name=payload.custom_product_name,
             custom_brand_name=brand_name if not resolved_brand_id else None,
-            price=payload.price,
+            price=round(float(payload.price), 2),
             status="ACTIVE",
-            product_type=payload.product_type or "SELLING",
+            product_type=effective_type or "SELLING",
             created_by=str(actor.id),
         )
         await item.insert()
@@ -320,9 +340,6 @@ class SalonProductService:
         salon_id: str | None = None,
     ) -> SalonProductListItem:
         resolved_salon_id = await self._resolve_actor_salon_scope(actor, salon_id)
-        if payload.price is None or payload.price <= 0:
-            from fastapi import HTTPException
-            raise HTTPException(status_code=422, detail="Selling price must be strictly greater than ₹0")
         item = await SalonProduct.find_one(
             SalonProduct.id == PydanticObjectId(salon_product_id),
             SalonProduct.salon_id == resolved_salon_id,
@@ -330,6 +347,17 @@ class SalonProductService:
         )
         if not item:
             raise ResourceNotFoundException("Salon product not found")
+
+        effective_type = (
+            payload.product_type or getattr(item, "product_type", "SELLING") or "SELLING"
+        ).strip().upper()
+        if effective_type == "SERVICE":
+            if payload.price is None or payload.price < 0:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=422, detail="Selling price cannot be negative")
+        elif payload.price is None or payload.price <= 0:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=422, detail="Selling price must be strictly greater than ₹0")
 
         old_product_id = item.product_id
         old_brand_id = item.brand_id
@@ -353,19 +381,37 @@ class SalonProductService:
             exclude_id=str(item.id),
         )
 
+        rounded_selling_price = round(float(payload.price), 2)
         item.product_id = resolved_product_id
         item.brand_id = resolved_brand_id
         item.custom_product_name = payload.custom_product_name
         item.custom_brand_name = brand_name if not resolved_brand_id else None
-        item.price = payload.price
+        item.price = rounded_selling_price
         item.status = payload.status
-        item.product_type = payload.product_type or getattr(item, "product_type", "SELLING")
+        item.product_type = effective_type
         item.updated_by = str(actor.id)
         await item.save()
 
-        # Sync to ProductInventory snapshot
-        from app.models.inventory import ProductInventory
-        
+        # Sync to ProductInventory snapshot without overwriting buying_price
+        from app.models.inventory import InventoryTransaction, ProductInventory
+
+        if (old_product_id, old_brand_id) != (resolved_product_id, resolved_brand_id):
+            await InventoryTransaction.find(
+                {
+                    "salon_id": resolved_salon_id,
+                    "product_id": old_product_id,
+                    "brand_id": old_brand_id,
+                    "is_deleted": False,
+                }
+            ).update(
+                {
+                    "$set": {
+                        "product_id": resolved_product_id,
+                        "brand_id": resolved_brand_id,
+                    }
+                }
+            )
+
         # Check if new inventory key already exists
         existing_new_inventory = await ProductInventory.find_one({
             "salon_id": resolved_salon_id,
@@ -373,37 +419,43 @@ class SalonProductService:
             "brand_id": resolved_brand_id,
             "is_deleted": False,
         })
-        
+
         old_inventory = await ProductInventory.find_one({
             "salon_id": resolved_salon_id,
             "product_id": old_product_id,
             "brand_id": old_brand_id,
             "is_deleted": False,
         })
-        
+
         if old_inventory:
             if existing_new_inventory and existing_new_inventory.id != old_inventory.id:
                 # Merge old inventory into the existing new inventory
                 existing_new_inventory.stock_quantity += old_inventory.stock_quantity
                 existing_new_inventory.product_name_snapshot = product_name
                 existing_new_inventory.brand_name_snapshot = brand_name
-                existing_new_inventory.buying_price = payload.price
+                existing_new_inventory.selling_price = rounded_selling_price
                 existing_new_inventory.product_type = item.product_type
-                existing_new_inventory.total_value = round(existing_new_inventory.stock_quantity * payload.price, 2)
+                existing_new_inventory.total_value = round(
+                    existing_new_inventory.stock_quantity * existing_new_inventory.buying_price,
+                    2,
+                )
                 await existing_new_inventory.save()
-                
+
                 # Soft delete the old inventory
                 old_inventory.is_deleted = True
                 await old_inventory.save()
             else:
-                # Update old inventory with new key and snapshots
+                # Update old inventory with new key and snapshots while preserving buying_price
                 old_inventory.product_id = resolved_product_id
                 old_inventory.brand_id = resolved_brand_id
                 old_inventory.product_name_snapshot = product_name
                 old_inventory.brand_name_snapshot = brand_name
-                old_inventory.buying_price = payload.price
+                old_inventory.selling_price = rounded_selling_price
                 old_inventory.product_type = item.product_type
-                old_inventory.total_value = round(old_inventory.stock_quantity * payload.price, 2)
+                old_inventory.total_value = round(
+                    old_inventory.stock_quantity * old_inventory.buying_price,
+                    2,
+                )
                 await old_inventory.save()
 
         return SalonProductListItem(

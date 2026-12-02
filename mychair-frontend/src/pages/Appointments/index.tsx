@@ -17,6 +17,7 @@ import {
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import BulkBillingModal from '../../components/billing/BulkBillingModal';
+import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import { EditAppointmentModal, canEditAppointment } from '../../components/appointments/EditAppointmentModal';
 import { Button, CommonDropdown, Input, Modal, MonthSelector, MONTH_NAMES, Select } from '../../components/common';
 import ModalBody from '../../components/common/Modal/ModalBody';
@@ -869,9 +870,10 @@ const Appointments: React.FC = () => {
 
   const [selectedAppointmentForBilling, setSelectedAppointmentForBilling] = useState<TodayAppointmentItem | null>(null);
 
+  const { canRender: canFetchAppointmentsToday } = useFeatureLockAccess('appointments');
   const { data: todayRegisterData } = useGetRegisterTodayAppointmentsQuery(
     { salon_id: salonId },
-    { skip: !salonId }
+    { skip: !salonId || !canFetchAppointmentsToday }
   );
   const activeTodayAppointments = useMemo(() => {
     const rawItems = todayRegisterData?.data?.items || [];
