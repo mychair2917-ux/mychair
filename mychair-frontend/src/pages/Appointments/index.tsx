@@ -811,76 +811,6 @@ const AppointmentListTab: React.FC<{
                             {appt.notes}
                           </div>
                         </div>
-                      </div>
-                    ) : (
-                      <span className="text-gray-400">-</span>
-                    )}
-                  </td>
-                  <td className="px-3 py-3">
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${paymentStatusStyles[appt.payment_status] ?? 'bg-gray-100 text-gray-600'}`}
-                    >
-                      {paymentStatusLabels[appt.payment_status] ?? appt.payment_status}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap">
-                    <PaymentMethodBadge
-                      paymentMethod={appt.payment_type}
-                      paymentMethods={appt.payment_methods}
-                      paymentBreakdown={appt.payment_breakdown}
-                      isSplitPayment={appt.is_split_payment}
-                      refundedAmount={appt.refunded_amount}
-                    />
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap">
-                    <div>
-                      <p className="font-medium text-gray-900">{formatCurrency(appt.total_price)}</p>
-                      {canUpdatePaymentStatus(appt.payment_status) && (
-                        <p className="text-xs text-gray-500">
-                          Paid {formatCurrency(appt.paid_amount || 0)}
-                        </p>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 text-right">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className="!px-2 !py-1 text-xs"
-                      title={appt.payment_status === 'PENDING' ? 'No bill yet' : 'Download bill'}
-                      disabled={downloadingBillId === rowKey}
-                      onClick={async () => {
-                        if (appt.payment_status === 'PENDING') {
-                          showToast('warning', 'No bill available — payment is still pending.');
-                          return;
-                        }
-                        setDownloadingBillId(rowKey);
-                        try {
-                          const listRes = await fetchBillByAppointment({
-                            salon_id: salonId,
-                            appointment_id: appt.id,
-                          }).unwrap();
-                          if (!listRes.data) {
-                            showToast('warning', 'No bill found for this appointment.');
-                            return;
-                          }
-                          const detailRes = await fetchBillDetail(listRes.data.id).unwrap();
-                          if (detailRes.data) {
-                            downloadInvoicePDF(detailRes.data);
-                          } else {
-                            downloadInvoicePDF(listRes.data);
-                          }
-                        } catch {
-                          showToast('error', 'Failed to fetch bill. Please try again.');
-                        } finally {
-                          setDownloadingBillId(null);
-                        }
-                      }}
-                    >
-                      {downloadingBillId === rowKey ? (
-                        <span className="text-xs text-gray-400">…</span>
-                      ) : appt.payment_status === 'PENDING' ? (
-                        <ReceiptText className="h-4 w-4 text-gray-300" />
                       ) : (
                         <span className="text-gray-400">-</span>
                       )}
@@ -892,15 +822,23 @@ const AppointmentListTab: React.FC<{
                         {paymentStatusLabels[appt.payment_status] ?? appt.payment_status}
                       </span>
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3 whitespace-nowrap">
+                      <PaymentMethodBadge
+                        paymentMethod={appt.payment_type}
+                        paymentMethods={appt.payment_methods}
+                        paymentBreakdown={appt.payment_breakdown}
+                        isSplitPayment={appt.is_split_payment}
+                        refundedAmount={appt.refunded_amount}
+                      />
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <div>
-                        <p className="font-medium text-gray-900">₹{appt.total_price}</p>
-                        <p className="text-xs text-gray-500">
-                          {appt.payment_type || '-'}
-                          {canUpdatePaymentStatus(appt.payment_status)
-                            ? ` · paid ₹${appt.paid_amount || 0}`
-                            : ''}
-                        </p>
+                        <p className="font-medium text-gray-900">{formatCurrency(appt.total_price)}</p>
+                        {canUpdatePaymentStatus(appt.payment_status) && (
+                          <p className="text-xs text-gray-500">
+                            Paid {formatCurrency(appt.paid_amount || 0)}
+                          </p>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right">
@@ -963,67 +901,69 @@ const AppointmentListTab: React.FC<{
                       )}
                     </td>
                   </tr>
-                );
+          );
               })
             )}
-          </tbody>
-        </table>
-      </div>
+        </tbody>
+      </table>
+    </div>
 
-      {/* Pagination */}
-      {!isLoading && total > 0 && (
-        <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3">
-          <p className="text-xs text-gray-500">
-            Showing <span className="font-medium">{startItem}–{endItem}</span> of{' '}
-            <span className="font-medium">{total}</span> entries
-          </p>
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              className="!px-2 !py-1"
-              onClick={() => setPage((p) => p - 1)}
-              disabled={page <= 1 || isFetching}
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
-              const pn =
-                totalPages <= 7
+      {/* Pagination */ }
+  {
+    !isLoading && total > 0 && (
+      <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3">
+        <p className="text-xs text-gray-500">
+          Showing <span className="font-medium">{startItem}–{endItem}</span> of{' '}
+          <span className="font-medium">{total}</span> entries
+        </p>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            className="!px-2 !py-1"
+            onClick={() => setPage((p) => p - 1)}
+            disabled={page <= 1 || isFetching}
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </Button>
+          {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
+            const pn =
+              totalPages <= 7
+                ? i + 1
+                : page <= 4
                   ? i + 1
-                  : page <= 4
-                    ? i + 1
-                    : page >= totalPages - 3
-                      ? totalPages - 6 + i
-                      : page - 3 + i;
-              if (pn < 1 || pn > totalPages) return null;
-              return (
-                <button
-                  key={pn}
-                  type="button"
-                  onClick={() => setPage(pn)}
-                  disabled={isFetching}
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium transition-colors ${pn === page
-                    ? 'bg-[var(--color-brand-gold)] text-white'
-                    : 'text-gray-600 hover:bg-gray-100'
-                    }`}
-                >
-                  {pn}
-                </button>
-              );
-            })}
-            <Button
-              type="button"
-              variant="ghost"
-              className="!px-2 !py-1"
-              onClick={() => setPage((p) => p + 1)}
-              disabled={page >= totalPages || isFetching}
-            >
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          </div>
+                  : page >= totalPages - 3
+                    ? totalPages - 6 + i
+                    : page - 3 + i;
+            if (pn < 1 || pn > totalPages) return null;
+            return (
+              <button
+                key={pn}
+                type="button"
+                onClick={() => setPage(pn)}
+                disabled={isFetching}
+                className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium transition-colors ${pn === page
+                  ? 'bg-[var(--color-brand-gold)] text-white'
+                  : 'text-gray-600 hover:bg-gray-100'
+                  }`}
+              >
+                {pn}
+              </button>
+            );
+          })}
+          <Button
+            type="button"
+            variant="ghost"
+            className="!px-2 !py-1"
+            onClick={() => setPage((p) => p + 1)}
+            disabled={page >= totalPages || isFetching}
+          >
+            <ChevronRight className="h-4 w-4" />
+          </Button>
         </div>
-      )}
+      </div>
+    )
+  }
 
       <PaymentUpdateModal
         open={Boolean(updatingAppointment)}
@@ -1052,7 +992,7 @@ const AppointmentListTab: React.FC<{
           refetch();
         }}
       />
-    </div>
+    </div >
   );
 };
 
