@@ -303,6 +303,14 @@ class AppointmentService:
         staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
         if not staff:
             raise ResourceNotFoundException("Staff member not found")
+
+        staff_user = None
+        if staff.user_id:
+            try:
+                staff_user = await User.find_one(User.id == PydanticObjectId(staff.user_id), User.is_deleted == False)
+            except Exception:
+                staff_user = None
+        staff_name = user_display_name(staff_user) if staff_user else None
             
         # 2. Retrieve services, compute total duration and snapshot prices
         total_duration = 0
@@ -327,7 +335,9 @@ class AppointmentService:
                     name=svc.name,
                     price=svc.price,
                     duration_minutes=svc.duration_minutes,
-                    tax_rate=svc.tax_rate
+                    tax_rate=svc.tax_rate,
+                    staff_id=staff_id,
+                    staff_name=staff_name,
                 )
             )
             
@@ -426,6 +436,20 @@ class AppointmentService:
         This keeps the flow fast for walk-ins while still snapshotting services.
         """
         start_dt = make_aware(start_datetime)
+        existing_appt = None
+        if appointment_id:
+            try:
+                existing_appt = await self.appointment_repo.get(appointment_id)
+            except Exception:
+                existing_appt = None
+
+        if existing_appt:
+            existing_status = (existing_appt.status or "").upper()
+            if existing_status == "CANCELLED":
+                raise ImmutableResourceException("Cancelled appointments cannot be billed")
+            if existing_status in {"COMPLETED", "BILLED"}:
+                raise ImmutableResourceException("This appointment has already been billed")
+
         try:
             cust_obj_id = PydanticObjectId(customer_id)
         except Exception as exc:
@@ -682,13 +706,6 @@ class AppointmentService:
         appt_date_str = ist_dt.strftime("%Y-%m-%d")
         appt_time_str = ist_dt.strftime("%H:%M")
 
-        existing_appt = None
-        if appointment_id:
-            try:
-                existing_appt = await self.appointment_repo.get(appointment_id)
-            except Exception:
-                existing_appt = None
-
         if existing_appt:
             existing_appt.salon_id = salon_id
             existing_appt.customer_id = customer_id
@@ -918,6 +935,20 @@ class AppointmentService:
             raise ResourceNotFoundException("Appointment not found")
 
         start_dt = make_aware(start_datetime)
+        existing_appt = None
+        if appointment_id:
+            try:
+                existing_appt = await self.appointment_repo.get(appointment_id)
+            except Exception:
+                existing_appt = None
+
+        if existing_appt:
+            existing_status = (existing_appt.status or "").upper()
+            if existing_status == "CANCELLED":
+                raise ImmutableResourceException("Cancelled appointments cannot be billed")
+            if existing_status in {"COMPLETED", "BILLED"}:
+                raise ImmutableResourceException("This appointment has already been billed")
+
         try:
             cust_obj_id = PydanticObjectId(customer_id)
         except Exception as exc:

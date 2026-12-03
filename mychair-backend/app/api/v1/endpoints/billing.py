@@ -15,6 +15,12 @@ from app.core.exceptions import ResourceNotFoundException
 from app.schemas.billing import InvoiceCreate, PaymentCreate, RefundCreate
 from app.services.billing import BillingService
 from app.services.notifications import notification_service
+from app.services.payment_summary import (
+    collected_amount_for_filter,
+    fetch_payments_by_invoice_ids,
+    matches_payment_method_filter,
+    resolve_payment_breakdown,
+)
 from app.services.whatsapp import WhatsAppService
 from app.utils.api_response import success_response
 from app.utils.timezone import KOLKATA_TZ
@@ -26,7 +32,10 @@ billing_service = BillingService()
 whatsapp_service = WhatsAppService()
 
 
-def _invoice_to_dict(invoice: Invoice) -> Dict[str, Any]:
+def _invoice_to_dict(
+    invoice: Invoice,
+    payments: Optional[List[Payment]] = None,
+) -> Dict[str, Any]:
     """Serializes an Invoice document to a dict for API response."""
     services_summary = ", ".join(
         item.name for item in invoice.items if item.item_type == "SERVICE"
@@ -37,6 +46,12 @@ def _invoice_to_dict(invoice: Invoice) -> Dict[str, Any]:
     staff_names = list({
         item.staff_name for item in invoice.items if item.staff_name
     })
+    payment_info = resolve_payment_breakdown(
+        payments,
+        fallback_method=invoice.payment_method,
+        fallback_paid=float(invoice.paid_amount or 0.0),
+        payment_status=invoice.payment_status,
+    )
     return {
         "id": str(invoice.id),
         "invoice_number": invoice.invoice_number,
@@ -49,6 +64,10 @@ def _invoice_to_dict(invoice: Invoice) -> Dict[str, Any]:
         "customer_name": invoice.customer_name,
         "customer_phone": invoice.customer_phone,
         "payment_method": invoice.payment_method,
+        "payment_methods": payment_info["payment_methods"],
+        "payment_breakdown": payment_info["payment_breakdown"],
+        "is_split_payment": payment_info["is_split_payment"],
+        "refunded_amount": payment_info["refunded_amount"],
         "payment_status": invoice.payment_status,
         "notes": getattr(invoice, "notes", None),
         "status": invoice.status,
@@ -139,8 +158,11 @@ async def list_bills(
         query["payment_status"] = payment_status.upper()
     if isinstance(bill_status, str) and bill_status:
         query["status"] = bill_status.upper()
-    if isinstance(payment_method, str) and payment_method:
-        query["payment_method"] = payment_method.upper()
+    payment_method_filter = (
+        payment_method.strip().upper()
+        if isinstance(payment_method, str) and payment_method.strip()
+        else None
+    )
     if isinstance(staff_id, str) and staff_id:
         query["items.staff_id"] = staff_id
     if isinstance(staff_name, str) and staff_name.strip():
@@ -221,7 +243,6 @@ async def list_bills(
 
     # Latest billing entry MUST appear first, deterministic tie-breaker with _id DESC
     invoices_query = Invoice.find(query).sort("-created_at", "-_id")
-    total = await Invoice.find(query).count()
 
     # Calculate month-wide / query-wide aggregate statistics
     total_amount = 0.0
@@ -229,42 +250,97 @@ async def list_bills(
     total_pending = 0.0
     total_tax = 0.0
     total_discount = 0.0
-
-    if total > 0:
-        try:
-            pipeline = [
-                {"$match": query},
-                {
-                    "$group": {
-                        "_id": None,
-                        "total_amount": {"$sum": "$total_amount"},
-                        "total_paid": {"$sum": "$paid_amount"},
-                        "total_pending": {"$sum": "$remaining_amount"},
-                        "total_tax": {"$sum": "$tax_amount"},
-                        "total_discount": {"$sum": "$discount_amount"},
-                    }
-                },
-            ]
-            agg_result = await Invoice.aggregate(pipeline).to_list()
-            if agg_result:
-                agg_data = agg_result[0]
-                total_amount = round(float(agg_data.get("total_amount") or 0.0), 2)
-                total_paid = round(float(agg_data.get("total_paid") or 0.0), 2)
-                total_pending = round(float(agg_data.get("total_pending") or 0.0), 2)
-                total_tax = round(float(agg_data.get("total_tax") or 0.0), 2)
-                total_discount = round(float(agg_data.get("total_discount") or 0.0), 2)
-        except Exception:
-            pass
-
     skip = (page_num - 1) * limit_num
-    raw_invoices = await invoices_query.skip(skip).limit(limit_num).to_list()
+
+    if payment_method_filter:
+        all_candidates = await invoices_query.to_list()
+        candidate_ids = [str(inv.id) for inv in all_candidates if getattr(inv, "id", None)]
+        all_payments_by_inv = await fetch_payments_by_invoice_ids(candidate_ids)
+
+        matched_pairs: List[tuple[Invoice, Optional[List[Payment]], Dict[str, Any]]] = []
+        for inv in all_candidates:
+            inv_id = str(inv.id) if getattr(inv, "id", None) else ""
+            inv_payments = all_payments_by_inv.get(inv_id, [])
+            payment_info = resolve_payment_breakdown(
+                inv_payments,
+                fallback_method=inv.payment_method,
+                fallback_paid=float(inv.paid_amount or 0.0),
+                payment_status=inv.payment_status,
+            )
+            if matches_payment_method_filter(payment_info, payment_method_filter):
+                matched_pairs.append((inv, inv_payments, payment_info))
+
+        total = len(matched_pairs)
+        for inv, _, payment_info in matched_pairs:
+            total_amount = round(total_amount + float(inv.total_amount or 0.0), 2)
+            total_paid = round(
+                total_paid + collected_amount_for_filter(payment_info, payment_method_filter), 2
+            )
+            total_pending = round(total_pending + float(inv.remaining_amount or 0.0), 2)
+            total_tax = round(total_tax + float(inv.tax_amount or 0.0), 2)
+            total_discount = round(total_discount + float(inv.discount_amount or 0.0), 2)
+
+        page_pairs = matched_pairs[skip : skip + limit_num]
+        raw_invoices = [pair[0] for pair in page_pairs]
+        page_payments_by_inv = {
+            str(pair[0].id): pair[1] or []
+            for pair in page_pairs
+            if getattr(pair[0], "id", None)
+        }
+    else:
+        total = await Invoice.find(query).count()
+        if total > 0:
+            try:
+                pipeline = [
+                    {"$match": query},
+                    {
+                        "$group": {
+                            "_id": None,
+                            "total_amount": {"$sum": "$total_amount"},
+                            "total_paid": {"$sum": "$paid_amount"},
+                            "total_pending": {"$sum": "$remaining_amount"},
+                            "total_tax": {"$sum": "$tax_amount"},
+                            "total_discount": {"$sum": "$discount_amount"},
+                        }
+                    },
+                ]
+                agg_result = await Invoice.aggregate(pipeline).to_list()
+                if agg_result:
+                    agg_data = agg_result[0]
+                    total_amount = round(float(agg_data.get("total_amount") or 0.0), 2)
+                    total_paid = round(float(agg_data.get("total_paid") or 0.0), 2)
+                    total_pending = round(float(agg_data.get("total_pending") or 0.0), 2)
+                    total_tax = round(float(agg_data.get("total_tax") or 0.0), 2)
+                    total_discount = round(float(agg_data.get("total_discount") or 0.0), 2)
+            except Exception:
+                fallback_invoices = await invoices_query.to_list()
+                total_amount = round(
+                    sum(float(getattr(inv, "total_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                )
+                total_paid = round(
+                    sum(float(getattr(inv, "paid_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                )
+                total_pending = round(
+                    sum(float(getattr(inv, "remaining_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                )
+                total_tax = round(
+                    sum(float(getattr(inv, "tax_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                )
+                total_discount = round(
+                    sum(float(getattr(inv, "discount_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                )
+
+        raw_invoices = await invoices_query.skip(skip).limit(limit_num).to_list()
+        inv_ids_page = [str(inv.id) for inv in raw_invoices if getattr(inv, "id", None)]
+        page_payments_by_inv = await fetch_payments_by_invoice_ids(inv_ids_page)
 
     inv_ids = [str(inv.id) for inv in raw_invoices if inv.id]
     whatsapp_statuses = await whatsapp_service.latest_statuses_for_invoices(inv_ids)
 
     items = []
     for inv in raw_invoices:
-        item = _invoice_to_dict(inv)
+        inv_id_str = str(inv.id) if getattr(inv, "id", None) else ""
+        item = _invoice_to_dict(inv, payments=page_payments_by_inv.get(inv_id_str))
         item["whatsapp_status"] = whatsapp_statuses.get(str(inv.id), "pending")
         items.append(item)
 
@@ -384,6 +460,16 @@ async def get_bill_detail(
     payments = await Payment.find(
         {"invoice_id": str(invoice.id), "is_deleted": False}
     ).sort("+payment_date").to_list()
+    payment_info = resolve_payment_breakdown(
+        payments,
+        fallback_method=invoice.payment_method,
+        fallback_paid=float(invoice.paid_amount or 0.0),
+        payment_status=invoice.payment_status,
+    )
+    invoice_data["payment_methods"] = payment_info["payment_methods"]
+    invoice_data["payment_breakdown"] = payment_info["payment_breakdown"]
+    invoice_data["is_split_payment"] = payment_info["is_split_payment"]
+    invoice_data["refunded_amount"] = payment_info["refunded_amount"]
 
     # Prefer bill-embedded payment history when present (clearest end-to-end trail).
     bill_doc = None

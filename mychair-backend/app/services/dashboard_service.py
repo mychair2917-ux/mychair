@@ -38,6 +38,7 @@ from app.schemas.dashboard import (
     DashboardAppointmentItem,
     DashboardKpi,
     DashboardOperation,
+    DashboardPaymentSummary,
     DashboardQuickAction,
     DashboardResponse,
     DashboardRoleView,
@@ -49,6 +50,7 @@ from app.schemas.dashboard import (
 from app.services.attendance import AttendanceService
 from app.services.inventory import InventoryService
 from app.services.my_earnings import MyEarningsService
+from app.services.payment_summary import compute_salon_payment_summary
 from app.services.subscription_service import SubscriptionService
 from app.utils.timezone import now_utc
 
@@ -116,6 +118,32 @@ class DashboardService:
         if self._can_access_module(normalized, Module.BILLING_FINANCE, merged_permissions):
             return True
         return has_permission(normalized, "billing.view")
+
+    def _can_view_payment_summary(
+        self, role: str, merged_permissions: Dict[str, bool]
+    ) -> bool:
+        """
+        Payment collection summaries are exposed only to authorized Manager,
+        Salon Owner, and Salon Admin roles — never to employees.
+        """
+        normalized = normalize_role(role) or role
+        if normalized not in {ROLE_SALON_OWNER, ROLE_SALON_ADMIN, ROLE_SALON_MANAGER}:
+            return False
+        if not self._can_view_billing(normalized, merged_permissions):
+            return False
+        if normalized == ROLE_SALON_MANAGER and merged_permissions:
+            billing_keys = (
+                Module.APPOINTMENTS.value,
+                Module.BILLING_FINANCE.value,
+                BILLING_BILLS,
+            )
+            present = [k for k in billing_keys if k in merged_permissions]
+            if present and not any(bool(merged_permissions.get(k)) for k in present):
+                return False
+        return True
+
+    async def _compute_payment_summary(self, tenant_id: str) -> DashboardPaymentSummary:
+        return await compute_salon_payment_summary(tenant_id)
 
     def _can_view_inventory(
         self, role: str, merged_permissions: Dict[str, bool]
@@ -528,6 +556,12 @@ class DashboardService:
             else None
         )
 
+        payment_summary_coro = (
+            self._compute_payment_summary(tenant_id)
+            if self._can_view_payment_summary(user.role, merged_permissions)
+            else None
+        )
+
         (
             invoices,
             appointments,
@@ -536,6 +570,7 @@ class DashboardService:
             attendance_raw,
             inventory_raw,
             pending_leave_count,
+            payment_summary_raw,
         ) = await asyncio.gather(
             invoices_coro,
             appointments_coro,
@@ -544,6 +579,12 @@ class DashboardService:
             attendance_coro if attendance_coro else asyncio.sleep(0),
             inventory_coro if inventory_coro else asyncio.sleep(0),
             leave_coro if leave_coro else asyncio.sleep(0),
+            payment_summary_coro if payment_summary_coro else asyncio.sleep(0),
+        )
+        payment_summary = (
+            payment_summary_raw
+            if isinstance(payment_summary_raw, DashboardPaymentSummary)
+            else None
         )
 
         today_revenue = sum(
@@ -712,6 +753,7 @@ class DashboardService:
             operations=operations,
             alerts=alerts,
             attendance_summary=attendance_summary,
+            payment_summary=payment_summary,
         )
 
     async def _build_manager_dashboard(
@@ -840,6 +882,10 @@ class DashboardService:
             )
             alerts = await self._inventory_alerts_for_tenant(tenant_id, low_stock, overview=inventory_overview)
 
+        payment_summary: Optional[DashboardPaymentSummary] = None
+        if self._can_view_payment_summary(user.role, merged_permissions):
+            payment_summary = await self._compute_payment_summary(tenant_id)
+
         return DashboardResponse(
             role_view="manager",
             subtitle="Salon operations overview.",
@@ -857,6 +903,7 @@ class DashboardService:
             operations=operations,
             alerts=alerts,
             attendance_summary=attendance_summary,
+            payment_summary=payment_summary,
         )
 
     async def _build_staff_dashboard(

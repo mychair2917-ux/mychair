@@ -70,6 +70,23 @@ export interface StaffAttendanceStatus {
   total_hours: number;
 }
 
+export interface PaymentMethodTotals {
+  cash: number;
+  upi: number;
+  other: number;
+  total: number;
+  transaction_count: number;
+}
+
+export interface DashboardPaymentSummary {
+  today: PaymentMethodTotals;
+  monthly: PaymentMethodTotals;
+  today_date: string;
+  month_label: string;
+  currency: string;
+  timezone: string;
+}
+
 export interface DashboardData {
   role_view: DashboardRoleView;
   subtitle: string;
@@ -86,6 +103,7 @@ export interface DashboardData {
   attendance_summary?: AttendanceSnapshot | null;
   staff_attendance?: StaffAttendanceStatus | null;
   performance?: StaffPerformanceMetrics | null;
+  payment_summary?: DashboardPaymentSummary | null;
 }
 
 export interface DashboardQueryParams {

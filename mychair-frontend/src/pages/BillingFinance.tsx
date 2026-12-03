@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 
 import BulkBillingModal from '../components/billing/BulkBillingModal';
+import PaymentMethodBadge from '../components/billing/PaymentMethodBadge';
 import { Button, Input, MonthSelector, MONTH_NAMES, Select } from '../components/common';
 import { showToast } from '../components/common/Toast/toastService';
 import ExpensesSection from '../components/expenses/ExpensesSection';
@@ -765,6 +766,7 @@ const BillsSection: React.FC<{
             />
           </div>
           <Select
+            aria-label="Filter by payment method"
             className="!h-10 rounded-xl border-[var(--color-border-strong)]"
             value={paymentMethod}
             onChange={(e) => {
@@ -772,12 +774,14 @@ const BillsSection: React.FC<{
               setPage(1);
             }}
             options={[
-              { value: '', label: 'Payment Mode' },
+              { value: '', label: 'All Payment Methods' },
               { value: 'CASH', label: 'Cash' },
               { value: 'UPI', label: 'UPI' },
               { value: 'CARD', label: 'Card' },
               { value: 'SPLIT', label: 'Split' },
+              { value: 'OTHER', label: 'Other' },
             ]}
+            placeholder="All Payment Methods"
           />
           <Select
             className="!h-10 rounded-xl border-[var(--color-border-strong)]"
@@ -902,7 +906,13 @@ const BillsSection: React.FC<{
                         {bill.staff_summary || '-'}
                       </td>
                       <td className="whitespace-nowrap px-4 py-4 text-xs text-gray-600">
-                        {bill.payment_method || '-'}
+                        <PaymentMethodBadge
+                          paymentMethod={bill.payment_method}
+                          paymentMethods={bill.payment_methods}
+                          paymentBreakdown={bill.payment_breakdown}
+                          isSplitPayment={bill.is_split_payment}
+                          refundedAmount={bill.refunded_amount}
+                        />
                       </td>
                       <td className="whitespace-nowrap px-4 py-4">
                         <StatusBadge

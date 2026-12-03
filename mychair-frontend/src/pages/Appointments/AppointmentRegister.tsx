@@ -4,6 +4,7 @@ import { CalendarDays, ReceiptText } from 'lucide-react';
 import { AppointmentRegisterPanel } from '../../components/appointments/AppointmentRegisterPanel';
 import { TodayAppointmentItem } from '../../redux/slices/appointments/Types';
 import { useAppSelector } from '../../redux/hooks';
+import { isSuperAdmin as checkSuperAdmin } from '../../config/rbac';
 import { ROUTE_PATHS } from '../../constants';
 import { Button } from '../../components/common';
 
@@ -14,14 +15,22 @@ const AppointmentRegister: React.FC = () => {
   const storedOrgId = useAppSelector((state) => state.auth.orgId);
   const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
   const role = useAppSelector((state) => state.auth.user?.role);
-  const isSuperAdmin = role === 'super_admin';
-  const salonId = (orgId ?? (isSuperAdmin ? selectedSalonId : storedOrgId) ?? '').trim();
+  const superAdmin = checkSuperAdmin(role);
+  const salonId = (orgId ?? (superAdmin ? selectedSalonId : storedOrgId) ?? '').trim();
+
+  const buildBillingPath = (appointmentId?: string) => {
+    const resolvedOrgId = (orgId || (!superAdmin ? storedOrgId : '') || '').trim();
+    const baseBillingPath = resolvedOrgId
+      ? `/orgs/${resolvedOrgId}/${ROUTE_PATHS.APPOINTMENTS}`
+      : `/${ROUTE_PATHS.ADMIN_APPOINTMENTS}`;
+    return appointmentId
+      ? `${baseBillingPath}?appointmentId=${encodeURIComponent(appointmentId)}`
+      : baseBillingPath;
+  };
 
   const handleSelectAppointmentForBilling = (appt: TodayAppointmentItem) => {
-    // Navigate to Billing page with appointment ID
-    const basePath = orgId ? `/org/${orgId}` : '/admin';
-    const billingPath = `${basePath}/${ROUTE_PATHS.APPOINTMENTS}`;
-    navigate(billingPath, { state: { preselectAppointment: appt } });
+    if (!appt?.id) return;
+    navigate(buildBillingPath(appt.id), { state: { preselectAppointment: appt } });
   };
 
   return (
@@ -45,10 +54,7 @@ const AppointmentRegister: React.FC = () => {
           <div className="flex items-center gap-4">
             <Button
               variant="outline"
-              onClick={() => {
-                const basePath = orgId ? `/orgs/${orgId}` : '/admin';
-                navigate(`${basePath}/${ROUTE_PATHS.APPOINTMENTS}`);
-              }}
+              onClick={() => navigate(buildBillingPath())}
               className="flex items-center gap-2"
             >
               <ReceiptText className="h-4 w-4" />

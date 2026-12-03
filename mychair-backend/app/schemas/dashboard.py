@@ -76,6 +76,23 @@ class StaffAttendanceStatus(BaseModel):
     total_hours: float = 0.0
 
 
+class PaymentMethodTotals(BaseModel):
+    cash: float = 0.0
+    upi: float = 0.0
+    other: float = 0.0
+    total: float = 0.0
+    transaction_count: int = 0
+
+
+class DashboardPaymentSummary(BaseModel):
+    today: PaymentMethodTotals = Field(default_factory=PaymentMethodTotals)
+    monthly: PaymentMethodTotals = Field(default_factory=PaymentMethodTotals)
+    today_date: str
+    month_label: str
+    currency: str = "INR"
+    timezone: str = "Asia/Kolkata"
+
+
 class DashboardResponse(BaseModel):
     role_view: DashboardRoleView
     subtitle: str
@@ -92,3 +109,4 @@ class DashboardResponse(BaseModel):
     attendance_summary: Optional[AttendanceSnapshot] = None
     staff_attendance: Optional[StaffAttendanceStatus] = None
     performance: Optional[StaffPerformanceMetrics] = None
+    payment_summary: Optional[DashboardPaymentSummary] = None

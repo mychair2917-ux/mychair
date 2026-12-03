@@ -11,6 +11,7 @@ import {
   DashboardSkeleton,
   KpiGrid,
   OperationsPanel,
+  PaymentCollectionSection,
   PerformanceList,
   QuickActionsBar,
   StaffPerformancePanel,
@@ -155,6 +156,12 @@ const Dashboard: React.FC = () => {
                   }
                 }}
               />
+            </section>
+          )}
+
+          {dashboard.payment_summary && (
+            <section aria-label="Payment collection tracking">
+              <PaymentCollectionSection summary={dashboard.payment_summary} />
             </section>
           )}
 

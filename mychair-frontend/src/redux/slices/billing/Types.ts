@@ -22,6 +22,10 @@ export interface BillListItem {
   customer_name?: string | null;
   customer_phone?: string | null;
   payment_method?: string | null;
+  payment_methods?: string[];
+  payment_breakdown?: Array<{ method: string; amount: number }>;
+  is_split_payment?: boolean;
+  refunded_amount?: number;
   payment_status: 'PAID' | 'PENDING' | 'PARTIALLY_PAID';
   status: string;
   notes?: string | null;

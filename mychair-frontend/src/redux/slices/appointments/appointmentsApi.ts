@@ -154,7 +154,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.PUT,
         body,
       }),
-      invalidatesTags: ['Appointments', 'Bills', 'Inventory'],
+      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard'],
     }),
     listAppointments: builder.query<ApiResponse<PaginatedAppointmentData>, AppointmentListParams>({
       query: (params) => {
@@ -166,6 +166,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         if (params.search) queryParams.search = params.search;
         if (params.status) queryParams.status = params.status;
         if (params.payment_status) queryParams.payment_status = params.payment_status;
+        if (params.payment_method) queryParams.payment_method = params.payment_method;
         if (params.sort_by) queryParams.sort_by = params.sort_by;
         if (params.sort_order) queryParams.sort_order = params.sort_order;
         if (params.date_from) queryParams.date_from = params.date_from;

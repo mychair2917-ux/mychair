@@ -35,12 +35,14 @@ export interface AppointmentStaffOption {
 
 export interface AppointmentServiceSnapshot {
   service_id: string;
+  salon_service_id?: string | null;
   name: string;
   price: number;
   duration_minutes: number;
   tax_rate: number;
   pricing_type?: string | null;
   staff_id?: string | null;
+  staff_user_id?: string | null;
   staff_name?: string | null;
 }
 
@@ -67,6 +69,11 @@ export interface AppointmentBillingDetails {
   payments: AppointmentBillingPayment[];
 }
 
+export interface PaymentBreakdownItem {
+  method: string;
+  amount: number;
+}
+
 export interface AppointmentTimelineItem {
   status: string;
   changed_at: string;
@@ -80,7 +87,11 @@ export interface AppointmentListItem {
   customer_id: string;
   customer_name: string;
   customer_phone: string;
+  customer_is_member?: boolean;
+  customer_email?: string | null;
+  customer_gender?: string | null;
   staff_id: string;
+  staff_user_id?: string | null;
   staff_name?: string | null;
   /** Unique id for staff-wise list representation rows (same appointment may appear multiple times). */
   row_id?: string;
@@ -94,6 +105,8 @@ export interface AppointmentListItem {
   sold_by?: string | null;
   /** Summed product quantity for product rows; null/undefined for service rows. */
   quantity?: number | null;
+  appointment_date?: string | null;
+  appointment_time?: string | null;
   start_datetime: string;
   end_datetime: string;
   total_price: number;
@@ -101,6 +114,10 @@ export interface AppointmentListItem {
   notes?: string | null;
   booking_source: string;
   payment_type?: string | null;
+  payment_methods?: string[];
+  payment_breakdown?: PaymentBreakdownItem[];
+  is_split_payment?: boolean;
+  refunded_amount?: number;
   payment_status: string;
   paid_amount: number;
   whatsapp_status?: 'sent' | 'failed' | 'pending' | string;
@@ -114,12 +131,15 @@ export interface AppointmentListItem {
 
 export interface AppointmentProductSnapshot {
   product_id: string;
+  salon_product_id?: string | null;
+  brand_id?: string | null;
   name: string;
   price: number;
   tax_rate: number;
   quantity?: number;
   display_name?: string;
   staff_id?: string | null;
+  staff_user_id?: string | null;
   staff_name?: string | null;
 }
 
@@ -167,15 +187,29 @@ export interface QuickAppointmentRequest {
 
 export interface TodayAppointmentItem {
   id: string;
+  salon_id?: string;
   customer_id: string;
   customer_name: string;
   customer_phone: string;
+  customer_is_member?: boolean;
+  customer_email?: string | null;
+  customer_gender?: string | null;
+  staff_id?: string | null;
+  staff_user_id?: string | null;
+  staff_name?: string | null;
   appointment_date: string;
   appointment_time: string;
   type: string;
   status: string;
   start_datetime: string;
   notes?: string;
+  total_price?: number;
+  booking_source?: string;
+  payment_type?: string | null;
+  payment_status?: string;
+  paid_amount?: number;
+  services?: AppointmentServiceSnapshot[];
+  products?: AppointmentProductSnapshot[];
 }
 
 export interface TodayAppointmentsSummary {
@@ -258,6 +292,7 @@ export interface AppointmentListParams {
   search?: string;
   status?: string;
   payment_status?: string;
+  payment_method?: string;
   sort_by?: string;
   sort_order?: string;
   date_from?: string;

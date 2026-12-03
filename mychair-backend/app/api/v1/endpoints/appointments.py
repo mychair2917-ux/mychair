@@ -28,6 +28,7 @@ from app.models.product import Product
 from app.models.salon_product import SalonProduct
 from app.models.salon_service import SalonService
 from app.models.service import Service
+from app.models.staff import Staff
 from app.models.user import User
 from app.repositories.appointment import AppointmentRepository
 from app.utils.user_name import user_display_name
@@ -44,6 +45,11 @@ from app.services.appointment import AppointmentService
 from app.services.appointment_list_rows import (
     expand_appointment_items_to_list_rows,
     row_matches_search,
+)
+from app.services.payment_summary import (
+    fetch_payments_by_invoice_ids,
+    matches_payment_method_filter,
+    resolve_payment_breakdown,
 )
 from app.services.customer_phone import (
     customer_display_name,
@@ -202,9 +208,17 @@ def _format_appointment_item(
 
     customer_name = "Deleted Customer"
     customer_phone = ""
+    customer_is_member = False
+    customer_email = None
+    customer_gender = None
     if customer:
         customer_name = customer.full_name.strip() or "Unnamed Customer"
         customer_phone = customer.phone or ""
+        customer_is_member = bool(getattr(customer, "is_member", False))
+        raw_email = getattr(customer, "email", None)
+        customer_email = raw_email if isinstance(raw_email, str) else None
+        raw_gender = getattr(customer, "gender", None)
+        customer_gender = raw_gender if isinstance(raw_gender, str) else None
 
     return {
         "id": str(appointment.id),
@@ -212,10 +226,13 @@ def _format_appointment_item(
         "customer_id": appointment.customer_id,
         "customer_name": customer_name,
         "customer_phone": customer_phone,
+        "customer_is_member": customer_is_member,
+        "customer_email": customer_email,
+        "customer_gender": customer_gender,
         "staff_id": appointment.staff_id,
         "staff_name": staff_name,
-        "appointment_date": appointment.appointment_date or (to_ist(appointment.start_datetime).strftime("%Y-%m-%d") if getattr(appointment, "start_datetime", None) else None),
-        "appointment_time": appointment.appointment_time or (to_ist(appointment.start_datetime).strftime("%H:%M") if getattr(appointment, "start_datetime", None) else None),
+        "appointment_date": getattr(appointment, "appointment_date", None) or (to_ist(appointment.start_datetime).strftime("%Y-%m-%d") if getattr(appointment, "start_datetime", None) else None),
+        "appointment_time": getattr(appointment, "appointment_time", None) or (to_ist(appointment.start_datetime).strftime("%H:%M") if getattr(appointment, "start_datetime", None) else None),
         "start_datetime": to_utc_iso(appointment.start_datetime),
         "end_datetime": to_utc_iso(appointment.end_datetime),
         "total_price": appointment.total_price,
@@ -242,6 +259,12 @@ def _format_appointment_item(
         "products": [
             {
                 "product_id": product.product_id,
+                "salon_product_id": getattr(product, "salon_product_id", None)
+                if isinstance(getattr(product, "salon_product_id", None), str)
+                else None,
+                "brand_id": getattr(product, "brand_id", None)
+                if isinstance(getattr(product, "brand_id", None), str)
+                else None,
                 "name": product.name,
                 "price": product.price,
                 "tax_rate": product.tax_rate,
@@ -254,6 +277,100 @@ def _format_appointment_item(
     }
 
 
+async def _resolve_staff_user_map(raw_staff_ids: set[str]) -> Dict[str, User]:
+    """Resolve both User IDs and Staff document IDs to active User records."""
+    staff_user_map: Dict[str, User] = {}
+    oids: List[PydanticObjectId] = []
+    for sid in raw_staff_ids:
+        if not sid:
+            continue
+        try:
+            oids.append(PydanticObjectId(sid))
+        except Exception:
+            continue
+    if not oids:
+        return staff_user_map
+
+    users = await User.find({"_id": {"$in": oids}, "is_deleted": False}).to_list()
+    for user_doc in users:
+        staff_user_map[str(user_doc.id)] = user_doc
+
+    unresolved_oids = [oid for oid in oids if str(oid) not in staff_user_map]
+    if unresolved_oids:
+        staff_docs = await Staff.find({"_id": {"$in": unresolved_oids}, "is_deleted": False}).to_list()
+        linked_user_oids: List[PydanticObjectId] = []
+        staff_to_user_id: Dict[str, str] = {}
+        for staff_doc in staff_docs:
+            if staff_doc.user_id:
+                try:
+                    linked_user_oids.append(PydanticObjectId(staff_doc.user_id))
+                    staff_to_user_id[str(staff_doc.id)] = str(staff_doc.user_id)
+                except Exception:
+                    continue
+        if linked_user_oids:
+            linked_users = await User.find({"_id": {"$in": linked_user_oids}, "is_deleted": False}).to_list()
+            user_by_id = {str(u.id): u for u in linked_users}
+            for staff_doc_id, user_id_str in staff_to_user_id.items():
+                user_doc = user_by_id.get(user_id_str)
+                if user_doc:
+                    staff_user_map[staff_doc_id] = user_doc
+    return staff_user_map
+
+
+async def _build_salon_service_lookup(salon_ids: set[str]) -> Dict[tuple[str, str], str]:
+    """Map (salon_id, service_id_or_salon_service_id) -> salon_service_id for active catalog rows."""
+    cleaned_salon_ids = [sid for sid in salon_ids if sid]
+    if not cleaned_salon_ids:
+        return {}
+    salon_services = await SalonService.find(
+        {
+            "salon_id": {"$in": cleaned_salon_ids},
+            "is_deleted": False,
+            "status": "ACTIVE",
+        }
+    ).to_list()
+    lookup: Dict[tuple[str, str], str] = {}
+    for ss in salon_services:
+        ss_id = str(ss.id)
+        lookup[(ss.salon_id, ss_id)] = ss_id
+        if ss.service_id:
+            lookup[(ss.salon_id, ss.service_id)] = ss_id
+    return lookup
+
+
+def _enrich_appointment_payload(
+    item_dict: dict,
+    appointment: Appointment,
+    staff_user_map: Dict[str, User],
+    salon_service_map: Dict[tuple[str, str], str],
+) -> dict:
+    """Attach resolved User staff IDs and salon_service_ids for billing prefill."""
+    appt_staff_user = staff_user_map.get(str(appointment.staff_id)) if appointment.staff_id else None
+    item_dict["staff_user_id"] = str(appt_staff_user.id) if appt_staff_user else None
+    if not item_dict.get("staff_name") and appt_staff_user:
+        item_dict["staff_name"] = user_display_name(appt_staff_user)
+
+    for svc in item_dict.get("services") or []:
+        raw_staff_id = svc.get("staff_id") or appointment.staff_id
+        svc_user = staff_user_map.get(str(raw_staff_id)) if raw_staff_id else None
+        svc["staff_id"] = raw_staff_id
+        svc["staff_user_id"] = str(svc_user.id) if svc_user else None
+        if not svc.get("staff_name") and svc_user:
+            svc["staff_name"] = user_display_name(svc_user)
+        svc_id = str(svc.get("service_id") or "")
+        svc["salon_service_id"] = salon_service_map.get((appointment.salon_id, svc_id))
+
+    for prod in item_dict.get("products") or []:
+        raw_staff_id = prod.get("staff_id") or appointment.staff_id
+        prod_user = staff_user_map.get(str(raw_staff_id)) if raw_staff_id else None
+        prod["staff_id"] = raw_staff_id
+        prod["staff_user_id"] = str(prod_user.id) if prod_user else None
+        if not prod.get("staff_name") and prod_user:
+            prod["staff_name"] = user_display_name(prod_user)
+
+    return item_dict
+
+
 async def _appointment_response(appointment: Appointment) -> dict:
     customer = None
     if appointment.customer_id:
@@ -264,17 +381,25 @@ async def _appointment_response(appointment: Appointment) -> dict:
         except Exception:
             customer = None
 
-    staff = None
+    raw_staff_ids: set[str] = set()
     if appointment.staff_id:
-        try:
-            staff = await User.find_one(
-                {"_id": PydanticObjectId(appointment.staff_id), "is_deleted": False}
-            )
-        except Exception:
-            staff = None
+        raw_staff_ids.add(str(appointment.staff_id))
+    for svc in appointment.services or []:
+        if svc.staff_id:
+            raw_staff_ids.add(str(svc.staff_id))
+    for prod in appointment.products or []:
+        if prod.staff_id:
+            raw_staff_ids.add(str(prod.staff_id))
+
+    staff_user_map = await _resolve_staff_user_map(raw_staff_ids)
+    staff = staff_user_map.get(str(appointment.staff_id)) if appointment.staff_id else None
+    salon_service_map = await _build_salon_service_lookup(
+        {appointment.salon_id} if appointment.salon_id else set()
+    )
 
     whatsapp_status = await whatsapp_service.latest_status_for_appointment(str(appointment.id))
-    return _format_appointment_item(appointment, customer, staff, whatsapp_status)
+    item_dict = _format_appointment_item(appointment, customer, staff, whatsapp_status)
+    return _enrich_appointment_payload(item_dict, appointment, staff_user_map, salon_service_map)
 
 
 async def _batch_appointment_responses(appointments: List[Appointment]) -> List[dict]:
@@ -1051,14 +1176,44 @@ async def get_today_appointments(
     
     next_upcoming = upcoming_items[0] if upcoming_items else None
     
-    active_items = [a for a in all_today if a.status not in {"COMPLETED", "CANCELLED"}]
-    
+    active_items = [a for a in all_today if a.status not in {"COMPLETED", "BILLED", "CANCELLED"}]
+
+    # Batch-fetch Customers, Staff Users, and SalonServices so search & prefill have authoritative DB records
+    customer_oids = set()
+    raw_staff_ids: set[str] = set()
+    for appt in active_items + ([next_upcoming] if next_upcoming else []):
+        if appt.customer_id:
+            try:
+                customer_oids.add(PydanticObjectId(appt.customer_id))
+            except Exception:
+                pass
+        if appt.staff_id:
+            raw_staff_ids.add(str(appt.staff_id))
+        for svc in appt.services or []:
+            if svc.staff_id:
+                raw_staff_ids.add(str(svc.staff_id))
+        for prod in appt.products or []:
+            if prod.staff_id:
+                raw_staff_ids.add(str(prod.staff_id))
+
+    customer_map: Dict[str, Customer] = {}
+    if customer_oids:
+        customers = await Customer.find(
+            {"_id": {"$in": list(customer_oids)}, "is_deleted": False}
+        ).to_list()
+        for cust in customers:
+            customer_map[str(cust.id)] = cust
+
+    staff_user_map = await _resolve_staff_user_map(raw_staff_ids)
+    salon_service_map = await _build_salon_service_lookup({salon_id})
+
     if search and search.strip():
         term = search.strip().lower()
         digits_term = re.sub(r"\D", "", term)
         def _item_matches(a: Appointment) -> bool:
-            c_name = (a.customer_name or "").lower()
-            c_phone = (a.customer_phone or "").lower()
+            cust = customer_map.get(str(a.customer_id)) if a.customer_id else None
+            c_name = ((cust.full_name.strip() if cust else None) or a.customer_name or "").lower()
+            c_phone = ((cust.phone if cust else None) or a.customer_phone or "").lower()
             c_date = (a.appointment_date or "").lower()
             if term in c_name or term in c_phone or term in c_date:
                 return True
@@ -1068,23 +1223,33 @@ async def get_today_appointments(
                     return True
             return False
         active_items = [a for a in active_items if _item_matches(a)]
-        
+
     res_items = []
     for appt in active_items:
         ist_dt = to_ist(appt.start_datetime) if getattr(appt, "start_datetime", None) else None
-        res_items.append({
-            "id": str(appt.id),
-            "customer_id": appt.customer_id,
-            "customer_name": appt.customer_name or "Unknown Client",
-            "customer_phone": appt.customer_phone or "",
-            "appointment_date": appt.appointment_date or (ist_dt.strftime("%Y-%m-%d") if ist_dt else ""),
-            "appointment_time": appt.appointment_time or (ist_dt.strftime("%H:%M") if ist_dt else ""),
-            "type": appt.type or "Appointment",
-            "status": appt.status,
-            "start_datetime": to_utc_iso(appt.start_datetime),
-            "notes": appt.notes or "",
-        })
-        
+        cust = customer_map.get(str(appt.customer_id)) if appt.customer_id else None
+        stf = staff_user_map.get(str(appt.staff_id)) if appt.staff_id else None
+        formatted = _format_appointment_item(appt, cust, stf)
+        if not cust:
+            formatted["customer_name"] = appt.customer_name or "Unknown Client"
+            formatted["customer_phone"] = appt.customer_phone or ""
+        _enrich_appointment_payload(formatted, appt, staff_user_map, salon_service_map)
+        formatted["appointment_date"] = appt.appointment_date or (ist_dt.strftime("%Y-%m-%d") if ist_dt else "")
+        formatted["appointment_time"] = appt.appointment_time or (ist_dt.strftime("%H:%M") if ist_dt else "")
+        formatted["type"] = appt.type or "Appointment"
+        res_items.append(formatted)
+
+    next_upcoming_payload = None
+    if next_upcoming:
+        next_cust = customer_map.get(str(next_upcoming.customer_id)) if next_upcoming.customer_id else None
+        next_name = (next_cust.full_name.strip() if next_cust and next_cust.full_name else None) or next_upcoming.customer_name
+        next_phone = (next_cust.phone if next_cust and next_cust.phone else None) or next_upcoming.customer_phone
+        next_upcoming_payload = {
+            "customer_name": next_name,
+            "phone": next_phone,
+            "time": next_upcoming.appointment_time or (to_ist(next_upcoming.start_datetime).strftime("%H:%M") if next_upcoming.start_datetime else ""),
+        }
+
     return success_response(
         "Today's appointments retrieved successfully",
         data={
@@ -1093,11 +1258,7 @@ async def get_today_appointments(
                 "today_walkins": today_walkins_count,
                 "upcoming_appointments": upcoming_appointments_count,
                 "completed_today": completed_today_count,
-                "next_upcoming": {
-                    "customer_name": next_upcoming.customer_name,
-                    "phone": next_upcoming.customer_phone,
-                    "time": next_upcoming.appointment_time or (to_ist(next_upcoming.start_datetime).strftime("%H:%M") if next_upcoming.start_datetime else "")
-                } if next_upcoming else None
+                "next_upcoming": next_upcoming_payload,
             },
             "items": res_items
         }
@@ -1320,6 +1481,10 @@ async def list_appointments(
         default=None,
         description="Payment status filter: PAID, PENDING, or PARTIALLY_PAID",
     ),
+    payment_method: Optional[str] = Query(
+        default=None,
+        description="Payment method filter: CASH, UPI, CARD, SPLIT, or OTHER",
+    ),
     sort_by: str = Query(default="start_datetime"),
     sort_order: str = Query(default="desc"),
     date_from: Optional[datetime] = Query(default=None),
@@ -1363,13 +1528,14 @@ async def list_appointments(
     )
 
     enriched = await _batch_appointment_responses(appointments)
+    appt_by_id = {str(appt.id): appt for appt in appointments if getattr(appt, "id", None)}
 
-    # Prefer invoice number as stable bill reference across multi-row expansions.
+    # Prefer invoice number as stable bill reference across multi-row expansions
+    # and resolve authoritative per-method payment breakdowns from Payment records.
     bill_refs: dict = {}
+    invoice_by_appt_id: Dict[str, Invoice] = {}
     appointment_ids = [item["id"] for item in enriched if item.get("id")]
     if appointment_ids:
-        from app.models.billing import Invoice
-
         invoices = (
             await Invoice.find(
                 {
@@ -1382,8 +1548,50 @@ async def list_appointments(
         )
         for invoice in invoices:
             appt_id = invoice.appointment_id
+            if appt_id and appt_id not in invoice_by_appt_id:
+                invoice_by_appt_id[appt_id] = invoice
             if appt_id and appt_id not in bill_refs and invoice.invoice_number:
                 bill_refs[appt_id] = invoice.invoice_number
+
+    invoice_ids = [
+        str(inv.id)
+        for inv in invoice_by_appt_id.values()
+        if getattr(inv, "id", None)
+    ]
+    payments_by_invoice = await fetch_payments_by_invoice_ids(invoice_ids)
+
+    for item in enriched:
+        appt_id = item.get("id") or ""
+        appt_obj = appt_by_id.get(appt_id)
+        inv_obj = invoice_by_appt_id.get(appt_id)
+        inv_payments = (
+            payments_by_invoice.get(str(inv_obj.id), [])
+            if inv_obj is not None and getattr(inv_obj, "id", None)
+            else []
+        )
+        payment_info = resolve_payment_breakdown(
+            inv_payments,
+            payment_history=getattr(appt_obj, "payment_history", None) if appt_obj else None,
+            fallback_method=(inv_obj.payment_method if inv_obj else None) or item.get("payment_type"),
+            fallback_paid=float(
+                inv_obj.paid_amount
+                if inv_obj is not None and getattr(inv_obj, "paid_amount", None) is not None
+                else (item.get("paid_amount") or 0.0)
+            ),
+            payment_status=(inv_obj.payment_status if inv_obj else None) or item.get("payment_status"),
+        )
+        item["payment_methods"] = payment_info["payment_methods"]
+        item["payment_breakdown"] = payment_info["payment_breakdown"]
+        item["is_split_payment"] = payment_info["is_split_payment"]
+        item["refunded_amount"] = payment_info["refunded_amount"]
+
+    payment_method_str = payment_method.strip() if isinstance(payment_method, str) and payment_method.strip() else None
+    if payment_method_str:
+        enriched = [
+            item
+            for item in enriched
+            if matches_payment_method_filter(item, payment_method_str)
+        ]
 
     expanded = expand_appointment_items_to_list_rows(
         enriched,
@@ -1583,7 +1791,13 @@ async def get_salon_calendar(
     )
 
 
-@router.get("/{id}", dependencies=[Depends(require_feature_unlocked("billing"))])
+@router.get(
+    "/{id}",
+    dependencies=[
+        Depends(require_feature_unlocked("billing")),
+        Depends(PermissionChecker("appointments.view")),
+    ],
+)
 async def get_appointment_by_id(
     id: str,
     current_user: User = Depends(get_current_user),

@@ -389,11 +389,13 @@ class BillingService:
                 amount=round(effective_paid, 2),
                 remaining_after=round(remaining, 2),
             )
+            normalized_method = (payment_method or "CASH").strip().upper() or "CASH"
             payment = Payment(
                 invoice_id=str(invoice.id),
                 salon_id=salon_id,
+                tenant_id=invoice.tenant_id or tenant_context.get_tenant_id() or salon_id,
                 amount=round(effective_paid, 2),
-                payment_method=payment_method or "CASH",
+                payment_method=normalized_method,
                 status="SUCCESSFUL",
                 note=note,
                 installment_number=installment_number,
@@ -545,23 +547,36 @@ class BillingService:
         if amount > remaining_balance + 0.01:  # Allow minimal float rounding delta
             raise ImmutableResourceException(f"Payment amount ${amount} exceeds outstanding balance ${remaining_balance:.2f}.")
             
+        normalized_method = (payment_method or "CASH").strip().upper() or "CASH"
+        new_paid = round(float(invoice.paid_amount or 0.0) + float(amount), 2)
+        new_remaining = round(max(float(invoice.total_amount or 0.0) - new_paid, 0.0), 2)
+        new_payment_status = "PAID" if new_remaining <= 0.01 else "PARTIALLY_PAID"
+
         # Create separate, immutable payment log
-        payment_data = {
+        payment_data: Dict[str, Any] = {
             "invoice_id": invoice_id,
             "salon_id": invoice.salon_id,
-            "amount": amount,
-            "payment_method": payment_method,
+            "amount": round(float(amount), 2),
+            "payment_method": normalized_method,
             "status": "SUCCESSFUL",
-            "transaction_reference": transaction_reference
+            "transaction_reference": transaction_reference,
+            "status_after": new_payment_status,
+            "paid_amount_after": new_paid,
+            "remaining_amount_after": new_remaining,
+            "payment_date": now_utc(),
         }
+        if getattr(invoice, "tenant_id", None):
+            payment_data["tenant_id"] = invoice.tenant_id
         payment = await self.payment_repo.create(payment_data)
-        
+
         # Update invoice balance
-        invoice.paid_amount += amount
+        invoice.paid_amount = new_paid
+        invoice.remaining_amount = new_remaining
+        invoice.payment_status = new_payment_status
         if invoice.paid_amount >= invoice.total_amount - 0.01:
             invoice.status = "PAID"
         await invoice.save()
-        
+
         return payment
 
     async def record_refund(self, payment_id: str, amount: float, reason: Optional[str] = None) -> Payment:
@@ -572,26 +587,31 @@ class BillingService:
         payment = await self.payment_repo.get(payment_id)
         if payment.status != "SUCCESSFUL":
             raise ImmutableResourceException("Can only refund successful payments.")
-            
+
         max_refundable = payment.amount - payment.refunded_amount
         if amount > max_refundable:
             raise ImmutableResourceException(f"Cannot refund ${amount}. Maximum refundable remaining is ${max_refundable:.2f}")
-            
+
         invoice = await self.invoice_repo.get(payment.invoice_id)
-        
+
         # Update payment refund statistics
-        payment.refunded_amount += amount
+        payment.refunded_amount = round(float(payment.refunded_amount or 0.0) + float(amount), 2)
         payment.refund_reason = reason
-        if payment.refunded_amount >= payment.amount:
+        if payment.refunded_amount >= payment.amount - 0.01:
             payment.status = "REFUNDED"
         await payment.save()
-        
+
         # Update invoice statistics
-        invoice.paid_amount -= amount
+        invoice.paid_amount = round(max(float(invoice.paid_amount or 0.0) - float(amount), 0.0), 2)
+        invoice.remaining_amount = round(max(float(invoice.total_amount or 0.0) - invoice.paid_amount, 0.0), 2)
+        if invoice.paid_amount <= 0.01:
+            invoice.payment_status = "PENDING"
+        elif invoice.paid_amount < invoice.total_amount - 0.01:
+            invoice.payment_status = "PARTIALLY_PAID"
         if invoice.status == "PAID" and invoice.paid_amount < invoice.total_amount:
             invoice.status = "FINALIZED"
         await invoice.save()
-        
+
         return payment
 
     async def update_invoice_from_appointment(

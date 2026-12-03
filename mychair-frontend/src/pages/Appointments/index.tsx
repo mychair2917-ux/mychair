@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronLeft,
@@ -14,9 +14,11 @@ import {
   UploadCloud,
   UserPlus,
 } from 'lucide-react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import BulkBillingModal from '../../components/billing/BulkBillingModal';
+import PaymentMethodBadge from '../../components/billing/PaymentMethodBadge';
+import { formatCurrency } from '../../utils/currency';
 import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import { EditAppointmentModal, canEditAppointment } from '../../components/appointments/EditAppointmentModal';
 import { Button, CommonDropdown, Input, Modal, MonthSelector, MONTH_NAMES, Select } from '../../components/common';
@@ -37,6 +39,7 @@ import {
   useGetRegisterTodayAppointmentsQuery,
   useLazyCheckAppointmentClientPhoneQuery,
   useLazyGenerateAppointmentClientIdQuery,
+  useLazyGetAppointmentDetailQuery,
   useLazyGetBillByAppointmentQuery,
   useLazySearchAppointmentClientsQuery,
   useListAppointmentsQuery,
@@ -47,16 +50,26 @@ import {
   AppointmentClient,
   AppointmentListItem,
   AppointmentProductOption,
+  AppointmentProductSnapshot,
   AppointmentServiceOption,
+  AppointmentServiceSnapshot,
+  AppointmentStaffOption,
   CreateFrontDeskAppointmentRequest,
   TodayAppointmentItem,
 } from '../../redux/slices/appointments/Types';
 import { getApiErrorMessage } from '../../utils/apiErrors';
 import { cn } from '../../utils/cn';
-import { formatDateDMY, formatTimeTo12Hour, toDateTimeInputValue, IST_TIMEZONE } from '../../utils/utilities';
+import {
+  formatDateDMY,
+  formatTimeTo12Hour,
+  getAppointmentTargetDate,
+  getTodayIstDateStr,
+  toDateTimeInputValue,
+  IST_TIMEZONE,
+} from '../../utils/utilities';
 import { downloadInvoicePDF } from '../../utils/invoicePdf';
 import { showToast } from '../../components/common/Toast/toastService';
-import { normalizeRole } from '../../config/rbac';
+import { isSuperAdmin as checkSuperAdmin, normalizeRole } from '../../config/rbac';
 import { ROLES, ROUTE_PATHS } from '../../constants';
 
 /* ─── types ─────────────────────────────────────────────── */
@@ -68,6 +81,10 @@ type ServiceRow = {
   service_id: string;
   staff_id: string;
   price: string;
+  _prefillServiceName?: string;
+  _prefillPricingType?: string | null;
+  _prefillStaffUserId?: string;
+  _prefillStaffName?: string;
 };
 
 type ProductRow = {
@@ -77,6 +94,9 @@ type ProductRow = {
   staff_id: string;
   price: string;
   quantity: string;
+  _prefillProductName?: string;
+  _prefillStaffUserId?: string;
+  _prefillStaffName?: string;
 };
 
 /* ─── constants ──────────────────────────────────────────── */
@@ -218,13 +238,103 @@ function formatProductListLabel(product: {
   return product.display_name || product.name;
 }
 
+function formatClientDisplay(client: { name?: string | null; phone?: string | null }): string {
+  const name = (client.name || '').trim();
+  const phone = (client.phone || '').trim();
+  if (name && phone) return `${name} (${phone})`;
+  return name || phone;
+}
+
+function isBillableAppointmentStatus(status?: string | null): boolean {
+  const upper = (status || '').trim().toUpperCase();
+  return upper !== 'COMPLETED' && upper !== 'BILLED' && upper !== 'CANCELLED';
+}
+
+function findMatchingSalonService(
+  services: AppointmentServiceOption[],
+  svc: Partial<AppointmentServiceSnapshot>
+): AppointmentServiceOption | undefined {
+  const targetSalonServiceId = (svc.salon_service_id || '').trim();
+  const targetServiceId = (svc.service_id || '').trim();
+  const targetName = (svc.name || '').trim().toLowerCase();
+
+  return services.find(
+    (item) =>
+      (targetSalonServiceId && item.salon_service_id === targetSalonServiceId) ||
+      (targetServiceId && item.salon_service_id === targetServiceId) ||
+      (targetServiceId && item.service_id === targetServiceId) ||
+      (targetName && item.service_name.trim().toLowerCase() === targetName)
+  );
+}
+
+function findMatchingSalonProduct(
+  products: AppointmentProductOption[],
+  prod: Partial<AppointmentProductSnapshot>
+): AppointmentProductOption | undefined {
+  const targetSalonProductId = (prod.salon_product_id || '').trim();
+  const targetProductId = (prod.product_id || '').trim();
+  const targetName = (prod.name || '').trim().toLowerCase();
+
+  return products.find(
+    (item) =>
+      (targetSalonProductId && item.salon_product_id === targetSalonProductId) ||
+      (targetProductId && item.salon_product_id === targetProductId) ||
+      (targetProductId && item.product_id === targetProductId) ||
+      (targetName && item.product_name.trim().toLowerCase() === targetName)
+  );
+}
+
+function findMatchingStaffId(
+  staff: AppointmentStaffOption[],
+  preferredUserId?: string | null,
+  rawStaffId?: string | null,
+  staffName?: string | null
+): string {
+  const userId = (preferredUserId || '').trim();
+  if (userId && staff.some((member) => member.id === userId)) {
+    return userId;
+  }
+  const rawId = (rawStaffId || '').trim();
+  if (rawId && staff.some((member) => member.id === rawId)) {
+    return rawId;
+  }
+  const cleanedName = (staffName || '').trim().toLowerCase();
+  if (cleanedName) {
+    const byName = staff.find((member) => member.name.trim().toLowerCase() === cleanedName);
+    if (byName) return byName.id;
+  }
+  return userId || rawId || '';
+}
+
+function resolvePrefilledServicePrice(
+  svc: Partial<AppointmentServiceSnapshot>,
+  matchedService: AppointmentServiceOption | undefined,
+  isMember: boolean | undefined
+): string {
+  if (svc.price !== undefined && svc.price !== null && Number.isFinite(Number(svc.price))) {
+    const numericPrice = Number(svc.price);
+    if (
+      !svc.pricing_type &&
+      isMember &&
+      matchedService &&
+      matchedService.member_price !== null &&
+      matchedService.member_price !== undefined &&
+      Math.abs(numericPrice - matchedService.price) < 0.01
+    ) {
+      return String(matchedService.member_price);
+    }
+    return String(svc.price);
+  }
+  return resolveServicePriceForClient(matchedService, isMember);
+}
+
 function formatTime(value?: string | null): string {
   if (!value) return '-';
   const rawIso =
     typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) &&
-    !value.endsWith('Z') &&
-    !/[+-]\d{2}:\d{2}$/.test(value)
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) &&
+      !value.endsWith('Z') &&
+      !/[+-]\d{2}:\d{2}$/.test(value)
       ? `${value}+05:30`
       : value;
   const d = new Date(rawIso);
@@ -240,7 +350,7 @@ function formatTime(value?: string | null): string {
 /* ─── List tab skeleton row ─────────────────────────────── */
 const SkeletonRow: React.FC = () => (
   <tr>
-    {Array.from({ length: 14 }).map((_, i) => (
+    {Array.from({ length: 15 }).map((_, i) => (
       <td key={i} className="px-3 py-3">
         <div className="h-4 animate-pulse rounded bg-gray-200" />
       </td>
@@ -415,6 +525,7 @@ const AppointmentListTab: React.FC<{
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState(initialSearch);
   const [paymentStatusFilter, setPaymentStatusFilter] = useState('');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState('');
   const [sortBy] = useState('start_datetime');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
@@ -481,6 +592,7 @@ const AppointmentListTab: React.FC<{
       limit: PAGE_SIZE,
       search: debouncedSearch || undefined,
       payment_status: paymentStatusFilter || undefined,
+      payment_method: paymentMethodFilter || undefined,
       status: 'Completed', // Only show billed/completed appointments in the billing list
       sort_by: sortBy,
       sort_order: sortOrder,
@@ -545,6 +657,7 @@ const AppointmentListTab: React.FC<{
         />
         <div className="w-48">
           <Select
+            aria-label="Filter by payment status"
             value={paymentStatusFilter}
             onChange={(e) => {
               setPaymentStatusFilter(e.target.value);
@@ -555,6 +668,25 @@ const AppointmentListTab: React.FC<{
               ...paymentStatusOptions,
             ]}
             placeholder="Filter payment status"
+          />
+        </div>
+        <div className="w-48">
+          <Select
+            aria-label="Filter by payment method"
+            value={paymentMethodFilter}
+            onChange={(e) => {
+              setPaymentMethodFilter(e.target.value);
+              setPage(1);
+            }}
+            options={[
+              { value: '', label: 'All Payment Methods' },
+              { value: 'CASH', label: 'Cash' },
+              { value: 'UPI', label: 'UPI' },
+              { value: 'CARD', label: 'Card' },
+              { value: 'SPLIT', label: 'Split' },
+              { value: 'OTHER', label: 'Other' },
+            ]}
+            placeholder="All Payment Methods"
           />
         </div>
         <Button
@@ -597,6 +729,7 @@ const AppointmentListTab: React.FC<{
               <th className="px-4 py-3.5 text-left font-semibold">Date & Time</th>
               <th className="px-4 py-3.5 text-left font-semibold">Notes</th>
               <th className="px-4 py-3.5 text-left font-semibold">Payment Status</th>
+              <th className="px-4 py-3.5 text-left font-semibold">Payment Method</th>
               <th className="px-4 py-3.5 text-left font-semibold">Payment</th>
               <th className="px-4 py-3.5 text-right font-semibold">Bill</th>
               <th className="px-4 py-3.5 text-right font-semibold">Action</th>
@@ -607,19 +740,19 @@ const AppointmentListTab: React.FC<{
               Array.from({ length: 6 }).map((_, i) => <SkeletonRow key={i} />)
             ) : isError ? (
               <tr>
-                <td colSpan={14} className="px-3 py-12 text-center text-sm text-red-500">
+                <td colSpan={15} className="px-3 py-12 text-center text-sm text-red-500">
                   Failed to load billing history. Please try again.
                 </td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={14} className="px-3 py-16 text-center">
+                <td colSpan={15} className="px-3 py-16 text-center">
                   <div className="flex flex-col items-center gap-2">
                     <CalendarDays className="h-10 w-10 text-gray-300" />
                     <p className="text-sm font-medium text-gray-500">
                       No billing records found for {MONTH_NAMES[selectedMonth - 1]} {selectedYear}.
                     </p>
-                    {(debouncedSearch || paymentStatusFilter) && (
+                    {(debouncedSearch || paymentStatusFilter || paymentMethodFilter) && (
                       <p className="text-xs text-gray-400">Try adjusting your filters</p>
                     )}
                   </div>
@@ -630,52 +763,53 @@ const AppointmentListTab: React.FC<{
                 const rowKey = appt.row_id || appt.id;
                 const isHighlighted = activeHighlightId === appt.id;
                 return (
-                <tr
-                  key={rowKey}
-                  data-appointment-id={appt.id}
-                  className={cn(
-                    'transition-colors',
-                    isHighlighted
-                      ? 'bg-amber-50 ring-2 ring-inset ring-[var(--color-brand-gold)]'
-                      : 'hover:bg-gray-50'
-                  )}
-                >
-                  <td className="px-3 py-3 font-mono text-xs text-gray-500">
-                    {appt.bill_reference || appt.id.slice(-8).toUpperCase()}
-                  </td>
-                  <td className="px-3 py-3 font-medium text-gray-900">{appt.customer_name}</td>
-                  <td className="px-3 py-3 text-gray-600">{appt.customer_phone || '-'}</td>
-                  <td className="px-3 py-3 text-gray-600 max-w-40">
-                    <span className="line-clamp-2">
-                      {appt.services.map((s) => s.name).join(', ') || '-'}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3 text-gray-600 max-w-40">
-                    <span className="line-clamp-2">
-                      {appt.products.map((p) => formatProductListLabel(p)).join(', ') || '-'}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3 text-right text-gray-600 tabular-nums">
-                    {appt.quantity != null ? appt.quantity : '-'}
-                  </td>
-                  <td className="px-3 py-3 text-gray-600">{appt.service_by || '-'}</td>
-                  <td className="px-3 py-3 text-gray-600">{appt.sold_by || '-'}</td>
-                  <td className="px-3 py-3 text-gray-600 whitespace-nowrap">
-                    <p className="font-medium text-gray-900">{formatDateDMY(appt.start_datetime)}</p>
-                    <p className="text-xs text-gray-500">{formatTime(appt.start_datetime)}</p>
-                  </td>
-                  <td className="px-3 py-3 text-gray-600 max-w-[160px] md:max-w-[200px]">
-                    {appt.notes ? (
-                      <div className="relative group inline-block max-w-full">
-                        <span
-                          className="block truncate font-normal text-gray-700 cursor-help"
-                          title={appt.notes}
-                        >
-                          {appt.notes}
-                        </span>
-                        <div className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 hidden w-max max-w-xs rounded-xl bg-gray-900 px-3 py-2 text-xs font-normal text-white shadow-xl group-hover:block transition-all duration-150 break-words whitespace-normal">
-                          <div className="font-semibold text-amber-300 text-[10px] uppercase tracking-wider mb-0.5">Notes</div>
-                          {appt.notes}
+                  <tr
+                    key={rowKey}
+                    data-appointment-id={appt.id}
+                    className={cn(
+                      'transition-colors',
+                      isHighlighted
+                        ? 'bg-amber-50 ring-2 ring-inset ring-[var(--color-brand-gold)]'
+                        : 'hover:bg-gray-50'
+                    )}
+                  >
+                    <td className="px-3 py-3 font-mono text-xs text-gray-500">
+                      {appt.bill_reference || appt.id.slice(-8).toUpperCase()}
+                    </td>
+                    <td className="px-3 py-3 font-medium text-gray-900">{appt.customer_name}</td>
+                    <td className="px-3 py-3 text-gray-600">{appt.customer_phone || '-'}</td>
+                    <td className="px-3 py-3 text-gray-600 max-w-40">
+                      <span className="line-clamp-2">
+                        {appt.services.map((s) => s.name).join(', ') || '-'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-gray-600 max-w-40">
+                      <span className="line-clamp-2">
+                        {appt.products.map((p) => formatProductListLabel(p)).join(', ') || '-'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-right text-gray-600 tabular-nums">
+                      {appt.quantity != null ? appt.quantity : '-'}
+                    </td>
+                    <td className="px-3 py-3 text-gray-600">{appt.service_by || '-'}</td>
+                    <td className="px-3 py-3 text-gray-600">{appt.sold_by || '-'}</td>
+                    <td className="px-3 py-3 text-gray-600 whitespace-nowrap">
+                      <p className="font-medium text-gray-900">{formatDateDMY(appt.start_datetime)}</p>
+                      <p className="text-xs text-gray-500">{formatTime(appt.start_datetime)}</p>
+                    </td>
+                    <td className="px-3 py-3 text-gray-600 max-w-[160px] md:max-w-[200px]">
+                      {appt.notes ? (
+                        <div className="relative group inline-block max-w-full">
+                          <span
+                            className="block truncate font-normal text-gray-700 cursor-help"
+                            title={appt.notes}
+                          >
+                            {appt.notes}
+                          </span>
+                          <div className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 hidden w-max max-w-xs rounded-xl bg-gray-900 px-3 py-2 text-xs font-normal text-white shadow-xl group-hover:block transition-all duration-150 break-words whitespace-normal">
+                            <div className="font-semibold text-amber-300 text-[10px] uppercase tracking-wider mb-0.5">Notes</div>
+                            {appt.notes}
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -689,15 +823,23 @@ const AppointmentListTab: React.FC<{
                       {paymentStatusLabels[appt.payment_status] ?? appt.payment_status}
                     </span>
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-3 py-3 whitespace-nowrap">
+                    <PaymentMethodBadge
+                      paymentMethod={appt.payment_type}
+                      paymentMethods={appt.payment_methods}
+                      paymentBreakdown={appt.payment_breakdown}
+                      isSplitPayment={appt.is_split_payment}
+                      refundedAmount={appt.refunded_amount}
+                    />
+                  </td>
+                  <td className="px-3 py-3 whitespace-nowrap">
                     <div>
-                      <p className="font-medium text-gray-900">₹{appt.total_price}</p>
-                      <p className="text-xs text-gray-500">
-                        {appt.payment_type || '-'}
-                        {canUpdatePaymentStatus(appt.payment_status)
-                          ? ` · paid ₹${appt.paid_amount || 0}`
-                          : ''}
-                      </p>
+                      <p className="font-medium text-gray-900">{formatCurrency(appt.total_price)}</p>
+                      {canUpdatePaymentStatus(appt.payment_status) && (
+                        <p className="text-xs text-gray-500">
+                          Paid {formatCurrency(appt.paid_amount || 0)}
+                        </p>
+                      )}
                     </div>
                   </td>
                   <td className="px-3 py-3 text-right">
@@ -740,26 +882,87 @@ const AppointmentListTab: React.FC<{
                       ) : appt.payment_status === 'PENDING' ? (
                         <ReceiptText className="h-4 w-4 text-gray-300" />
                       ) : (
-                        <Download className="h-4 w-4 text-[var(--color-brand-gold)]" />
+                        <span className="text-gray-400">-</span>
                       )}
-                    </Button>
-                  </td>
-                  <td className="px-3 py-3 text-right">
-                    {canEdit ? (
+                    </td>
+                    <td className="px-3 py-3">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${paymentStatusStyles[appt.payment_status] ?? 'bg-gray-100 text-gray-600'}`}
+                      >
+                        {paymentStatusLabels[appt.payment_status] ?? appt.payment_status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      <div>
+                        <p className="font-medium text-gray-900">₹{appt.total_price}</p>
+                        <p className="text-xs text-gray-500">
+                          {appt.payment_type || '-'}
+                          {canUpdatePaymentStatus(appt.payment_status)
+                            ? ` · paid ₹${appt.paid_amount || 0}`
+                            : ''}
+                        </p>
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 text-right">
                       <Button
                         type="button"
                         variant="ghost"
-                        className="!px-2 !py-1 text-xs text-[var(--color-brand-gold)]"
-                        title="Edit billing"
-                        onClick={() => setEditingAppointment(appt)}
+                        className="!px-2 !py-1 text-xs"
+                        title={appt.payment_status === 'PENDING' ? 'No bill yet' : 'Download bill'}
+                        disabled={downloadingBillId === rowKey}
+                        onClick={async () => {
+                          if (appt.payment_status === 'PENDING') {
+                            showToast('warning', 'No bill available — payment is still pending.');
+                            return;
+                          }
+                          setDownloadingBillId(rowKey);
+                          try {
+                            const listRes = await fetchBillByAppointment({
+                              salon_id: salonId,
+                              appointment_id: appt.id,
+                            }).unwrap();
+                            if (!listRes.data) {
+                              showToast('warning', 'No bill found for this appointment.');
+                              return;
+                            }
+                            const detailRes = await fetchBillDetail(listRes.data.id).unwrap();
+                            if (detailRes.data) {
+                              downloadInvoicePDF(detailRes.data);
+                            } else {
+                              downloadInvoicePDF(listRes.data);
+                            }
+                          } catch {
+                            showToast('error', 'Failed to fetch bill. Please try again.');
+                          } finally {
+                            setDownloadingBillId(null);
+                          }
+                        }}
                       >
-                        <Pencil className="h-4 w-4" />
+                        {downloadingBillId === rowKey ? (
+                          <span className="text-xs text-gray-400">…</span>
+                        ) : appt.payment_status === 'PENDING' ? (
+                          <ReceiptText className="h-4 w-4 text-gray-300" />
+                        ) : (
+                          <Download className="h-4 w-4 text-[var(--color-brand-gold)]" />
+                        )}
                       </Button>
-                    ) : (
-                      <span className="text-xs text-gray-300">—</span>
-                    )}
-                  </td>
-                </tr>
+                    </td>
+                    <td className="px-3 py-3 text-right">
+                      {canEdit ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="!px-2 !py-1 text-xs text-[var(--color-brand-gold)]"
+                          title="Edit billing"
+                          onClick={() => setEditingAppointment(appt)}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-gray-300">—</span>
+                      )}
+                    </td>
+                  </tr>
                 );
               })
             )}
@@ -789,10 +992,10 @@ const AppointmentListTab: React.FC<{
                 totalPages <= 7
                   ? i + 1
                   : page <= 4
-                  ? i + 1
-                  : page >= totalPages - 3
-                  ? totalPages - 6 + i
-                  : page - 3 + i;
+                    ? i + 1
+                    : page >= totalPages - 3
+                      ? totalPages - 6 + i
+                      : page - 3 + i;
               if (pn < 1 || pn > totalPages) return null;
               return (
                 <button
@@ -800,11 +1003,10 @@ const AppointmentListTab: React.FC<{
                   type="button"
                   onClick={() => setPage(pn)}
                   disabled={isFetching}
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium transition-colors ${
-                    pn === page
-                      ? 'bg-[var(--color-brand-gold)] text-white'
-                      : 'text-gray-600 hover:bg-gray-100'
-                  }`}
+                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium transition-colors ${pn === page
+                    ? 'bg-[var(--color-brand-gold)] text-white'
+                    : 'text-gray-600 hover:bg-gray-100'
+                    }`}
                 >
                   {pn}
                 </button>
@@ -859,71 +1061,22 @@ const Appointments: React.FC = () => {
   const { orgId } = useParams<{ orgId: string }>();
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const storedOrgId = useAppSelector((state) => state.auth.orgId);
   const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
   const role = useAppSelector((state) => state.auth.user?.role);
-  const isSuperAdmin = role === 'super_admin';
+  const isSuperAdmin = checkSuperAdmin(role);
   const allowMembership = canManageMembership(role);
   const salonId = (orgId ?? (isSuperAdmin ? selectedSalonId : storedOrgId) ?? '').trim();
 
   useAppointmentNotifications(salonId);
 
+  const appointmentIdParam = (searchParams.get('appointmentId') || '').trim();
+  const preselectFromState = (
+    location.state as { preselectAppointment?: TodayAppointmentItem } | null
+  )?.preselectAppointment;
+
   const [selectedAppointmentForBilling, setSelectedAppointmentForBilling] = useState<TodayAppointmentItem | null>(null);
-
-  const { canRender: canFetchAppointmentsToday } = useFeatureLockAccess('appointments');
-  const { data: todayRegisterData } = useGetRegisterTodayAppointmentsQuery(
-    { salon_id: salonId },
-    { skip: !salonId || !canFetchAppointmentsToday }
-  );
-  const activeTodayAppointments = useMemo(() => {
-    const rawItems = todayRegisterData?.data?.items || [];
-    return rawItems.filter((item) => {
-      const statusUpper = (item.status || '').toUpperCase();
-      return statusUpper !== 'COMPLETED' && statusUpper !== 'BILLED' && statusUpper !== 'CANCELLED';
-    });
-  }, [todayRegisterData]);
-
-  const handleSelectAppointmentForBilling = (appt: TodayAppointmentItem) => {
-    isProgrammaticChange.current = true;
-    setSelectedAppointmentForBilling(appt);
-    const clientObj: AppointmentClient = {
-      id: appt.customer_id,
-      name: appt.customer_name,
-      phone: appt.customer_phone,
-      gender: 'MALE',
-      is_member: false,
-    };
-    setSelectedClient(clientObj);
-    setClientSearch(`${appt.customer_name} (${appt.customer_phone})`);
-    setNotes(appt.notes || '');
-    showToast('info', `Selected appointment for ${appt.customer_name} at ${appt.appointment_time}`);
-
-    const formEl = document.getElementById('billing-form-section');
-    if (formEl) {
-      formEl.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
-  useEffect(() => {
-    const state = location.state as { preselectAppointment?: TodayAppointmentItem };
-    if (state?.preselectAppointment && !selectedAppointmentForBilling) {
-      handleSelectAppointmentForBilling(state.preselectAppointment);
-      // Clear location state to avoid re-running on refresh
-      window.history.replaceState({}, document.title);
-    }
-  }, [location.state, selectedAppointmentForBilling]);
-
-  const handleClearAppointmentSelection = () => {
-    isProgrammaticChange.current = true;
-    setSelectedAppointmentForBilling(null);
-    setSelectedClient(null);
-    setClientSearch('');
-    setClientSearchResults([]);
-    setHasClientSearched(false);
-    setShowDropdown(false);
-    setNotes('');
-  };
-
   const [activeTab, setActiveTab] = useState<Tab>('entry');
   const [highlightAppointmentId, setHighlightAppointmentId] = useState<string | null>(null);
   const [listSearchSeed, setListSearchSeed] = useState('');
@@ -971,6 +1124,26 @@ const Appointments: React.FC = () => {
   const [sendWhatsApp, setSendWhatsApp] = useState<boolean>(false);
   const [sendBillPdf, setSendBillPdf] = useState<boolean>(false);
 
+  const [showDropdown, setShowDropdown] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [isFullSearch, setIsFullSearch] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const skipClientSearchValueRef = useRef<string | null>(null);
+  const hydratedAppointmentIdRef = useRef<string | null>(null);
+  const inFlightDetailIdRef = useRef<string | null>(null);
+  const completedDetailIdRef = useRef<string | null>(null);
+  const lastAddSameStaffTimeRefMain = useRef<number>(0);
+
+  const { canRender: canFetchAppointmentsToday } = useFeatureLockAccess('appointments');
+  const { data: todayRegisterData } = useGetRegisterTodayAppointmentsQuery(
+    { salon_id: salonId, date: getTodayIstDateStr() },
+    { skip: !salonId || !canFetchAppointmentsToday }
+  );
+  const activeTodayAppointments = useMemo(() => {
+    const rawItems = todayRegisterData?.data?.items || [];
+    return rawItems.filter((item) => isBillableAppointmentStatus(item.status));
+  }, [todayRegisterData]);
+
   const { data: servicesData, isLoading: isLoadingSalonServices } = useGetAppointmentSalonServicesQuery(
     { salon_id: salonId },
     { skip: !salonId }
@@ -984,12 +1157,456 @@ const Appointments: React.FC = () => {
     { id: selectedClient?.id ?? '', salon_id: salonId || undefined },
     { skip: !selectedClient }
   );
+  const [fetchAppointmentDetail, { isFetching: isLoadingAppointmentDetail }] =
+    useLazyGetAppointmentDetailQuery();
   const [searchClients, { isFetching: isSearchingClients }] =
     useLazySearchAppointmentClientsQuery();
   const [checkClientPhone] = useLazyCheckAppointmentClientPhoneQuery();
   const [triggerGenerateId, { isLoading: isGeneratingId }] = useLazyGenerateAppointmentClientIdQuery();
   const [createClient, { isLoading: isCreatingClient }] = useCreateAppointmentClientMutation();
   const [createAppointment, { isLoading: isSubmitting }] = useCreateFrontDeskAppointmentMutation();
+
+  const services = useMemo(() => servicesData?.data ?? [], [servicesData]);
+  const products = useMemo(() => productsData?.data ?? [], [productsData]);
+  const staff = useMemo(() => staffData?.data ?? [], [staffData]);
+  const history = historyData?.data ?? [];
+
+  const clearAppointmentQueryAndState = useCallback(() => {
+    if (searchParams.has('appointmentId')) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('appointmentId');
+          return next;
+        },
+        { replace: true }
+      );
+    }
+    if (preselectFromState) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('appointmentId');
+      const nextSearch = nextParams.toString();
+      navigate(
+        {
+          pathname: location.pathname,
+          search: nextSearch ? `?${nextSearch}` : '',
+        },
+        { replace: true, state: {} }
+      );
+    }
+  }, [location.pathname, navigate, preselectFromState, searchParams, setSearchParams]);
+
+  const applyAppointmentToBillingForm = useCallback(
+    (
+      appt: TodayAppointmentItem | AppointmentListItem,
+      options: { showNotification?: boolean; syncUrl?: boolean } = {}
+    ) => {
+      if (!isBillableAppointmentStatus(appt.status)) {
+        const isCancelled = (appt.status || '').trim().toUpperCase() === 'CANCELLED';
+        showToast(
+          isCancelled ? 'warning' : 'info',
+          isCancelled
+            ? 'Cancelled appointments cannot be billed.'
+            : 'This appointment has already been billed.'
+        );
+        return false;
+      }
+
+      const targetDate =
+        getAppointmentTargetDate({
+          appointment_date: appt.appointment_date || undefined,
+          appointment_time: appt.appointment_time || undefined,
+          start_datetime: appt.start_datetime,
+        }) || (appt.start_datetime ? new Date(appt.start_datetime) : null);
+
+      const appointmentDateStr =
+        appt.appointment_date ||
+        (targetDate && !isNaN(targetDate.getTime()) ? toDateTimeInputValue(targetDate).slice(0, 10) : '');
+      const appointmentTimeStr =
+        appt.appointment_time ||
+        (targetDate && !isNaN(targetDate.getTime()) ? toDateTimeInputValue(targetDate).slice(11, 16) : '');
+
+      const normalizedAppt: TodayAppointmentItem = {
+        id: appt.id,
+        salon_id: appt.salon_id,
+        customer_id: appt.customer_id,
+        customer_name: appt.customer_name || 'Client',
+        customer_phone: appt.customer_phone || '',
+        customer_is_member: Boolean(appt.customer_is_member),
+        customer_email: appt.customer_email ?? null,
+        customer_gender: appt.customer_gender ?? null,
+        staff_id: appt.staff_id ?? null,
+        staff_user_id: appt.staff_user_id ?? null,
+        staff_name: appt.staff_name ?? null,
+        appointment_date: appointmentDateStr,
+        appointment_time: appointmentTimeStr,
+        type: 'type' in appt && appt.type ? appt.type : 'Appointment',
+        status: appt.status,
+        start_datetime: appt.start_datetime,
+        notes: appt.notes || '',
+        total_price: appt.total_price,
+        booking_source: appt.booking_source,
+        payment_type: appt.payment_type ?? null,
+        payment_status: appt.payment_status,
+        paid_amount: appt.paid_amount,
+        services: appt.services ?? [],
+        products: appt.products ?? [],
+      };
+
+      setActiveTab('entry');
+      setSelectedAppointmentForBilling(normalizedAppt);
+
+      if (appt.customer_id) {
+        const clientObj: AppointmentClient = {
+          id: appt.customer_id,
+          name: appt.customer_name || 'Client',
+          phone: appt.customer_phone || '',
+          email: appt.customer_email ?? null,
+          gender: appt.customer_gender ?? null,
+          is_member: Boolean(appt.customer_is_member),
+        };
+        const displayName = formatClientDisplay(clientObj);
+        skipClientSearchValueRef.current = displayName;
+        setSelectedClient(clientObj);
+        setClientSearch(displayName);
+      } else {
+        skipClientSearchValueRef.current = '';
+        setSelectedClient(null);
+        setClientSearch('');
+      }
+
+      setClientSearchResults([]);
+      setHasClientSearched(false);
+      setIsFullSearch(false);
+      setShowDropdown(false);
+      setQuickAddOpen(false);
+      setInvalidServiceRowIds([]);
+      setInvalidProductRowIds([]);
+
+      if (targetDate && !isNaN(targetDate.getTime())) {
+        setStartDateTime(toDateTimeInputValue(targetDate));
+      }
+
+      setNotes(appt.notes || '');
+      setTotalAmount('');
+      setPaidAmount('');
+      setPaymentMethod(appt.payment_type || '');
+      setPaymentStatus('');
+
+      const defaultApptStaffId = findMatchingStaffId(
+        staff,
+        appt.staff_user_id,
+        appt.staff_id,
+        appt.staff_name
+      );
+
+      const apptServices = appt.services ?? [];
+      const mappedServices: ServiceRow[] = apptServices.map((svc) => {
+        const matchedService = findMatchingSalonService(services, svc);
+        const resolvedStaffId = findMatchingStaffId(
+          staff,
+          svc.staff_user_id ?? appt.staff_user_id,
+          svc.staff_id ?? appt.staff_id,
+          svc.staff_name ?? appt.staff_name
+        );
+        return {
+          id: crypto.randomUUID(),
+          salon_service_id: matchedService?.salon_service_id || svc.salon_service_id || '',
+          service_id: matchedService?.service_id || svc.service_id || '',
+          staff_id: resolvedStaffId,
+          price: resolvePrefilledServicePrice(svc, matchedService, Boolean(appt.customer_is_member)),
+          _prefillServiceName: svc.name,
+          _prefillPricingType: svc.pricing_type ?? null,
+          _prefillStaffUserId: svc.staff_user_id || appt.staff_user_id || undefined,
+          _prefillStaffName: svc.staff_name || appt.staff_name || undefined,
+        };
+      });
+
+      const apptProducts = appt.products ?? [];
+      const mappedProducts: ProductRow[] = apptProducts.map((prod) => {
+        const matchedProduct = findMatchingSalonProduct(products, prod);
+        const resolvedStaffId = findMatchingStaffId(
+          staff,
+          prod.staff_user_id ?? appt.staff_user_id,
+          prod.staff_id ?? appt.staff_id,
+          prod.staff_name ?? appt.staff_name
+        );
+        return {
+          id: crypto.randomUUID(),
+          salon_product_id: matchedProduct?.salon_product_id || prod.salon_product_id || '',
+          product_id: matchedProduct?.product_id || prod.product_id || '',
+          staff_id: resolvedStaffId,
+          price:
+            prod.price !== undefined && prod.price !== null && Number.isFinite(Number(prod.price))
+              ? String(prod.price)
+              : matchedProduct
+                ? String(matchedProduct.price)
+                : '',
+          quantity: String(Math.max(1, Number(prod.quantity || 1))),
+          _prefillProductName: prod.name,
+          _prefillStaffUserId: prod.staff_user_id || appt.staff_user_id || undefined,
+          _prefillStaffName: prod.staff_name || appt.staff_name || undefined,
+        };
+      });
+
+      if (mappedServices.length > 0) {
+        setServiceRows(mappedServices);
+      } else if (mappedProducts.length > 0) {
+        setServiceRows([]);
+      } else {
+        setServiceRows([
+          {
+            ...createRow(defaultApptStaffId),
+            _prefillStaffUserId: appt.staff_user_id || undefined,
+            _prefillStaffName: appt.staff_name || undefined,
+          },
+        ]);
+      }
+      setProductRows(mappedProducts);
+
+      if (options.syncUrl) {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            next.set('appointmentId', appt.id);
+            return next;
+          },
+          { replace: true }
+        );
+      }
+
+      if (options.showNotification) {
+        const timeLabel = formatTimeTo12Hour(appointmentTimeStr, appt.start_datetime);
+        showToast('info', `Loaded appointment for ${normalizedAppt.customer_name} (${timeLabel})`);
+        const formEl = document.getElementById('billing-form-section');
+        if (formEl) {
+          formEl.scrollIntoView({ behavior: 'smooth' });
+        }
+      }
+
+      return true;
+    },
+    [products, services, setSearchParams, staff]
+  );
+
+  const handleClearAppointmentSelection = useCallback(() => {
+    skipClientSearchValueRef.current = '';
+    hydratedAppointmentIdRef.current = null;
+    inFlightDetailIdRef.current = null;
+    completedDetailIdRef.current = null;
+    setSelectedAppointmentForBilling(null);
+    setSelectedClient(null);
+    setClientSearch('');
+    setClientSearchResults([]);
+    setHasClientSearched(false);
+    setIsFullSearch(false);
+    setShowDropdown(false);
+    setServiceRows([createRow()]);
+    setProductRows([]);
+    setTotalAmount('');
+    setPaidAmount('');
+    setPaymentMethod('');
+    setPaymentStatus('');
+    setStartDateTime(defaultStart);
+    setNotes('');
+    setInvalidServiceRowIds([]);
+    setInvalidProductRowIds([]);
+    clearAppointmentQueryAndState();
+  }, [clearAppointmentQueryAndState, defaultStart]);
+
+  const handleSelectAppointmentForBilling = useCallback(
+    (appt: TodayAppointmentItem) => {
+      hydratedAppointmentIdRef.current = appt.id;
+      completedDetailIdRef.current = null;
+      const applied = applyAppointmentToBillingForm(appt, {
+        showNotification: true,
+        syncUrl: true,
+      });
+      if (!applied) {
+        hydratedAppointmentIdRef.current = null;
+        clearAppointmentQueryAndState();
+      }
+    },
+    [applyAppointmentToBillingForm, clearAppointmentQueryAndState]
+  );
+
+  useEffect(() => {
+    const targetId = appointmentIdParam || preselectFromState?.id || '';
+    if (!targetId || !salonId) return;
+
+    let cancelled = false;
+
+    if (
+      preselectFromState &&
+      preselectFromState.id === targetId &&
+      hydratedAppointmentIdRef.current !== targetId
+    ) {
+      const applied = applyAppointmentToBillingForm(preselectFromState, { showNotification: true });
+      if (applied) {
+        hydratedAppointmentIdRef.current = targetId;
+      } else {
+        clearAppointmentQueryAndState();
+        return;
+      }
+    }
+
+    if (completedDetailIdRef.current !== targetId && inFlightDetailIdRef.current !== targetId) {
+      inFlightDetailIdRef.current = targetId;
+      fetchAppointmentDetail(targetId)
+        .unwrap()
+        .then((res) => {
+          if (cancelled) return;
+          inFlightDetailIdRef.current = null;
+          const detail = res?.data;
+          if (!detail) return;
+          completedDetailIdRef.current = targetId;
+          const alreadyHydrated = hydratedAppointmentIdRef.current === targetId;
+          const applied = applyAppointmentToBillingForm(detail, {
+            showNotification: !alreadyHydrated,
+          });
+          if (!applied) {
+            hydratedAppointmentIdRef.current = null;
+            handleClearAppointmentSelection();
+            return;
+          }
+          hydratedAppointmentIdRef.current = targetId;
+        })
+        .catch(() => {
+          if (cancelled) return;
+          inFlightDetailIdRef.current = null;
+          if (hydratedAppointmentIdRef.current !== targetId) {
+            showToast('error', 'Failed to load selected appointment details.');
+            clearAppointmentQueryAndState();
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      if (inFlightDetailIdRef.current === targetId && completedDetailIdRef.current !== targetId) {
+        inFlightDetailIdRef.current = null;
+      }
+    };
+  }, [
+    appointmentIdParam,
+    applyAppointmentToBillingForm,
+    clearAppointmentQueryAndState,
+    fetchAppointmentDetail,
+    handleClearAppointmentSelection,
+    preselectFromState,
+    salonId,
+  ]);
+
+  // Reconcile prefilled service rows once salon services catalog finishes loading
+  useEffect(() => {
+    if (services.length === 0) return;
+    setServiceRows((prev) => {
+      let changed = false;
+      const next = prev.map((row) => {
+        if (row.salon_service_id || (!row.service_id && !row._prefillServiceName)) {
+          return row;
+        }
+        const matched = findMatchingSalonService(services, {
+          salon_service_id: row.salon_service_id,
+          service_id: row.service_id,
+          name: row._prefillServiceName || '',
+        });
+        if (!matched) return row;
+        changed = true;
+        const resolvedPrice =
+          row.price !== ''
+            ? resolvePrefilledServicePrice(
+              {
+                price: Number(row.price),
+                pricing_type: row._prefillPricingType,
+              },
+              matched,
+              selectedClient?.is_member
+            )
+            : resolveServicePriceForClient(matched, selectedClient?.is_member);
+        return {
+          ...row,
+          salon_service_id: matched.salon_service_id,
+          service_id: matched.service_id ?? row.service_id,
+          price: resolvedPrice,
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [services, selectedClient?.is_member]);
+
+  // Reconcile prefilled product rows once salon products catalog finishes loading
+  useEffect(() => {
+    if (products.length === 0) return;
+    setProductRows((prev) => {
+      let changed = false;
+      const next = prev.map((row) => {
+        if (row.salon_product_id || (!row.product_id && !row._prefillProductName)) {
+          return row;
+        }
+        const matched = findMatchingSalonProduct(products, {
+          salon_product_id: row.salon_product_id,
+          product_id: row.product_id,
+          name: row._prefillProductName || '',
+        });
+        if (!matched) return row;
+        changed = true;
+        return {
+          ...row,
+          salon_product_id: matched.salon_product_id,
+          product_id: matched.product_id ?? row.product_id,
+          price: row.price !== '' ? row.price : String(matched.price),
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [products]);
+
+  // Reconcile prefilled staff selections once staff list finishes loading
+  useEffect(() => {
+    if (staff.length === 0) return;
+    setServiceRows((prev) => {
+      let changed = false;
+      const next = prev.map((row) => {
+        const isValidStaff = row.staff_id && staff.some((m) => m.id === row.staff_id);
+        if (isValidStaff) return row;
+        if (!row._prefillStaffUserId && !row._prefillStaffName && !row.staff_id) return row;
+        const matchedId = findMatchingStaffId(
+          staff,
+          row._prefillStaffUserId,
+          row.staff_id,
+          row._prefillStaffName
+        );
+        if (!matchedId || !staff.some((m) => m.id === matchedId) || matchedId === row.staff_id) {
+          return row;
+        }
+        changed = true;
+        return { ...row, staff_id: matchedId };
+      });
+      return changed ? next : prev;
+    });
+
+    setProductRows((prev) => {
+      let changed = false;
+      const next = prev.map((row) => {
+        const isValidStaff = row.staff_id && staff.some((m) => m.id === row.staff_id);
+        if (isValidStaff) return row;
+        if (!row._prefillStaffUserId && !row._prefillStaffName && !row.staff_id) return row;
+        const matchedId = findMatchingStaffId(
+          staff,
+          row._prefillStaffUserId,
+          row.staff_id,
+          row._prefillStaffName
+        );
+        if (!matchedId || !staff.some((m) => m.id === matchedId) || matchedId === row.staff_id) {
+          return row;
+        }
+        changed = true;
+        return { ...row, staff_id: matchedId };
+      });
+      return changed ? next : prev;
+    });
+  }, [staff]);
 
   const handleGenerateClientFormId = async () => {
     try {
@@ -1007,17 +1624,14 @@ const Appointments: React.FC = () => {
     setClientForm((prev) => ({ ...prev, phone: fallbackId }));
   };
 
-  const [showDropdown, setShowDropdown] = useState(false);
-  const [highlightedIndex, setHighlightedIndex] = useState(-1);
-  const [isFullSearch, setIsFullSearch] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const isProgrammaticChange = useRef(false);
-
   const debouncedClientSearch = useDebouncedSearch(clientSearch, 250);
 
   useEffect(() => {
-    if (isProgrammaticChange.current) {
-      isProgrammaticChange.current = false;
+    if (
+      skipClientSearchValueRef.current !== null &&
+      debouncedClientSearch === skipClientSearchValueRef.current
+    ) {
+      skipClientSearchValueRef.current = null;
       return;
     }
 
@@ -1026,8 +1640,14 @@ const Appointments: React.FC = () => {
       setClientSearchResults([]);
       setHasClientSearched(false);
       setIsFullSearch(false);
-      setSelectedClient(null);
+      if (!clientSearch.trim() && skipClientSearchValueRef.current === null) {
+        setSelectedClient(null);
+      }
       setShowDropdown(false);
+      return;
+    }
+
+    if (selectedClient && term === formatClientDisplay(selectedClient)) {
       return;
     }
 
@@ -1045,7 +1665,7 @@ const Appointments: React.FC = () => {
     };
 
     void fetchSuggestions();
-  }, [debouncedClientSearch, searchClients, setSelectedClient]);
+  }, [clientSearch, debouncedClientSearch, searchClients, selectedClient]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -1084,11 +1704,6 @@ const Appointments: React.FC = () => {
     }
   };
 
-  const services = servicesData?.data ?? [];
-  const products = productsData?.data ?? [];
-  const staff = staffData?.data ?? [];
-  const history = historyData?.data ?? [];
-
   const serviceOptions = services.map((service) => ({
     value: service.salon_service_id,
     label: service.service_name,
@@ -1111,7 +1726,12 @@ const Appointments: React.FC = () => {
 
     serviceRows.forEach((row) => {
       const item = services.find((service) => service.salon_service_id === row.salon_service_id);
-      if (!item) return;
+      if (!item) {
+        if (row.price !== '' && Number.isFinite(Number(row.price))) {
+          originalSubtotal += Number(row.price);
+        }
+        return;
+      }
       const appliedPrice = Number(row.price !== '' ? row.price : (selectedClient?.is_member && item.member_price !== null && item.member_price !== undefined ? item.member_price : item.price));
       const normalPrice = item.price;
       const hasMemberDiscount = Boolean(
@@ -1131,7 +1751,13 @@ const Appointments: React.FC = () => {
 
     productRows.forEach((row) => {
       const item = products.find((product) => product.salon_product_id === row.salon_product_id);
-      if (!item) return;
+      if (!item) {
+        if (row.price !== '' && Number.isFinite(Number(row.price))) {
+          const qty = Math.max(1, Number(row.quantity || 1));
+          originalSubtotal += productLineTotal(row.price, qty);
+        }
+        return;
+      }
       const qty = Math.max(1, Number(row.quantity || 1));
       const lineTotal = productLineTotal(row.price || item.price, qty);
       originalSubtotal += lineTotal;
@@ -1142,6 +1768,39 @@ const Appointments: React.FC = () => {
   }, [serviceRows, productRows, services, products, selectedClient]);
 
   const calculatedTotal = summaryBreakdown.netTotal;
+
+  const isFormValid = useMemo(() => {
+    if (!salonId || !selectedClient) return false;
+
+    const serviceRowsToSubmit = serviceRows.filter((row) => !isServiceRowBlank(row));
+    const invalidServiceCount = serviceRowsToSubmit.filter((row) => !isServiceRowComplete(row)).length;
+
+    const productRowsToSubmit = productRows.filter((row) => !isProductRowBlank(row));
+    const invalidProductCount = productRowsToSubmit.filter((row) => !isProductRowComplete(row)).length;
+
+    if (invalidServiceCount > 0 || invalidProductCount > 0) return false;
+    if (serviceRowsToSubmit.length === 0 && productRowsToSubmit.length === 0) return false;
+
+    if (!paymentMethod || !paymentStatus) return false;
+
+    const finalTotal = Number(totalAmount || calculatedTotal);
+    if (paymentStatus === 'PARTIALLY_PAID') {
+      const pa = Number(paidAmount);
+      if (!paidAmount || pa <= 0 || pa >= finalTotal) return false;
+    }
+
+    return true;
+  }, [
+    salonId,
+    selectedClient,
+    serviceRows,
+    productRows,
+    paymentMethod,
+    paymentStatus,
+    paidAmount,
+    totalAmount,
+    calculatedTotal,
+  ]);
 
   if (isSuperAdmin && !salonId) {
     return (
@@ -1244,14 +1903,15 @@ const Appointments: React.FC = () => {
         ...(allowMembership ? { is_member: Boolean(clientForm.is_member) } : {}),
       }).unwrap();
       if (response.data) {
-        isProgrammaticChange.current = true;
+        const displayName = response.data.name || response.data.phone || '';
+        skipClientSearchValueRef.current = displayName;
         setSelectedClient(response.data);
         setClientForm({ name: '', phone: '', email: '', gender: '', dob: '', anniversary_date: '', is_member: false });
         setClientPhoneError('');
         setQuickAddOpen(false);
         setClientSearchResults([response.data]);
         setHasClientSearched(true);
-        setClientSearch(response.data.name || response.data.phone || '');
+        setClientSearch(displayName);
         showToast('success', 'Client added');
       }
     } catch (err: unknown) {
@@ -1262,13 +1922,9 @@ const Appointments: React.FC = () => {
   };
 
   const applyClientSelection = (client: AppointmentClient) => {
-    isProgrammaticChange.current = true;
+    const displayName = formatClientDisplay(client);
+    skipClientSearchValueRef.current = displayName;
     setSelectedClient(client);
-    const displayName = client.name
-      ? client.phone
-        ? `${client.name} (${client.phone})`
-        : client.name
-      : client.phone || '';
     setClientSearch(displayName);
     setShowDropdown(false);
     setClientSearchResults([]);
@@ -1326,8 +1982,6 @@ const Appointments: React.FC = () => {
     );
   };
 
-  const lastAddSameStaffTimeRefMain = useRef<number>(0);
-
   const handleAddSameStaffServiceMain = (currentRow: ServiceRow) => {
     const now = Date.now();
     if (now - lastAddSameStaffTimeRefMain.current < 300) return;
@@ -1363,7 +2017,10 @@ const Appointments: React.FC = () => {
       : 0;
 
   const resetEntryForm = () => {
-    isProgrammaticChange.current = true;
+    skipClientSearchValueRef.current = '';
+    hydratedAppointmentIdRef.current = null;
+    inFlightDetailIdRef.current = null;
+    completedDetailIdRef.current = null;
     setSelectedClient(null);
     setSelectedAppointmentForBilling(null);
     setServiceRows([createRow()]);
@@ -1372,6 +2029,7 @@ const Appointments: React.FC = () => {
     setPaidAmount('');
     setPaymentStatus('');
     setPaymentMethod('');
+    setStartDateTime(defaultStart);
     setNotes('');
     setSendWhatsApp(false);
     setSendBillPdf(false);
@@ -1380,6 +2038,7 @@ const Appointments: React.FC = () => {
     setClientForm({ name: '', phone: '', email: '', gender: '', dob: '', anniversary_date: '', is_member: false });
     setInvalidServiceRowIds([]);
     setInvalidProductRowIds([]);
+    clearAppointmentQueryAndState();
   };
 
   const executeSubmit = async (payload: CreateFrontDeskAppointmentRequest) => {
@@ -1501,39 +2160,6 @@ const Appointments: React.FC = () => {
     await executeSubmit(payload);
   };
 
-  const isFormValid = useMemo(() => {
-    if (!salonId || !selectedClient) return false;
-
-    const serviceRowsToSubmit = serviceRows.filter((row) => !isServiceRowBlank(row));
-    const invalidServiceCount = serviceRowsToSubmit.filter((row) => !isServiceRowComplete(row)).length;
-
-    const productRowsToSubmit = productRows.filter((row) => !isProductRowBlank(row));
-    const invalidProductCount = productRowsToSubmit.filter((row) => !isProductRowComplete(row)).length;
-
-    if (invalidServiceCount > 0 || invalidProductCount > 0) return false;
-    if (serviceRowsToSubmit.length === 0 && productRowsToSubmit.length === 0) return false;
-
-    if (!paymentMethod || !paymentStatus) return false;
-
-    const finalTotal = Number(totalAmount || calculatedTotal);
-    if (paymentStatus === 'PARTIALLY_PAID') {
-      const pa = Number(paidAmount);
-      if (!paidAmount || pa <= 0 || pa >= finalTotal) return false;
-    }
-
-    return true;
-  }, [
-    salonId,
-    selectedClient,
-    serviceRows,
-    productRows,
-    paymentMethod,
-    paymentStatus,
-    paidAmount,
-    totalAmount,
-    calculatedTotal,
-  ]);
-
   return (
     <div className="min-h-screen bg-[var(--color-surface-bg)]/30 p-4 md:p-6 lg:p-8">
       <div className="mx-auto max-w-[1600px] space-y-6">
@@ -1567,11 +2193,10 @@ const Appointments: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab('entry')}
-                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${
-                  activeTab === 'entry'
-                    ? 'bg-[var(--color-brand-gold)] text-white shadow-xs'
-                    : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
-                }`}
+                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${activeTab === 'entry'
+                  ? 'bg-[var(--color-brand-gold)] text-white shadow-xs'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                  }`}
               >
                 <ReceiptText className="h-4 w-4" />
                 Billing Entry
@@ -1579,11 +2204,10 @@ const Appointments: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab('list')}
-                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${
-                  activeTab === 'list'
-                    ? 'bg-[var(--color-brand-gold)] text-white shadow-xs'
-                    : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
-                }`}
+                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${activeTab === 'list'
+                  ? 'bg-[var(--color-brand-gold)] text-white shadow-xs'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                  }`}
               >
                 <ClipboardList className="h-4 w-4" />
                 History & Bills
@@ -1604,28 +2228,63 @@ const Appointments: React.FC = () => {
               <main className="space-y-6">
                 <section id="billing-form-section" className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
                   {/* Appointment Link Bar */}
-                  <div className="mb-5 flex items-center gap-3 rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)]/60 p-3.5">
-                    <label className="text-xs text-[var(--color-text-secondary)] font-semibold uppercase tracking-wide">Appointment:</label>
-                    <select
-                      value={selectedAppointmentForBilling?.id || ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (!val) {
-                          handleClearAppointmentSelection();
-                        } else {
-                          const found = activeTodayAppointments.find((a) => a.id === val);
-                          if (found) handleSelectAppointmentForBilling(found);
-                        }
-                      }}
-                      className="rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-brand-gold)] focus:ring-1 focus:ring-[var(--color-brand-gold)]"
-                    >
-                      <option value="">-- Direct Walk-in --</option>
-                      {activeTodayAppointments.map((appt) => (
-                        <option key={appt.id} value={appt.id}>
-                          {formatTimeTo12Hour(appt.appointment_time, appt.start_datetime)} - {appt.customer_name} ({appt.customer_phone})
-                        </option>
-                      ))}
-                    </select>
+                  <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)]/60 p-3.5">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="text-xs text-[var(--color-text-secondary)] font-semibold uppercase tracking-wide">Appointment:</label>
+                      <select
+                        value={selectedAppointmentForBilling?.id || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) {
+                            handleClearAppointmentSelection();
+                          } else {
+                            const found = activeTodayAppointments.find((a) => a.id === val);
+                            if (found) handleSelectAppointmentForBilling(found);
+                          }
+                        }}
+                        className="rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-brand-gold)] focus:ring-1 focus:ring-[var(--color-brand-gold)]"
+                      >
+                        <option value="">-- Direct Walk-in --</option>
+                        {selectedAppointmentForBilling &&
+                          !activeTodayAppointments.some((a) => a.id === selectedAppointmentForBilling.id) && (
+                            <option value={selectedAppointmentForBilling.id}>
+                              {formatTimeTo12Hour(
+                                selectedAppointmentForBilling.appointment_time,
+                                selectedAppointmentForBilling.start_datetime
+                              )}{' '}
+                              - {selectedAppointmentForBilling.customer_name} (
+                              {selectedAppointmentForBilling.customer_phone})
+                            </option>
+                          )}
+                        {activeTodayAppointments.map((appt) => (
+                          <option key={appt.id} value={appt.id}>
+                            {formatTimeTo12Hour(appt.appointment_time, appt.start_datetime)} - {appt.customer_name} ({appt.customer_phone})
+                          </option>
+                        ))}
+                      </select>
+                      {isLoadingAppointmentDetail && (
+                        <span className="text-xs font-medium text-[var(--color-brand-gold-dark)]">
+                          Loading appointment...
+                        </span>
+                      )}
+                    </div>
+                    {selectedAppointmentForBilling && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200/70 px-2.5 py-0.5 font-mono font-semibold text-amber-800">
+                          Ref #{selectedAppointmentForBilling.id.slice(-8).toUpperCase()}
+                        </span>
+                        <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-200/70 px-2.5 py-0.5 font-semibold text-blue-700">
+                          {selectedAppointmentForBilling.status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleClearAppointmentSelection}
+                          className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="mb-4 flex items-center justify-between">
@@ -1643,825 +2302,827 @@ const Appointments: React.FC = () => {
                       Add
                     </Button>
                   </div>
-                <form onSubmit={handleClientSearch} className="flex gap-2 relative">
-                  <div ref={dropdownRef} className="relative flex-1">
-                    <Input
-                      placeholder="Phone number or client name"
-                      value={clientSearch}
-                      onChange={(event) => {
-                        const val = event.target.value;
-                        setClientSearch(val);
-                        setIsFullSearch(false);
-                        if (
-                          selectedClient &&
-                          val !== selectedClient.name &&
-                          val !== `${selectedClient.name} (${selectedClient.phone})` &&
-                          val !== selectedClient.phone
-                        ) {
-                          setSelectedClient(null);
-                        }
-                        if (hasClientSearched) {
-                          setHasClientSearched(false);
-                          setClientSearchResults([]);
-                        }
-                      }}
-                      onKeyDown={handleKeyDown}
-                      onFocus={() => {
-                        if (clientSearchResults.length > 0) {
-                          setShowDropdown(true);
-                        }
-                      }}
-                    />
-
-                    {isSearchingClients && (
-                      <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center">
-                        <svg className="animate-spin h-4 w-4 text-[var(--color-brand-gold)]" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                        </svg>
-                      </div>
-                    )}
-
-                    {!isSearchingClients && selectedClient && (
-                      <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 flex items-center gap-0.5">
-                          ✓
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setClientSearch('');
+                  <form onSubmit={handleClientSearch} className="flex gap-2 relative">
+                    <div ref={dropdownRef} className="relative flex-1">
+                      <Input
+                        placeholder="Phone number or client name"
+                        value={clientSearch}
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          setClientSearch(val);
+                          setIsFullSearch(false);
+                          if (
+                            selectedClient &&
+                            val !== selectedClient.name &&
+                            val !== `${selectedClient.name} (${selectedClient.phone})` &&
+                            val !== selectedClient.phone
+                          ) {
                             setSelectedClient(null);
-                            setClientSearchResults([]);
+                          }
+                          if (hasClientSearched) {
                             setHasClientSearched(false);
-                            setShowDropdown(false);
-                            setIsFullSearch(false);
-                          }}
-                          className="text-gray-400 hover:text-gray-600 font-medium text-sm transition"
-                          title="Clear selection"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    )}
+                            setClientSearchResults([]);
+                          }
+                        }}
+                        onKeyDown={handleKeyDown}
+                        onFocus={() => {
+                          if (clientSearchResults.length > 0) {
+                            setShowDropdown(true);
+                          }
+                        }}
+                      />
 
-                    {showDropdown && (clientSearchResults.length > 0 || (hasClientSearched && clientSearch.trim().length > 0)) && (
-                      <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-[var(--color-border-soft)] rounded-xl shadow-lg max-h-60 overflow-y-auto divide-y divide-[var(--color-border-soft)]">
-                        {clientSearchResults.map((client, index) => (
-                          <div
-                            key={client.id}
-                            onClick={() => applyClientSelection(client)}
-                            onMouseEnter={() => setHighlightedIndex(index)}
-                            className={cn(
-                              "p-3 cursor-pointer transition text-left",
-                              index === highlightedIndex ? "bg-amber-50" : "bg-white"
-                            )}
+                      {isSearchingClients && (
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center">
+                          <svg className="animate-spin h-4 w-4 text-[var(--color-brand-gold)]" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                          </svg>
+                        </div>
+                      )}
+
+                      {!isSearchingClients && selectedClient && (
+                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 flex items-center gap-0.5">
+                            ✓
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClientSearch('');
+                              setSelectedClient(null);
+                              setClientSearchResults([]);
+                              setHasClientSearched(false);
+                              setShowDropdown(false);
+                              setIsFullSearch(false);
+                            }}
+                            className="text-gray-400 hover:text-gray-600 font-medium text-sm transition"
+                            title="Clear selection"
                           >
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-[var(--color-text-primary)] text-sm">
-                                {client.name}
-                                {client.is_member && (
-                                  <span className="ml-2 text-xs font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
-                                    Member
+                            ✕
+                          </button>
+                        </div>
+                      )}
+
+                      {showDropdown && (clientSearchResults.length > 0 || (hasClientSearched && clientSearch.trim().length > 0)) && (
+                        <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-[var(--color-border-soft)] rounded-xl shadow-lg max-h-60 overflow-y-auto divide-y divide-[var(--color-border-soft)]">
+                          {clientSearchResults.map((client, index) => (
+                            <div
+                              key={client.id}
+                              onClick={() => applyClientSelection(client)}
+                              onMouseEnter={() => setHighlightedIndex(index)}
+                              className={cn(
+                                "p-3 cursor-pointer transition text-left",
+                                index === highlightedIndex ? "bg-amber-50" : "bg-white"
+                              )}
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-[var(--color-text-primary)] text-sm">
+                                  {client.name}
+                                  {client.is_member && (
+                                    <span className="ml-2 text-xs font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+                                      Member
+                                    </span>
+                                  )}
+                                </span>
+                                {client.gender && (
+                                  <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 capitalize">
+                                    {client.gender.toLowerCase()}
                                   </span>
                                 )}
-                              </span>
-                              {client.gender && (
-                                <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 capitalize">
-                                  {client.gender.toLowerCase()}
-                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-xs text-[var(--color-text-secondary)] mt-1">
+                                <span>{client.phone}</span>
+                                {client.email && <span className="truncate max-w-[200px]">{client.email}</span>}
+                              </div>
+                            </div>
+                          ))}
+                          {clientSearchResults.length === 0 && (
+                            <div className="p-4 text-center text-sm text-[var(--color-text-secondary)]">
+                              No clients found
+                              {!quickAddOpen && (
+                                <button
+                                  type="button"
+                                  className="mt-2 block w-full text-[var(--color-brand-gold)] font-medium hover:underline text-center text-xs"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    prefillQuickAddFromSearch(clientSearch.trim());
+                                    setShowDropdown(false);
+                                  }}
+                                >
+                                  + Add New Client
+                                </button>
                               )}
                             </div>
-                            <div className="flex items-center justify-between text-xs text-[var(--color-text-secondary)] mt-1">
-                              <span>{client.phone}</span>
-                              {client.email && <span className="truncate max-w-[200px]">{client.email}</span>}
-                            </div>
-                          </div>
-                        ))}
-                        {clientSearchResults.length === 0 && (
-                          <div className="p-4 text-center text-sm text-[var(--color-text-secondary)]">
-                            No clients found
-                            {!quickAddOpen && (
+                          )}
+                          {clientSearchResults.length >= 10 && (
+                            <div className="p-2 bg-[var(--color-surface-bg)] text-center border-t border-[var(--color-border-soft)]">
                               <button
                                 type="button"
-                                className="mt-2 block w-full text-[var(--color-brand-gold)] font-medium hover:underline text-center text-xs"
+                                className="text-xs text-[var(--color-brand-gold)] font-medium hover:underline"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  prefillQuickAddFromSearch(clientSearch.trim());
+                                  setIsFullSearch(true);
                                   setShowDropdown(false);
                                 }}
                               >
-                                + Add New Client
+                                View all matching clients
                               </button>
-                            )}
-                          </div>
-                        )}
-                        {clientSearchResults.length >= 10 && (
-                          <div className="p-2 bg-[var(--color-surface-bg)] text-center border-t border-[var(--color-border-soft)]">
-                            <button
-                              type="button"
-                              className="text-xs text-[var(--color-brand-gold)] font-medium hover:underline"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setIsFullSearch(true);
-                                setShowDropdown(false);
-                              }}
-                            >
-                              View all matching clients
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <Button type="submit" isLoading={isSearchingClients} icon={<Search className="h-4 w-4" />}>
-                    Search
-                  </Button>
-                </form>
-
-                {isFullSearch && clientSearchResults.length > 0 && (
-                  <div className="mt-4 grid gap-2 md:grid-cols-2">
-                    {clientSearchResults.map((client) => (
-                      <button
-                        key={client.id}
-                        type="button"
-                        onClick={() => applyClientSelection(client)}
-                        className={`rounded-xl border p-3 text-left transition hover:border-[var(--color-brand-gold)] ${
-                          selectedClient?.id === client.id
-                            ? 'border-[var(--color-brand-gold)] bg-amber-50'
-                            : 'border-[var(--color-border-soft)] bg-white'
-                        }`}
-                      >
-                        <p className="font-semibold text-[var(--color-text-primary)]">{client.name}</p>
-                        <p className="text-xs font-semibold text-indigo-700">
-                          {client.is_member ? 'Member' : 'Non-member'}
-                        </p>
-                        <p className="text-sm text-[var(--color-text-secondary)]">{client.phone}</p>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {isFullSearch && clientSearchResults.length === 0 && !isSearchingClients && (
-                  <div className="mt-4 rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-4">
-                    <p className="text-sm text-[var(--color-text-secondary)]">
-                      No client found for &ldquo;{clientSearch.trim()}&rdquo;.
-                    </p>
-                    {!quickAddOpen && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="mt-3"
-                        icon={<Plus className="h-4 w-4" />}
-                        onClick={() => prefillQuickAddFromSearch(clientSearch.trim())}
-                      >
-                        Quick add client
-                      </Button>
-                    )}
-                  </div>
-                )}
-
-                {quickAddOpen && (
-                  <form onSubmit={handleCreateClient} className="mt-4 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/50 p-4">
-                    <h3 className="mb-3 text-sm font-bold text-[var(--color-text-primary)]">Quick add client</h3>
-                    <div className="grid gap-3 md:grid-cols-3">
-                      <Input
-                        placeholder="Name *"
-                        value={clientForm.name}
-                        onChange={(event) => setClientForm({ ...clientForm, name: event.target.value })}
-                      />
-                      <div>
-                        <div className="flex gap-2">
-                          <Input
-                            placeholder="Phone / Mobile *"
-                            value={clientForm.phone}
-                            onChange={(event) => {
-                              setClientPhoneError('');
-                              setClientForm({ ...clientForm, phone: event.target.value });
-                            }}
-                            onBlur={() => {
-                              void handleClientPhoneBlur();
-                            }}
-                            className={cn('flex-1', clientPhoneError ? 'border-red-400' : undefined)}
-                          />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={handleGenerateClientFormId}
-                            disabled={isGeneratingId}
-                            className="whitespace-nowrap px-3 text-xs font-semibold"
-                          >
-                            Generate ID
-                          </Button>
+                            </div>
+                          )}
                         </div>
-                        {clientPhoneError && (
-                          <p className="mt-1 text-xs text-red-500">{clientPhoneError}</p>
-                        )}
-                      </div>
-                      <Input
-                        placeholder="Email optional"
-                        value={clientForm.email}
-                        onChange={(event) => setClientForm({ ...clientForm, email: event.target.value })}
-                      />
-                      <div className="flex items-end gap-3">
-                        <div className="min-w-0 flex-1">
-                          <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Gender *</label>
-                          <Select
-                            value={clientForm.gender}
-                            onChange={(event) =>
-                              setClientForm({ ...clientForm, gender: event.target.value })
-                            }
-                            options={clientGenderOptions}
-                            placeholder="Select Gender"
-                          />
-                        </div>
-                        {allowMembership && (
-                          <label className="mb-2 flex shrink-0 items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={clientForm.is_member}
-                              onChange={(event) => {
-                                const isMember = event.target.checked;
-                                setClientForm({
-                                  ...clientForm,
-                                  is_member: isMember,
-                                  dob: isMember ? clientForm.dob : '',
-                                  anniversary_date: isMember ? clientForm.anniversary_date : '',
-                                });
-                              }}
-                              className="h-4 w-4 rounded border-gray-300 text-[var(--color-brand-gold)] focus:ring-[var(--color-brand-gold)]"
-                            />
-                            Member
-                          </label>
-                        )}
-                      </div>
-                      {clientForm.is_member && (
-                        <>
-                          <div>
-                            <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Birthday (DOB)</label>
-                            <Input
-                              type="date"
-                              value={clientForm.dob}
-                              onChange={(event) => setClientForm({ ...clientForm, dob: event.target.value })}
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Anniversary Date</label>
-                            <Input
-                              type="date"
-                              value={clientForm.anniversary_date}
-                              onChange={(event) => setClientForm({ ...clientForm, anniversary_date: event.target.value })}
-                            />
-                          </div>
-                        </>
                       )}
                     </div>
-                    <Button type="submit" className="mt-3" isLoading={isCreatingClient}>
-                      Save client
+                    <Button type="submit" isLoading={isSearchingClients} icon={<Search className="h-4 w-4" />}>
+                      Search
                     </Button>
                   </form>
-                )}
-              </section>
 
-              <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
-                <div className="mb-4 flex items-center justify-between">
-                  <div>
-                    <h2 className="font-bold text-[var(--color-text-primary)] text-base">Services</h2>
-                    <p className="text-sm text-[var(--color-text-secondary)]">Add multiple service with assigned staff.</p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    icon={<Plus className="h-4 w-4" />}
-                    onClick={() => setServiceRows((rows) => [...rows, createRow()])}
-                  >
-                    Add
-                  </Button>
-                </div>
-                <div className="space-y-3">
-                  {serviceRows.length === 0 ? (
-                    <p className="rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-4 text-sm text-[var(--color-text-secondary)]">
-                      No services added yet. You can sell products without a service.
-                    </p>
-                  ) : (
-                    serviceRows.map((row) => {
-                      const isInvalid = invalidServiceRowIds.includes(row.id);
-                      const selectedService = services.find((s) => s.salon_service_id === row.salon_service_id);
-                      const isMemberApplied = Boolean(
-                        selectedClient?.is_member &&
-                        selectedService &&
-                        selectedService.member_price !== null &&
-                        selectedService.member_price !== undefined &&
-                        selectedService.price > selectedService.member_price &&
-                        Number(row.price) === selectedService.member_price
-                      );
-                      const discountSavings = isMemberApplied && selectedService ? selectedService.price - selectedService.member_price! : 0;
-
-                      return (
-                        <div
-                          key={row.id}
-                          className={cn(
-                            'grid gap-3 rounded-2xl border p-3 md:grid-cols-[1fr_1fr_120px_auto]',
-                            isInvalid
-                              ? 'border-red-300 bg-red-50/70 ring-1 ring-red-200'
-                              : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/50'
-                          )}
+                  {isFullSearch && clientSearchResults.length > 0 && (
+                    <div className="mt-4 grid gap-2 md:grid-cols-2">
+                      {clientSearchResults.map((client) => (
+                        <button
+                          key={client.id}
+                          type="button"
+                          onClick={() => applyClientSelection(client)}
+                          className={`rounded-xl border p-3 text-left transition hover:border-[var(--color-brand-gold)] ${selectedClient?.id === client.id
+                            ? 'border-[var(--color-brand-gold)] bg-amber-50'
+                            : 'border-[var(--color-border-soft)] bg-white'
+                            }`}
                         >
-                          <CommonDropdown
-                            value={row.salon_service_id}
-                            onChange={(value) => updateServiceRow(row.id, 'salon_service_id', String(value))}
-                            options={serviceOptions}
-                            placeholder="Search service"
-                            searchable
-                            loading={isLoadingSalonServices}
-                          />
-                          <Select
-                            value={row.staff_id}
-                            onChange={(event) => updateServiceRow(row.id, 'staff_id', event.target.value)}
-                            options={staffOptions}
-                            placeholder="Service By"
-                          />
-                          <Input
-                            type="number"
-                            min="0"
-                            placeholder="Price"
-                            value={row.price}
-                            onChange={(event) => updateServiceRow(row.id, 'price', event.target.value)}
-                          />
-                          <div className="flex items-center justify-end gap-1">
+                          <p className="font-semibold text-[var(--color-text-primary)]">{client.name}</p>
+                          <p className="text-xs font-semibold text-indigo-700">
+                            {client.is_member ? 'Member' : 'Non-member'}
+                          </p>
+                          <p className="text-sm text-[var(--color-text-secondary)]">{client.phone}</p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {isFullSearch && clientSearchResults.length === 0 && !isSearchingClients && (
+                    <div className="mt-4 rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-4">
+                      <p className="text-sm text-[var(--color-text-secondary)]">
+                        No client found for &ldquo;{clientSearch.trim()}&rdquo;.
+                      </p>
+                      {!quickAddOpen && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="mt-3"
+                          icon={<Plus className="h-4 w-4" />}
+                          onClick={() => prefillQuickAddFromSearch(clientSearch.trim())}
+                        >
+                          Quick add client
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  {quickAddOpen && (
+                    <form onSubmit={handleCreateClient} className="mt-4 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/50 p-4">
+                      <h3 className="mb-3 text-sm font-bold text-[var(--color-text-primary)]">Quick add client</h3>
+                      <div className="grid gap-3 md:grid-cols-3">
+                        <Input
+                          placeholder="Name *"
+                          value={clientForm.name}
+                          onChange={(event) => setClientForm({ ...clientForm, name: event.target.value })}
+                        />
+                        <div>
+                          <div className="flex gap-2">
+                            <Input
+                              placeholder="Phone / Mobile *"
+                              value={clientForm.phone}
+                              onChange={(event) => {
+                                setClientPhoneError('');
+                                setClientForm({ ...clientForm, phone: event.target.value });
+                              }}
+                              onBlur={() => {
+                                void handleClientPhoneBlur();
+                              }}
+                              className={cn('flex-1', clientPhoneError ? 'border-red-400' : undefined)}
+                            />
                             <Button
                               type="button"
-                              variant="ghost"
-                              className="!px-2 text-[var(--color-brand-gold-dark)] hover:bg-[var(--color-brand-gold-light)]/20 hover:text-[var(--color-brand-gold-dark)]"
-                              title="Add another service for this staff"
-                              aria-label="Add another service for this staff"
-                              onClick={() => handleAddSameStaffServiceMain(row)}
+                              variant="outline"
+                              size="sm"
+                              onClick={handleGenerateClientFormId}
+                              disabled={isGeneratingId}
+                              className="whitespace-nowrap px-3 text-xs font-semibold"
                             >
-                              <UserPlus className="h-4 w-4" />
+                              Generate ID
                             </Button>
+                          </div>
+                          {clientPhoneError && (
+                            <p className="mt-1 text-xs text-red-500">{clientPhoneError}</p>
+                          )}
+                        </div>
+                        <Input
+                          placeholder="Email optional"
+                          value={clientForm.email}
+                          onChange={(event) => setClientForm({ ...clientForm, email: event.target.value })}
+                        />
+                        <div className="flex items-end gap-3">
+                          <div className="min-w-0 flex-1">
+                            <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Gender *</label>
+                            <Select
+                              value={clientForm.gender}
+                              onChange={(event) =>
+                                setClientForm({ ...clientForm, gender: event.target.value })
+                              }
+                              options={clientGenderOptions}
+                              placeholder="Select Gender"
+                            />
+                          </div>
+                          {allowMembership && (
+                            <label className="mb-2 flex shrink-0 items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={clientForm.is_member}
+                                onChange={(event) => {
+                                  const isMember = event.target.checked;
+                                  setClientForm({
+                                    ...clientForm,
+                                    is_member: isMember,
+                                    dob: isMember ? clientForm.dob : '',
+                                    anniversary_date: isMember ? clientForm.anniversary_date : '',
+                                  });
+                                }}
+                                className="h-4 w-4 rounded border-gray-300 text-[var(--color-brand-gold)] focus:ring-[var(--color-brand-gold)]"
+                              />
+                              Member
+                            </label>
+                          )}
+                        </div>
+                        {clientForm.is_member && (
+                          <>
+                            <div>
+                              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Birthday (DOB)</label>
+                              <Input
+                                type="date"
+                                value={clientForm.dob}
+                                onChange={(event) => setClientForm({ ...clientForm, dob: event.target.value })}
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Anniversary Date</label>
+                              <Input
+                                type="date"
+                                value={clientForm.anniversary_date}
+                                onChange={(event) => setClientForm({ ...clientForm, anniversary_date: event.target.value })}
+                              />
+                            </div>
+                          </>
+                        )}
+                      </div>
+                      <Button type="submit" className="mt-3" isLoading={isCreatingClient}>
+                        Save client
+                      </Button>
+                    </form>
+                  )}
+                </section>
+
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div>
+                      <h2 className="font-bold text-[var(--color-text-primary)] text-base">Services</h2>
+                      <p className="text-sm text-[var(--color-text-secondary)]">Add multiple service with assigned staff.</p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={<Plus className="h-4 w-4" />}
+                      onClick={() => setServiceRows((rows) => [...rows, createRow()])}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                  <div className="space-y-3">
+                    {serviceRows.length === 0 ? (
+                      <p className="rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-4 text-sm text-[var(--color-text-secondary)]">
+                        No services added yet. You can sell products without a service.
+                      </p>
+                    ) : (
+                      serviceRows.map((row) => {
+                        const isInvalid = invalidServiceRowIds.includes(row.id);
+                        const selectedService = services.find((s) => s.salon_service_id === row.salon_service_id);
+                        const isMemberApplied = Boolean(
+                          selectedClient?.is_member &&
+                          selectedService &&
+                          selectedService.member_price !== null &&
+                          selectedService.member_price !== undefined &&
+                          selectedService.price > selectedService.member_price &&
+                          Number(row.price) === selectedService.member_price
+                        );
+                        const discountSavings = isMemberApplied && selectedService ? selectedService.price - selectedService.member_price! : 0;
+
+                        return (
+                          <div
+                            key={row.id}
+                            className={cn(
+                              'grid gap-3 rounded-2xl border p-3 md:grid-cols-[1fr_1fr_120px_auto]',
+                              isInvalid
+                                ? 'border-red-300 bg-red-50/70 ring-1 ring-red-200'
+                                : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/50'
+                            )}
+                          >
+                            <CommonDropdown
+                              value={row.salon_service_id}
+                              onChange={(value) => updateServiceRow(row.id, 'salon_service_id', String(value))}
+                              options={serviceOptions}
+                              placeholder="Search service"
+                              searchable
+                              loading={isLoadingSalonServices}
+                            />
+                            <Select
+                              value={row.staff_id}
+                              onChange={(event) => updateServiceRow(row.id, 'staff_id', event.target.value)}
+                              options={staffOptions}
+                              placeholder="Service By"
+                            />
+                            <Input
+                              type="number"
+                              min="0"
+                              placeholder="Price"
+                              value={row.price}
+                              onChange={(event) => updateServiceRow(row.id, 'price', event.target.value)}
+                            />
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                className="!px-2 text-[var(--color-brand-gold-dark)] hover:bg-[var(--color-brand-gold-light)]/20 hover:text-[var(--color-brand-gold-dark)]"
+                                title="Add another service for this staff"
+                                aria-label="Add another service for this staff"
+                                onClick={() => handleAddSameStaffServiceMain(row)}
+                              >
+                                <UserPlus className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                className="!px-2 text-red-600 hover:bg-red-50 hover:text-red-700"
+                                title="Remove service"
+                                aria-label="Remove service"
+                                onClick={() => removeServiceRow(row.id)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                            {isMemberApplied && (
+                              <div className="md:col-span-4 mt-0.5 flex items-center gap-1.5 text-xs text-emerald-700 font-semibold bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+                                <Sparkles className="h-4 w-4 text-emerald-600 flex-shrink-0" />
+                                <span>Member Savings: ₹{discountSavings} discount applied (Normal ₹{selectedService?.price} → Member ₹{selectedService?.member_price})</span>
+                              </div>
+                            )}
+                            {isInvalid && (
+                              <p className="text-xs font-medium text-red-600 md:col-span-4">
+                                Select a service, assign staff, and enter a valid price.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div>
+                      <h2 className="font-bold text-[var(--color-text-primary)] text-base">Products</h2>
+                      <p className="text-sm text-[var(--color-text-secondary)]">Add products with quantity and sold-by staff.</p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={<Plus className="h-4 w-4" />}
+                      onClick={() => setProductRows((rows) => [...rows, createProductRow()])}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                  <div className="space-y-3">
+                    {productRows.length === 0 ? (
+                      <p className="rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-4 text-sm text-[var(--color-text-secondary)]">
+                        No products added yet.
+                      </p>
+                    ) : (
+                      productRows.map((row) => {
+                        const isInvalid = invalidProductRowIds.includes(row.id);
+
+                        return (
+                          <div
+                            key={row.id}
+                            className={cn(
+                              'grid gap-3 rounded-2xl border p-3 md:grid-cols-[1.2fr_1fr_80px_110px_40px]',
+                              isInvalid
+                                ? 'border-red-300 bg-red-50/70 ring-1 ring-red-200'
+                                : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/50'
+                            )}
+                          >
+                            <CommonDropdown
+                              value={row.salon_product_id}
+                              onChange={(value) => updateProductRow(row.id, 'salon_product_id', String(value))}
+                              options={productOptions}
+                              placeholder="Search product"
+                              searchable
+                              loading={isLoadingSalonProducts}
+                            />
+                            <Select
+                              value={row.staff_id}
+                              onChange={(event) => updateProductRow(row.id, 'staff_id', event.target.value)}
+                              options={staffOptions}
+                              placeholder="Sold By"
+                            />
+                            <Input
+                              type="number"
+                              min="1"
+                              step="1"
+                              placeholder="Qty"
+                              value={row.quantity}
+                              onChange={(event) => updateProductRow(row.id, 'quantity', event.target.value)}
+                            />
+                            <Input
+                              type="number"
+                              min="0"
+                              placeholder="Unit price"
+                              value={row.price}
+                              onChange={(event) => updateProductRow(row.id, 'price', event.target.value)}
+                            />
                             <Button
                               type="button"
                               variant="ghost"
                               className="!px-2 text-red-600 hover:bg-red-50 hover:text-red-700"
-                              title="Remove service"
-                              aria-label="Remove service"
-                              onClick={() => removeServiceRow(row.id)}
+                              onClick={() => removeProductRow(row.id)}
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
+                            {isInvalid && (
+                              <p className="text-xs font-medium text-red-600 md:col-span-5">
+                                Complete this product row (product, sold by, qty, price) or remove it.
+                              </p>
+                            )}
                           </div>
-                          {isMemberApplied && (
-                            <div className="md:col-span-4 mt-0.5 flex items-center gap-1.5 text-xs text-emerald-700 font-semibold bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
-                              <Sparkles className="h-4 w-4 text-emerald-600 flex-shrink-0" />
-                              <span>Member Savings: ₹{discountSavings} discount applied (Normal ₹{selectedService?.price} → Member ₹{selectedService?.member_price})</span>
-                            </div>
-                          )}
-                          {isInvalid && (
-                            <p className="text-xs font-medium text-red-600 md:col-span-4">
-                              Select a service, assign staff, and enter a valid price.
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-
-              <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
-                <div className="mb-4 flex items-center justify-between">
-                  <div>
-                    <h2 className="font-bold text-[var(--color-text-primary)] text-base">Products</h2>
-                    <p className="text-sm text-[var(--color-text-secondary)]">Add products with quantity and sold-by staff.</p>
+                        );
+                      })
+                    )}
                   </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    icon={<Plus className="h-4 w-4" />}
-                    onClick={() => setProductRows((rows) => [...rows, createProductRow()])}
-                  >
-                    Add
-                  </Button>
-                </div>
-                <div className="space-y-3">
-                  {productRows.length === 0 ? (
-                    <p className="rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-4 text-sm text-[var(--color-text-secondary)]">
-                      No products added yet.
-                    </p>
+                </section>
+
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                  <h2 className="font-bold text-[var(--color-text-primary)] text-base">Previous history</h2>
+                  {!selectedClient ? (
+                    <p className="mt-3 text-sm text-[var(--color-text-secondary)]">Select a client to view previous services.</p>
+                  ) : isHistoryLoading ? (
+                    <p className="mt-3 text-sm text-[var(--color-text-secondary)]">Loading history...</p>
+                  ) : history.length === 0 ? (
+                    <p className="mt-3 text-sm text-[var(--color-text-secondary)]">No previous billing history for this client.</p>
                   ) : (
-                    productRows.map((row) => {
-                      const isInvalid = invalidProductRowIds.includes(row.id);
-
-                      return (
-                        <div
-                          key={row.id}
-                          className={cn(
-                            'grid gap-3 rounded-2xl border p-3 md:grid-cols-[1.2fr_1fr_80px_110px_40px]',
-                            isInvalid
-                              ? 'border-red-300 bg-red-50/70 ring-1 ring-red-200'
-                              : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/50'
-                          )}
-                        >
-                          <CommonDropdown
-                            value={row.salon_product_id}
-                            onChange={(value) => updateProductRow(row.id, 'salon_product_id', String(value))}
-                            options={productOptions}
-                            placeholder="Search product"
-                            searchable
-                            loading={isLoadingSalonProducts}
-                          />
-                          <Select
-                            value={row.staff_id}
-                            onChange={(event) => updateProductRow(row.id, 'staff_id', event.target.value)}
-                            options={staffOptions}
-                            placeholder="Sold By"
-                          />
-                          <Input
-                            type="number"
-                            min="1"
-                            step="1"
-                            placeholder="Qty"
-                            value={row.quantity}
-                            onChange={(event) => updateProductRow(row.id, 'quantity', event.target.value)}
-                          />
-                          <Input
-                            type="number"
-                            min="0"
-                            placeholder="Unit price"
-                            value={row.price}
-                            onChange={(event) => updateProductRow(row.id, 'price', event.target.value)}
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            className="!px-2 text-red-600 hover:bg-red-50 hover:text-red-700"
-                            onClick={() => removeProductRow(row.id)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                          {isInvalid && (
-                            <p className="text-xs font-medium text-red-600 md:col-span-5">
-                              Complete this product row (product, sold by, qty, price) or remove it.
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-
-              <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
-                <h2 className="font-bold text-[var(--color-text-primary)] text-base">Previous history</h2>
-                {!selectedClient ? (
-                  <p className="mt-3 text-sm text-[var(--color-text-secondary)]">Select a client to view previous services.</p>
-                ) : isHistoryLoading ? (
-                  <p className="mt-3 text-sm text-[var(--color-text-secondary)]">Loading history...</p>
-                ) : history.length === 0 ? (
-                  <p className="mt-3 text-sm text-[var(--color-text-secondary)]">No previous billing history for this client.</p>
-                ) : (
-                  <div className="mt-3 grid gap-3 md:grid-cols-2">
-                    {history.slice(0, 5).map((item) => {
-                      const canUpdate = canUpdatePaymentStatus(item.payment_status);
-                      return (
-                        <div key={item.id} className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-3.5 text-sm">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <p className="font-bold text-[var(--color-text-primary)]">
-                                {formatDateDMY(item.start_datetime)}
-                              </p>
-                              <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-                                {[
-                                  ...item.services.map((s) => s.name),
-                                  ...item.products.map((p) => p.name),
-                                ].join(', ')}
-                              </p>
-                            </div>
-                            <span
-                              className={`inline-flex shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${paymentStatusStyles[item.payment_status] ?? 'bg-gray-100 text-gray-600'}`}
-                            >
-                              {paymentStatusLabels[item.payment_status] ?? item.payment_status}
-                            </span>
-                          </div>
-                          {canUpdate && (
-                            <div className="mt-3">
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                className="!px-2.5 !py-1 text-xs"
-                                icon={<Pencil className="h-3.5 w-3.5" />}
-                                onClick={() => openAppointmentInList(item)}
+                    <div className="mt-3 grid gap-3 md:grid-cols-2">
+                      {history.slice(0, 5).map((item) => {
+                        const canUpdate = canUpdatePaymentStatus(item.payment_status);
+                        return (
+                          <div key={item.id} className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-3.5 text-sm">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <p className="font-bold text-[var(--color-text-primary)]">
+                                  {formatDateDMY(item.start_datetime)}
+                                </p>
+                                <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                                  {[
+                                    ...item.services.map((s) => s.name),
+                                    ...item.products.map((p) => p.name),
+                                  ].join(', ')}
+                                </p>
+                              </div>
+                              <span
+                                className={`inline-flex shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${paymentStatusStyles[item.payment_status] ?? 'bg-gray-100 text-gray-600'}`}
                               >
-                                Update payment
-                              </Button>
+                                {paymentStatusLabels[item.payment_status] ?? item.payment_status}
+                              </span>
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            </main>
-
-            {/* Bill summary */}
-            <aside className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft xl:sticky xl:top-6 xl:self-start">
-              <div className="mb-4 flex items-center gap-2">
-                <ReceiptText className="h-5 w-5 text-[var(--color-brand-gold)]" />
-                <h2 className="font-bold text-[var(--color-text-primary)] text-lg">Bill summary</h2>
-              </div>
-              <div className="space-y-4">
-                <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-secondary)]">Client</p>
-                  <p className="mt-1 font-bold text-[var(--color-text-primary)]">
-                    {selectedClient?.name ?? 'No client selected'}
-                  </p>
-                  {selectedClient && (
-                    <p className="text-xs font-semibold text-indigo-700">
-                      {selectedClient.is_member ? 'Member' : 'Non-member'}
-                    </p>
-                  )}
-                  <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">{selectedClient?.phone}</p>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Start time</label>
-                  <Input
-                    type="datetime-local"
-                    value={startDateTime}
-                    onChange={(event) => setStartDateTime(event.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
-                    Payment method <span className="text-red-500">*</span>
-                  </label>
-                  <Select
-                    value={paymentMethod}
-                    onChange={(event) => setPaymentMethod(event.target.value)}
-                    options={paymentMethodOptions}
-                    placeholder="Select payment method"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
-                    Payment status <span className="text-red-500">*</span>
-                  </label>
-                  <Select
-                    value={paymentStatus}
-                    onChange={(event) => {
-                      setPaymentStatus(event.target.value);
-                      if (event.target.value !== 'PARTIALLY_PAID') setPaidAmount('');
-                    }}
-                    options={paymentStatusOptions}
-                    placeholder="Select payment status"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Total amount</label>
-                  <Input
-                    type="number"
-                    min="0"
-                    placeholder={String(calculatedTotal)}
-                    value={totalAmount}
-                    onChange={(event) => setTotalAmount(event.target.value)}
-                  />
-                  <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Calculated: ₹{calculatedTotal}</p>
-                </div>
-                {paymentStatus === 'PARTIALLY_PAID' && (
-                  <div className="rounded-2xl border border-violet-200 bg-violet-50/70 p-4 space-y-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-violet-700">
-                        Paid amount <span className="text-red-500">*</span>
-                      </label>
-                      <Input
-                        type="number"
-                        min="0"
-                        max={effectiveTotal - 0.01}
-                        placeholder="Enter amount paid"
-                        value={paidAmount}
-                        onChange={(event) => {
-                          const val = event.target.value;
-                          if (Number(val) >= effectiveTotal) return;
-                          setPaidAmount(val);
-                        }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between rounded-xl bg-white px-3 py-2 border border-violet-100">
-                      <span className="text-xs font-semibold text-gray-600">Remaining amount</span>
-                      <span className="text-sm font-bold text-amber-700">
-                        ₹{remainingAmount.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                )}
-                <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4 text-sm">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Items</p>
-                  <div className="mt-2 space-y-2 text-[var(--color-text-primary)] font-medium">
-                    {serviceRows.map((row) => {
-                      const item = services.find((service) => service.salon_service_id === row.salon_service_id);
-                      if (!item) return null;
-                      const appliedPrice = Number(row.price !== '' ? row.price : item.price);
-                      const isMemberDiscount = Boolean(
-                        selectedClient?.is_member &&
-                        item.member_price !== null &&
-                        item.member_price !== undefined &&
-                        item.price > item.member_price &&
-                        appliedPrice === item.member_price
-                      );
-                      const savings = isMemberDiscount ? item.price - item.member_price! : 0;
-
-                      return (
-                        <div key={row.id} className="border-b border-dashed border-[var(--color-border-soft)] pb-2 last:border-0 last:pb-0">
-                          <div className="flex items-center justify-between gap-3 text-xs">
-                            <span>{item.service_name}</span>
-                            <div className="flex items-center gap-1.5">
-                              {isMemberDiscount && (
-                                <span className="text-[11px] text-gray-400 line-through">₹{item.price}</span>
-                              )}
-                              <span className="font-semibold">₹{appliedPrice}</span>
-                            </div>
+                            {canUpdate && (
+                              <div className="mt-3">
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  className="!px-2.5 !py-1 text-xs"
+                                  icon={<Pencil className="h-3.5 w-3.5" />}
+                                  onClick={() => openAppointmentInList(item)}
+                                >
+                                  Update payment
+                                </Button>
+                              </div>
+                            )}
                           </div>
-                          {isMemberDiscount && (
-                            <div className="mt-0.5 flex items-center justify-between text-[11px] font-semibold text-emerald-700">
-                              <span>Member Discount</span>
-                              <span>-₹{savings}</span>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                    {productRows.map((row) => {
-                      const item = products.find((product) => product.salon_product_id === row.salon_product_id);
-                      if (!item) return null;
-                      const qty = Math.max(1, Number(row.quantity || 1));
-                      const lineTotal = productLineTotal(row.price || item.price, qty);
-                      return (
-                        <div key={row.id} className="flex items-center justify-between gap-3 text-xs">
-                          <span>
-                            {item.product_name}
-                            {qty > 1 ? ` × ${qty}` : ''}
-                          </span>
-                          <span className="font-semibold">₹{lineTotal}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </main>
 
-                  {summaryBreakdown.membershipDiscount > 0 && (
-                    <div className="mt-3 pt-3 border-t border-[var(--color-border-soft)] space-y-1.5 text-xs">
-                      <div className="flex justify-between text-[var(--color-text-secondary)]">
-                        <span>Normal Subtotal</span>
-                        <span>₹{summaryBreakdown.originalSubtotal}</span>
+              {/* Bill summary */}
+              <aside className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft xl:sticky xl:top-6 xl:self-start">
+                <div className="mb-4 flex items-center gap-2">
+                  <ReceiptText className="h-5 w-5 text-[var(--color-brand-gold)]" />
+                  <h2 className="font-bold text-[var(--color-text-primary)] text-lg">Bill summary</h2>
+                </div>
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-secondary)]">Client</p>
+                    <p className="mt-1 font-bold text-[var(--color-text-primary)]">
+                      {selectedClient?.name ?? 'No client selected'}
+                    </p>
+                    {selectedClient && (
+                      <p className="text-xs font-semibold text-indigo-700">
+                        {selectedClient.is_member ? 'Member' : 'Non-member'}
+                      </p>
+                    )}
+                    <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">{selectedClient?.phone}</p>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Start time</label>
+                    <Input
+                      type="datetime-local"
+                      value={startDateTime}
+                      onChange={(event) => setStartDateTime(event.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
+                      Payment method <span className="text-red-500">*</span>
+                    </label>
+                    <Select
+                      value={paymentMethod}
+                      onChange={(event) => setPaymentMethod(event.target.value)}
+                      options={paymentMethodOptions}
+                      placeholder="Select payment method"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
+                      Payment status <span className="text-red-500">*</span>
+                    </label>
+                    <Select
+                      value={paymentStatus}
+                      onChange={(event) => {
+                        setPaymentStatus(event.target.value);
+                        if (event.target.value !== 'PARTIALLY_PAID') setPaidAmount('');
+                      }}
+                      options={paymentStatusOptions}
+                      placeholder="Select payment status"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Total amount</label>
+                    <Input
+                      type="number"
+                      min="0"
+                      placeholder={String(calculatedTotal)}
+                      value={totalAmount}
+                      onChange={(event) => setTotalAmount(event.target.value)}
+                    />
+                    <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Calculated: ₹{calculatedTotal}</p>
+                  </div>
+                  {paymentStatus === 'PARTIALLY_PAID' && (
+                    <div className="rounded-2xl border border-violet-200 bg-violet-50/70 p-4 space-y-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-violet-700">
+                          Paid amount <span className="text-red-500">*</span>
+                        </label>
+                        <Input
+                          type="number"
+                          min="0"
+                          max={effectiveTotal - 0.01}
+                          placeholder="Enter amount paid"
+                          value={paidAmount}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            if (Number(val) >= effectiveTotal) return;
+                            setPaidAmount(val);
+                          }}
+                        />
                       </div>
-                      <div className="flex justify-between font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
-                        <span>Membership Discount</span>
-                        <span>-₹{summaryBreakdown.membershipDiscount}</span>
+                      <div className="flex items-center justify-between rounded-xl bg-white px-3 py-2 border border-violet-100">
+                        <span className="text-xs font-semibold text-gray-600">Remaining amount</span>
+                        <span className="text-sm font-bold text-amber-700">
+                          ₹{remainingAmount.toFixed(2)}
+                        </span>
                       </div>
                     </div>
                   )}
-                </div>
-                <textarea
-                  className="min-h-24 w-full rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 text-sm outline-none transition-all focus:border-[var(--color-brand-gold)] focus:ring-1 focus:ring-[var(--color-brand-gold)]"
-                  placeholder="Notes for stylist or front desk"
-                  value={notes}
-                  onChange={(event) => setNotes(event.target.value)}
-                />
+                  <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4 text-sm">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Items</p>
+                    <div className="mt-2 space-y-2 text-[var(--color-text-primary)] font-medium">
+                      {serviceRows.map((row) => {
+                        const item = services.find((service) => service.salon_service_id === row.salon_service_id);
+                        const fallbackName = row._prefillServiceName;
+                        if (!item && (!fallbackName || row.price === '')) return null;
+                        const appliedPrice = Number(row.price !== '' ? row.price : item?.price ?? 0);
+                        const isMemberDiscount = Boolean(
+                          selectedClient?.is_member &&
+                          item &&
+                          item.member_price !== null &&
+                          item.member_price !== undefined &&
+                          item.price > item.member_price &&
+                          appliedPrice === item.member_price
+                        );
+                        const savings = isMemberDiscount && item ? item.price - item.member_price! : 0;
 
-                {/* Optional WhatsApp outbound controls */}
-                <div className="space-y-3 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)]/40 p-3.5">
-                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      id="billing-send-whatsapp"
-                      checked={sendWhatsApp}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setSendWhatsApp(checked);
-                        if (!checked) {
-                          setSendBillPdf(false);
-                        }
-                      }}
-                      className="mt-0.5 h-4 w-4 rounded border-[var(--color-border-strong)] text-[var(--color-brand-gold-dark)] focus:ring-[var(--color-brand-gold)]"
-                    />
-                    <div className="flex flex-col">
-                      <span className="text-xs font-semibold text-[var(--color-text-primary)]">
-                        Send WhatsApp
-                      </span>
-                      <span className="text-[11px] leading-tight text-[var(--color-text-secondary)]">
-                        Send a service completion message to the client's WhatsApp number.
-                      </span>
+                        return (
+                          <div key={row.id} className="border-b border-dashed border-[var(--color-border-soft)] pb-2 last:border-0 last:pb-0">
+                            <div className="flex items-center justify-between gap-3 text-xs">
+                              <span>{item?.service_name || fallbackName}</span>
+                              <div className="flex items-center gap-1.5">
+                                {isMemberDiscount && item && (
+                                  <span className="text-[11px] text-gray-400 line-through">₹{item.price}</span>
+                                )}
+                                <span className="font-semibold">₹{appliedPrice}</span>
+                              </div>
+                            </div>
+                            {isMemberDiscount && (
+                              <div className="mt-0.5 flex items-center justify-between text-[11px] font-semibold text-emerald-700">
+                                <span>Member Discount</span>
+                                <span>-₹{savings}</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {productRows.map((row) => {
+                        const item = products.find((product) => product.salon_product_id === row.salon_product_id);
+                        const fallbackName = row._prefillProductName;
+                        if (!item && (!fallbackName || row.price === '')) return null;
+                        const qty = Math.max(1, Number(row.quantity || 1));
+                        const lineTotal = productLineTotal(row.price || item?.price || 0, qty);
+                        return (
+                          <div key={row.id} className="flex items-center justify-between gap-3 text-xs">
+                            <span>
+                              {item?.product_name || fallbackName}
+                              {qty > 1 ? ` × ${qty}` : ''}
+                            </span>
+                            <span className="font-semibold">₹{lineTotal}</span>
+                          </div>
+                        );
+                      })}
                     </div>
-                  </label>
 
-                  <label
+                    {summaryBreakdown.membershipDiscount > 0 && (
+                      <div className="mt-3 pt-3 border-t border-[var(--color-border-soft)] space-y-1.5 text-xs">
+                        <div className="flex justify-between text-[var(--color-text-secondary)]">
+                          <span>Normal Subtotal</span>
+                          <span>₹{summaryBreakdown.originalSubtotal}</span>
+                        </div>
+                        <div className="flex justify-between font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                          <span>Membership Discount</span>
+                          <span>-₹{summaryBreakdown.membershipDiscount}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <textarea
+                    className="min-h-24 w-full rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 text-sm outline-none transition-all focus:border-[var(--color-brand-gold)] focus:ring-1 focus:ring-[var(--color-brand-gold)]"
+                    placeholder="Notes for stylist or front desk"
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
+                  />
+
+                  {/* Optional WhatsApp outbound controls */}
+                  <div className="space-y-3 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)]/40 p-3.5">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        id="billing-send-whatsapp"
+                        checked={sendWhatsApp}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSendWhatsApp(checked);
+                          if (!checked) {
+                            setSendBillPdf(false);
+                          }
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded border-[var(--color-border-strong)] text-[var(--color-brand-gold-dark)] focus:ring-[var(--color-brand-gold)]"
+                      />
+                      <div className="flex flex-col">
+                        <span className="text-xs font-semibold text-[var(--color-text-primary)]">
+                          Send WhatsApp
+                        </span>
+                        <span className="text-[11px] leading-tight text-[var(--color-text-secondary)]">
+                          Send a service completion message to the client's WhatsApp number.
+                        </span>
+                      </div>
+                    </label>
+
+                    <label
+                      className={cn(
+                        'flex items-start gap-2.5 select-none transition-opacity',
+                        sendWhatsApp ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-50'
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        id="billing-send-bill-pdf"
+                        disabled={!sendWhatsApp}
+                        checked={sendBillPdf}
+                        onChange={(e) => setSendBillPdf(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-[var(--color-border-strong)] text-[var(--color-brand-gold-dark)] focus:ring-[var(--color-brand-gold)] disabled:cursor-not-allowed"
+                      />
+                      <div className="flex flex-col">
+                        <span className="text-xs font-semibold text-[var(--color-text-primary)]">
+                          Send Bill PDF
+                        </span>
+                        <span className="text-[11px] leading-tight text-[var(--color-text-secondary)]">
+                          Attach the generated invoice PDF to the WhatsApp message.
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+
+                  <Button
+                    fullWidth
+                    type="button"
+                    isLoading={isSubmitting}
+                    disabled={!isFormValid || isSubmitting}
+                    onClick={handleSubmit}
                     className={cn(
-                      'flex items-start gap-2.5 select-none transition-opacity',
-                      sendWhatsApp ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-50'
+                      !isFormValid && 'opacity-50 cursor-not-allowed bg-gray-300 text-gray-500 shadow-none border-transparent hover:bg-gray-300 hover:text-gray-500'
                     )}
                   >
-                    <input
-                      type="checkbox"
-                      id="billing-send-bill-pdf"
-                      disabled={!sendWhatsApp}
-                      checked={sendBillPdf}
-                      onChange={(e) => setSendBillPdf(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-[var(--color-border-strong)] text-[var(--color-brand-gold-dark)] focus:ring-[var(--color-brand-gold)] disabled:cursor-not-allowed"
-                    />
-                    <div className="flex flex-col">
-                      <span className="text-xs font-semibold text-[var(--color-text-primary)]">
-                        Send Bill PDF
-                      </span>
-                      <span className="text-[11px] leading-tight text-[var(--color-text-secondary)]">
-                        Attach the generated invoice PDF to the WhatsApp message.
-                      </span>
-                    </div>
-                  </label>
+                    Submit Billing
+                  </Button>
                 </div>
-
-                <Button
-                  fullWidth
-                  type="button"
-                  isLoading={isSubmitting}
-                  disabled={!isFormValid || isSubmitting}
-                  onClick={handleSubmit}
-                  className={cn(
-                    !isFormValid && 'opacity-50 cursor-not-allowed bg-gray-300 text-gray-500 shadow-none border-transparent hover:bg-gray-300 hover:text-gray-500'
-                  )}
-                >
-                  Submit Billing
-                </Button>
-              </div>
-            </aside>
+              </aside>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* ── List Tab ── */}
-      {activeTab === 'list' && (
-        <AppointmentListTab
-          salonId={salonId}
-          highlightAppointmentId={highlightAppointmentId}
-          initialSearch={listSearchSeed}
-          onHighlightConsumed={() => {
-            setHighlightAppointmentId(null);
-            setListSearchSeed('');
-          }}
-        />
-      )}
+        {/* ── List Tab ── */}
+        {activeTab === 'list' && (
+          <AppointmentListTab
+            salonId={salonId}
+            highlightAppointmentId={highlightAppointmentId}
+            initialSearch={listSearchSeed}
+            onHighlightConsumed={() => {
+              setHighlightAppointmentId(null);
+              setListSearchSeed('');
+            }}
+          />
+        )}
 
-      {/* Out of Stock Confirmation Modal */}
-      <Modal open={showOosConfirmModal} onClose={() => setShowOosConfirmModal(false)}>
-        <ModalHeader>
-          Confirm Out of Stock Sale
-        </ModalHeader>
-        <ModalBody>
-          <div className="space-y-4">
-            <p className="text-sm text-gray-600">
-              The following products are currently marked as **Out of Stock**:
-            </p>
-            <ul className="list-inside list-disc space-y-1 text-sm font-semibold text-red-600">
-              {oosProductsToConfirm.map((name, index) => (
-                <li key={index}>{name}</li>
-              ))}
-            </ul>
-            <p className="text-sm text-gray-500">
-              Would you like to proceed with the checkout anyway? The system will record these as out-of-stock sales and adjust the inventory accordingly.
-            </p>
-          </div>
-        </ModalBody>
-        <ModalFooter>
-          <div className="flex justify-end gap-3">
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => {
-                setShowOosConfirmModal(false);
-                setPendingSubmitData(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                setShowOosConfirmModal(false);
-                if (pendingSubmitData) {
-                  void executeSubmit(pendingSubmitData);
-                }
-              }}
-            >
-              Continue Anyway
-            </Button>
-          </div>
-        </ModalFooter>
-      </Modal>
+        {/* Out of Stock Confirmation Modal */}
+        <Modal open={showOosConfirmModal} onClose={() => setShowOosConfirmModal(false)}>
+          <ModalHeader>
+            Confirm Out of Stock Sale
+          </ModalHeader>
+          <ModalBody>
+            <div className="space-y-4">
+              <p className="text-sm text-gray-600">
+                The following products are currently marked as **Out of Stock**:
+              </p>
+              <ul className="list-inside list-disc space-y-1 text-sm font-semibold text-red-600">
+                {oosProductsToConfirm.map((name, index) => (
+                  <li key={index}>{name}</li>
+                ))}
+              </ul>
+              <p className="text-sm text-gray-500">
+                Would you like to proceed with the checkout anyway? The system will record these as out-of-stock sales and adjust the inventory accordingly.
+              </p>
+            </div>
+          </ModalBody>
+          <ModalFooter>
+            <div className="flex justify-end gap-3">
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => {
+                  setShowOosConfirmModal(false);
+                  setPendingSubmitData(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  setShowOosConfirmModal(false);
+                  if (pendingSubmitData) {
+                    void executeSubmit(pendingSubmitData);
+                  }
+                }}
+              >
+                Continue Anyway
+              </Button>
+            </div>
+          </ModalFooter>
+        </Modal>
+      </div>
     </div>
-  </div>
   );
 };
 
