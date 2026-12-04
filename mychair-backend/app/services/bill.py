@@ -31,6 +31,7 @@ class BillService:
         total_amount: float,
         paid_amount: float,
         notes: Optional[str] = None,
+        session: Any = None,
     ) -> Bill:
         """
         Auto-creates a Bill record when an appointment is submitted.
@@ -184,7 +185,8 @@ class BillService:
             payment_history=[history_entry],
             bill_date=now_utc(),
         )
-        await bill.insert()
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        await bill.insert(**sk)
         return bill
 
     async def update_bill_from_appointment(
@@ -204,13 +206,16 @@ class BillService:
         total_amount: float,
         paid_amount: float,
         notes: Optional[str] = None,
+        session: Any = None,
     ) -> Optional[Bill]:
         """
         Updates an existing Bill record when an appointment is edited.
         Recalculates subtotal, tax, total, paid, remaining, and items.
         """
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         bill = await Bill.find_one(
-            {"appointment_id": appointment_id, "is_deleted": False}
+            {"appointment_id": appointment_id, "is_deleted": False},
+            **sk,
         )
         if not bill:
             return await self.create_bill_from_appointment(
@@ -229,6 +234,7 @@ class BillService:
                 total_amount=total_amount,
                 paid_amount=paid_amount,
                 notes=notes,
+                session=session,
             )
 
         items: List[BillItem] = []
@@ -300,7 +306,11 @@ class BillService:
                 )
             )
 
-        computed_total = total_amount if total_amount > 0 else round(subtotal - discount_amount + tax_amount, 2)
+        computed_total = (
+            float(total_amount)
+            if total_amount is not None and float(total_amount) >= 0
+            else round(subtotal - discount_amount + tax_amount, 2)
+        )
 
         if payment_status == "PAID":
             effective_paid = computed_total
@@ -309,14 +319,29 @@ class BillService:
             effective_paid = 0.0
             remaining = computed_total
         else:  # PARTIALLY_PAID
-            effective_paid = min(paid_amount, computed_total)
-            remaining = round(computed_total - effective_paid, 2)
+            effective_paid = min(float(paid_amount or 0.0), computed_total)
+            remaining = round(max(0.0, computed_total - effective_paid), 2)
+
+        raw_prev_total = getattr(bill, "total_amount", 0.0)
+        raw_prev_paid = getattr(bill, "paid_amount", 0.0)
+        raw_prev_status = getattr(bill, "payment_status", None)
+        raw_prev_method = getattr(bill, "payment_method", None)
+        prev_total = float(raw_prev_total) if isinstance(raw_prev_total, (int, float)) else 0.0
+        prev_paid = float(raw_prev_paid) if isinstance(raw_prev_paid, (int, float)) else 0.0
+        prev_status = (raw_prev_status if isinstance(raw_prev_status, str) else "PENDING").upper()
+        prev_method = (raw_prev_method if isinstance(raw_prev_method, str) else "").upper()
+        payment_changed = (
+            prev_status != (payment_status or "PENDING").upper()
+            or abs(prev_paid - effective_paid) > 0.01
+            or abs(prev_total - computed_total) > 0.01
+            or (bool(payment_method) and prev_method != str(payment_method).upper())
+        )
 
         bill.items = items
         bill.subtotal = round(subtotal, 2)
         bill.tax_amount = round(tax_amount, 2)
         bill.discount_amount = round(discount_amount, 2)
-        bill.total_amount = computed_total
+        bill.total_amount = round(computed_total, 2)
         bill.paid_amount = round(effective_paid, 2)
         bill.remaining_amount = remaining
         bill.payment_status = payment_status
@@ -330,6 +355,46 @@ class BillService:
         if notes is not None:
             bill.notes = notes
 
-        await bill.save()
+        if isinstance(getattr(bill, "payment_history", None), list):
+            if len(bill.payment_history) == 0 or (len(bill.payment_history) == 1 and payment_changed):
+                bill.payment_history = [
+                    PaymentHistoryEntry(
+                        installment_number=1,
+                        amount=round(effective_paid, 2),
+                        payment_method=payment_method or bill.payment_method,
+                        status_before="PENDING",
+                        status_after=payment_status,
+                        paid_amount_after=round(effective_paid, 2),
+                        remaining_amount_after=remaining,
+                        note=build_payment_history_note(
+                            status_before="PENDING",
+                            status_after=payment_status,
+                            installment_number=1,
+                            amount=effective_paid,
+                            remaining_after=remaining,
+                        ),
+                        paid_at=now_utc(),
+                    )
+                ]
+            elif len(bill.payment_history) > 1 and payment_changed:
+                next_inst = len(bill.payment_history) + 1
+                bill.payment_history.append(
+                    PaymentHistoryEntry(
+                        installment_number=next_inst,
+                        amount=round(max(effective_paid - prev_paid, 0.0), 2),
+                        payment_method=payment_method or bill.payment_method,
+                        status_before=prev_status,
+                        status_after=payment_status,
+                        paid_amount_after=round(effective_paid, 2),
+                        remaining_amount_after=remaining,
+                        note=(
+                            f"Bill edited — updated total Rs. {computed_total:.2f}, "
+                            f"paid Rs. {effective_paid:.2f}, remaining Rs. {remaining:.2f}"
+                        ),
+                        paid_at=now_utc(),
+                    )
+                )
+
+        await bill.save(**sk)
         return bill
 

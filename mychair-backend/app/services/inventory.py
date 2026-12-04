@@ -977,15 +977,20 @@ class InventoryService:
         brand_id: str | None,
         quantity: int,
         reference_id: str | None,
+        session: Any = None,
     ) -> None:
+        sk = self._session_kwargs(session)
         await self._ensure_salon_products_inventory(salon_id)
+        norm_brand = self._norm_brand_id(brand_id)
+        brand_filter = {"$in": [None, ""]} if norm_brand is None else norm_brand
         inventory = await ProductInventory.find_one(
             {
                 "salon_id": salon_id,
                 "product_id": product_id,
-                "brand_id": brand_id,
+                "brand_id": brand_filter,
                 "is_deleted": False,
-            }
+            },
+            **sk,
         )
         if not inventory:
             return
@@ -993,6 +998,7 @@ class InventoryService:
             salon_id,
             inventory.product_id,
             inventory.brand_id,
+            session=session,
         )
         
         stock_before = current_stock
@@ -1018,8 +1024,8 @@ class InventoryService:
             stock_after=stock_after,
             sold_while_out_of_stock=sold_while_out_of_stock,
         )
-        await tx.insert()
-        await self._sync_product_inventory(inventory)
+        await tx.insert(**sk)
+        await self._sync_product_inventory(inventory, session=session)
 
         if sold_while_out_of_stock:
             display_name = self._display_name(
@@ -1040,17 +1046,22 @@ class InventoryService:
         quantity: int,
         reference_id: str | None,
         notes: str = "Stock restored from appointment",
+        session: Any = None,
     ) -> None:
         if quantity <= 0:
             return
+        sk = self._session_kwargs(session)
         await self._ensure_salon_products_inventory(salon_id)
+        norm_brand = self._norm_brand_id(brand_id)
+        brand_filter = {"$in": [None, ""]} if norm_brand is None else norm_brand
         inventory = await ProductInventory.find_one(
             {
                 "salon_id": salon_id,
                 "product_id": product_id,
-                "brand_id": brand_id,
+                "brand_id": brand_filter,
                 "is_deleted": False,
-            }
+            },
+            **sk,
         )
         if not inventory:
             return
@@ -1065,7 +1076,8 @@ class InventoryService:
                     "transaction_type": "ADJUSTMENT",
                     "notes": notes,
                     "is_deleted": False,
-                }
+                },
+                **sk,
             )
             if existing_tx:
                 return
@@ -1074,6 +1086,7 @@ class InventoryService:
             salon_id,
             inventory.product_id,
             inventory.brand_id,
+            session=session,
         )
         stock_before = current_stock
         stock_after = stock_before + quantity
@@ -1097,8 +1110,8 @@ class InventoryService:
             stock_after=stock_after,
             sold_while_out_of_stock=False,
         )
-        await tx.insert()
-        await self._sync_product_inventory(inventory)
+        await tx.insert(**sk)
+        await self._sync_product_inventory(inventory, session=session)
 
     async def overview(self, salon_id: str) -> InventoryOverview:
         stocks = await self.list_stocks(salon_id)

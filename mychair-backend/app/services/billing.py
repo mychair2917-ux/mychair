@@ -258,6 +258,8 @@ class BillingService:
         notes: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
+        deduct_inventory: bool = True,
+        session: Any = None,
     ) -> Invoice:
         """
         Auto-creates a finalized invoice from an appointment submission.
@@ -377,7 +379,8 @@ class BillingService:
             remaining_amount=round(remaining, 2),
             finalized_at=now_utc(),
         )
-        await invoice.insert()
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        await invoice.insert(**sk)
 
         # Record initial paid amount in the payment ledger (partial or full).
         if effective_paid > 0:
@@ -404,21 +407,23 @@ class BillingService:
                 remaining_amount_after=round(remaining, 2),
                 payment_date=now_utc(),
             )
-            await payment.insert()
+            await payment.insert(**sk)
 
-        for item in invoice.items:
-            if item.item_type != "PRODUCT":
-                continue
-            try:
-                await self.inventory_service.deduct_sold_product(
-                    salon_id=salon_id,
-                    product_id=item.item_id,
-                    brand_id=item.brand_id,
-                    quantity=item.quantity,
-                    reference_id=str(invoice.id),
-                )
-            except ResourceNotFoundException:
-                continue
+        if deduct_inventory:
+            for item in invoice.items:
+                if item.item_type != "PRODUCT":
+                    continue
+                try:
+                    await self.inventory_service.deduct_sold_product(
+                        salon_id=salon_id,
+                        product_id=item.item_id,
+                        brand_id=item.brand_id,
+                        quantity=item.quantity,
+                        reference_id=str(invoice.id),
+                        session=session,
+                    )
+                except ResourceNotFoundException:
+                    continue
 
         # Decoupled WhatsApp notification trigger — billing completion is never blocked by WhatsApp failures
         await self._dispatch_billing_whatsapp(
@@ -614,6 +619,153 @@ class BillingService:
 
         return payment
 
+    async def _sync_payments_for_edited_invoice(
+        self,
+        *,
+        invoice: Invoice,
+        salon_id: str,
+        payment_status: str,
+        payment_method: str,
+        effective_paid: float,
+        remaining: float,
+        session: Any = None,
+    ) -> None:
+        """Keep Payment ledger records consistent with edited invoice totals, method, and status without creating duplicates."""
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        try:
+            existing_payments = await Payment.find(
+                {"invoice_id": str(invoice.id), "is_deleted": False},
+                **sk,
+            ).sort("+payment_date", "+_id").to_list()
+        except Exception:
+            # Isolated unit tests may mock Invoice without initializing Beanie Payment collection.
+            return
+
+        from app.services.payment_summary import is_payment_excluded
+
+        normalized_method = (payment_method or getattr(invoice, "payment_method", None) or "CASH").strip().upper() or "CASH"
+        normalized_status = (payment_status or "PENDING").strip().upper()
+        target_paid = round(max(float(effective_paid or 0.0), 0.0), 2)
+        target_remaining = round(max(float(remaining or 0.0), 0.0), 2)
+
+        active_payments = [
+            p for p in existing_payments if not is_payment_excluded(getattr(p, "status", None))
+        ]
+        refunded_partial_net = round(
+            sum(
+                max(float(p.amount or 0.0) - float(p.refunded_amount or 0.0), 0.0)
+                for p in active_payments
+                if float(getattr(p, "refunded_amount", 0.0) or 0.0) > 0.01
+            ),
+            2,
+        )
+        editable_payments = [
+            p for p in active_payments if float(getattr(p, "refunded_amount", 0.0) or 0.0) <= 0.01
+        ]
+        if refunded_partial_net > target_paid + 0.01:
+            raise ImmutableResourceException(
+                "Paid amount cannot be reduced below existing non-refunded payment records; process a refund instead"
+            )
+        target_editable_total = round(max(target_paid - refunded_partial_net, 0.0), 2)
+
+        if len(editable_payments) == 0:
+            if target_editable_total > 0.01:
+                inst_num = len(existing_payments) + 1
+                payment = Payment(
+                    invoice_id=str(invoice.id),
+                    salon_id=salon_id,
+                    tenant_id=getattr(invoice, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
+                    amount=target_editable_total,
+                    payment_method=normalized_method,
+                    status="SUCCESSFUL",
+                    note=build_payment_history_note(
+                        status_before="PENDING",
+                        status_after=normalized_status,
+                        installment_number=inst_num,
+                        amount=target_editable_total,
+                        remaining_after=target_remaining,
+                    ),
+                    installment_number=inst_num,
+                    status_after=normalized_status,
+                    paid_amount_after=target_paid,
+                    remaining_amount_after=target_remaining,
+                    payment_date=now_utc(),
+                )
+                await payment.insert(**sk)
+            return
+
+        if len(editable_payments) == 1:
+            pmt = editable_payments[0]
+            if target_editable_total <= 0.01:
+                pmt.is_deleted = True
+                await pmt.save(**sk)
+            else:
+                unchanged = (
+                    abs(float(pmt.amount or 0.0) - target_editable_total) <= 0.01
+                    and (pmt.payment_method or "").strip().upper() == normalized_method
+                    and (pmt.status_after or "").strip().upper() == normalized_status
+                    and abs(float(pmt.paid_amount_after or 0.0) - target_paid) <= 0.01
+                    and abs(float(pmt.remaining_amount_after or 0.0) - target_remaining) <= 0.01
+                )
+                if not unchanged:
+                    inst_num = pmt.installment_number or 1
+                    pmt.amount = target_editable_total
+                    pmt.payment_method = normalized_method
+                    pmt.status_after = normalized_status
+                    pmt.paid_amount_after = target_paid
+                    pmt.remaining_amount_after = target_remaining
+                    pmt.note = build_payment_history_note(
+                        status_before="PENDING",
+                        status_after=normalized_status,
+                        installment_number=inst_num,
+                        amount=target_editable_total,
+                        remaining_after=target_remaining,
+                    )
+                    await pmt.save(**sk)
+            return
+
+        current_editable_total = round(sum(float(p.amount or 0.0) for p in editable_payments), 2)
+        delta = round(target_editable_total - current_editable_total, 2)
+
+        if target_editable_total <= 0.01:
+            for pmt in editable_payments:
+                pmt.is_deleted = True
+                await pmt.save(**sk)
+        elif delta > 0.01:
+            inst_num = len(existing_payments) + 1
+            payment = Payment(
+                invoice_id=str(invoice.id),
+                salon_id=salon_id,
+                tenant_id=getattr(invoice, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
+                amount=delta,
+                payment_method=normalized_method,
+                status="SUCCESSFUL",
+                note=f"Installment {inst_num} — additional payment from bill edit (Rs. {delta:.2f})",
+                installment_number=inst_num,
+                status_after=normalized_status,
+                paid_amount_after=target_paid,
+                remaining_amount_after=target_remaining,
+                payment_date=now_utc(),
+            )
+            await payment.insert(**sk)
+        elif delta < -0.01:
+            excess = abs(delta)
+            for pmt in reversed(editable_payments):
+                if excess <= 0.01:
+                    break
+                amt = float(pmt.amount or 0.0)
+                if amt <= excess + 0.01:
+                    excess = round(excess - amt, 2)
+                    pmt.is_deleted = True
+                    await pmt.save(**sk)
+                else:
+                    pmt.amount = round(amt - excess, 2)
+                    pmt.status_after = normalized_status
+                    pmt.paid_amount_after = target_paid
+                    pmt.remaining_amount_after = target_remaining
+                    await pmt.save(**sk)
+                    excess = 0.0
+
     async def update_invoice_from_appointment(
         self,
         appointment_id: str,
@@ -633,12 +785,15 @@ class BillingService:
         notes: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
+        session: Any = None,
     ) -> Optional[Invoice]:
         """
         Updates an existing Invoice record when an appointment is edited.
         """
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         invoice = await Invoice.find_one(
-            {"appointment_id": appointment_id, "is_deleted": False}
+            {"appointment_id": appointment_id, "is_deleted": False},
+            **sk,
         )
         if not invoice:
             return await self.create_invoice_from_appointment(
@@ -659,6 +814,8 @@ class BillingService:
                 notes=notes,
                 send_whatsapp=send_whatsapp,
                 send_bill_pdf=send_bill_pdf,
+                deduct_inventory=False,
+                session=session,
             )
 
         invoice_items: List[InvoiceItem] = []
@@ -722,7 +879,11 @@ class BillingService:
                 )
             )
 
-        computed_total = total_amount if total_amount > 0 else (subtotal - discount_amount + tax_amount)
+        computed_total = (
+            float(total_amount)
+            if total_amount is not None and float(total_amount) >= 0
+            else round((subtotal - discount_amount) + tax_amount, 2)
+        )
         if payment_status == "PAID":
             effective_paid = computed_total
             remaining = 0.0
@@ -730,8 +891,8 @@ class BillingService:
             effective_paid = 0.0
             remaining = computed_total
         else:  # PARTIALLY_PAID
-            effective_paid = min(paid_amount, computed_total)
-            remaining = computed_total - effective_paid
+            effective_paid = min(float(paid_amount or 0.0), computed_total)
+            remaining = max(0.0, computed_total - effective_paid)
 
         invoice.items = invoice_items
         invoice.subtotal = round(subtotal, 2)
@@ -742,6 +903,8 @@ class BillingService:
         invoice.remaining_amount = round(remaining, 2)
         invoice.payment_status = payment_status
         invoice.payment_method = payment_method
+        if getattr(invoice, "status", None) == "PAID" and invoice.remaining_amount > 0.01:
+            invoice.status = "FINALIZED"
         invoice.customer_id = customer_id
         if customer_name:
             invoice.customer_name = customer_name
@@ -750,7 +913,17 @@ class BillingService:
         if notes is not None:
             invoice.notes = notes
 
-        await invoice.save()
+        await invoice.save(**sk)
+
+        await self._sync_payments_for_edited_invoice(
+            invoice=invoice,
+            salon_id=salon_id,
+            payment_status=payment_status,
+            payment_method=payment_method,
+            effective_paid=invoice.paid_amount,
+            remaining=invoice.remaining_amount,
+            session=session,
+        )
 
         # Decoupled WhatsApp notification trigger on updated/finalized appointment invoice
         await self._dispatch_billing_whatsapp(

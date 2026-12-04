@@ -180,6 +180,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [notes, setNotes] = useState('');
   const [invalidServiceRowIds, setInvalidServiceRowIds] = useState<string[]>([]);
   const [invalidProductRowIds, setInvalidProductRowIds] = useState<string[]>([]);
+  const prevCalculatedTotalRef = useRef<number | null>(null);
 
   // Initialize modal state on open or appointment change
   useEffect(() => {
@@ -194,10 +195,21 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       setStartDateTime(toDateTimeInputValue(new Date()));
     }
 
-    setPaymentMethod(appointment.payment_type || 'CASH');
-    setPaymentStatus(appointment.payment_status || 'PAID');
-    setPaidAmount(appointment.paid_amount ? String(appointment.paid_amount) : '');
-    setTotalAmount(appointment.total_price ? String(appointment.total_price) : '');
+    const rawMethod = (appointment.payment_type || '').trim().toUpperCase();
+    const validMethods = ['CASH', 'UPI', 'CARD'];
+    const fallbackMethod =
+      appointment.payment_methods?.find((m) => validMethods.includes(m.toUpperCase()))?.toUpperCase() || 'CASH';
+    setPaymentMethod(validMethods.includes(rawMethod) ? rawMethod : fallbackMethod);
+
+    const rawStatus = (appointment.payment_status || 'PAID').trim().toUpperCase();
+    setPaymentStatus(
+      rawStatus === 'PENDING' || rawStatus === 'PARTIALLY_PAID' ? rawStatus : 'PAID'
+    );
+    setPaidAmount(
+      appointment.paid_amount != null && Number(appointment.paid_amount) > 0
+        ? String(appointment.paid_amount)
+        : ''
+    );
     setNotes(appointment.notes || '');
     setInvalidServiceRowIds([]);
     setInvalidProductRowIds([]);
@@ -207,57 +219,66 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         ? appointment.all_services
         : appointment.services ?? [];
 
-    const defaultStaffId = appointment.staff_id || (staff[0]?.id ?? '');
+    const defaultStaffId = appointment.staff_user_id || appointment.staff_id || (staff[0]?.id ?? '');
 
-    if (fullServices && fullServices.length > 0) {
-      setServiceRows(
-        fullServices.map((s) => {
-          const matched = services.find(
-            (item) =>
-              item.service_id === s.service_id ||
-              item.salon_service_id === s.service_id ||
-              item.service_name.toLowerCase() === (s.name || '').toLowerCase()
-          );
-          return {
-            id: crypto.randomUUID(),
-            salon_service_id: matched ? matched.salon_service_id : s.service_id || '',
-            service_id: s.service_id || '',
-            staff_id: s.staff_id || defaultStaffId,
-            price: String(s.price),
-          };
-        })
-      );
-    } else {
-      setServiceRows([]);
-    }
+    const initialServiceRows: ServiceRow[] =
+      fullServices && fullServices.length > 0
+        ? fullServices.map((s) => {
+            const matched = services.find(
+              (item) =>
+                (s.salon_service_id && item.salon_service_id === s.salon_service_id) ||
+                item.service_id === s.service_id ||
+                item.salon_service_id === s.service_id ||
+                item.service_name.toLowerCase() === (s.name || '').toLowerCase()
+            );
+            return {
+              id: crypto.randomUUID(),
+              salon_service_id: matched ? matched.salon_service_id : s.salon_service_id || s.service_id || '',
+              service_id: matched?.service_id || s.service_id || '',
+              staff_id: s.staff_user_id || s.staff_id || defaultStaffId,
+              price: String(s.price),
+            };
+          })
+        : [];
+    setServiceRows(initialServiceRows);
 
     const fullProducts =
       appointment.all_products && appointment.all_products.length > 0
         ? appointment.all_products
         : appointment.products ?? [];
 
-    if (fullProducts && fullProducts.length > 0) {
-      setProductRows(
-        fullProducts.map((p) => {
-          const matched = products.find(
-            (item) =>
-              item.product_id === p.product_id ||
-              item.salon_product_id === p.product_id ||
-              item.product_name.toLowerCase() === (p.name || '').toLowerCase()
-          );
-          return {
-            id: crypto.randomUUID(),
-            salon_product_id: matched ? matched.salon_product_id : p.product_id || '',
-            product_id: p.product_id || '',
-            staff_id: p.staff_id || defaultStaffId,
-            quantity: String(p.quantity || 1),
-            price: String(p.price),
-          };
-        })
-      );
-    } else {
-      setProductRows([]);
-    }
+    const initialProductRows: ProductRow[] =
+      fullProducts && fullProducts.length > 0
+        ? fullProducts.map((p) => {
+            const prodNameLower = (p.name || '').trim().toLowerCase();
+            const matched = products.find(
+              (item) =>
+                (p.salon_product_id && item.salon_product_id === p.salon_product_id) ||
+                item.product_id === p.product_id ||
+                item.salon_product_id === p.product_id ||
+                item.product_name.toLowerCase() === prodNameLower ||
+                (item.brand_name &&
+                  `${item.product_name} (${item.brand_name})`.toLowerCase() === prodNameLower)
+            );
+            return {
+              id: crypto.randomUUID(),
+              salon_product_id: matched ? matched.salon_product_id : p.salon_product_id || p.product_id || '',
+              product_id: matched?.product_id || p.product_id || '',
+              staff_id: p.staff_user_id || p.staff_id || defaultStaffId,
+              quantity: String(p.quantity || 1),
+              price: String(p.price),
+            };
+          })
+        : [];
+    setProductRows(initialProductRows);
+
+    const initialCalcTotal =
+      initialServiceRows.reduce((sum, row) => sum + Number(row.price || 0), 0) +
+      initialProductRows.reduce((sum, row) => sum + productLineTotal(row.price, row.quantity), 0);
+    prevCalculatedTotalRef.current = initialCalcTotal;
+    setTotalAmount(
+      appointment.total_price != null ? String(appointment.total_price) : String(initialCalcTotal)
+    );
   }, [open, appointment]);
 
   // Backfill staff_id when staff options finish loading if any row is missing staff
@@ -292,6 +313,33 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     );
   }, [services]);
 
+  // Backfill product options matching if products finished loading
+  useEffect(() => {
+    if (!products || products.length === 0) return;
+    setProductRows((prev) =>
+      prev.map((r) => {
+        const matched = products.find(
+          (p) =>
+            (r.salon_product_id && p.salon_product_id === r.salon_product_id) ||
+            (r.product_id && (p.product_id === r.product_id || p.salon_product_id === r.product_id)) ||
+            (r.salon_product_id && p.product_id === r.salon_product_id)
+        );
+        if (!matched) return r;
+        if (
+          r.salon_product_id === matched.salon_product_id &&
+          r.product_id === (matched.product_id ?? '')
+        ) {
+          return r;
+        }
+        return {
+          ...r,
+          salon_product_id: matched.salon_product_id,
+          product_id: matched.product_id ?? r.product_id,
+        };
+      })
+    );
+  }, [products]);
+
   const calculatedTotal = useMemo(
     () =>
       serviceRows.reduce((sum, row) => sum + Number(row.price || 0), 0) +
@@ -300,8 +348,14 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   );
 
   useEffect(() => {
+    if (!open) return;
+    if (prevCalculatedTotalRef.current === null || prevCalculatedTotalRef.current === calculatedTotal) {
+      prevCalculatedTotalRef.current = calculatedTotal;
+      return;
+    }
+    prevCalculatedTotalRef.current = calculatedTotal;
     setTotalAmount(String(calculatedTotal));
-  }, [calculatedTotal]);
+  }, [open, calculatedTotal]);
 
   const updateServiceRow = (rowId: string, field: keyof ServiceRow, value: string) => {
     setInvalidServiceRowIds((ids) => ids.filter((id) => id !== rowId));

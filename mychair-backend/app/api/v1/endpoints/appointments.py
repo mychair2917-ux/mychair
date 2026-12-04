@@ -1286,6 +1286,33 @@ async def update_frontdesk_booking(
     if not existing_appt:
         raise ResourceNotFoundException("Appointment not found")
 
+    user_role = normalize_role(current_user.role)
+    if user_role != ROLE_SUPER_ADMIN:
+        user_tenant = str(getattr(current_user, "tenant_id", "") or "").strip()
+        user_branch = getattr(current_user, "branch_id", None)
+        user_branch_str = user_branch.strip() if isinstance(user_branch, str) else ""
+        appt_tenant = getattr(existing_appt, "tenant_id", None)
+        appt_tenant_str = appt_tenant.strip() if isinstance(appt_tenant, str) else ""
+        appt_salon = getattr(existing_appt, "salon_id", None)
+        appt_salon_str = appt_salon.strip() if isinstance(appt_salon, str) else ""
+
+        if appt_tenant_str and appt_tenant_str != "system":
+            if user_tenant and appt_tenant_str != user_tenant:
+                raise PermissionDeniedException(
+                    detail="You do not have permission to edit bills from another salon"
+                )
+        elif appt_salon_str and user_tenant:
+            if appt_salon_str != user_tenant and (not user_branch_str or appt_salon_str != user_branch_str):
+                raise PermissionDeniedException(
+                    detail="You do not have permission to edit bills from another salon"
+                )
+
+        if user_role == ROLE_SALON_MANAGER and user_branch_str and appt_salon_str:
+            if appt_salon_str != user_branch_str:
+                raise PermissionDeniedException(
+                    detail="You do not have permission to edit bills from another branch"
+                )
+
     prev_total = float(existing_appt.total_price or 0.0)
     prev_payment_status = existing_appt.payment_status
     prev_payment_type = existing_appt.payment_type
@@ -1315,7 +1342,6 @@ async def update_frontdesk_booking(
     )
 
     # If updated by a Manager, generate audit record and role-targeted notification (Manager role only)
-    user_role = normalize_role(current_user.role)
     if user_role == ROLE_SALON_MANAGER:
         new_total = float(appt.total_price or 0.0)
         new_services = [

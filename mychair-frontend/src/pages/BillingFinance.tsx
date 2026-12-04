@@ -437,7 +437,7 @@ function convertBillToAppointment(bill: BillListItem): AppointmentListItem {
     .map((item) => ({
       service_id: item.item_id || '',
       name: item.name || '',
-      price: Number(item.unit_price || 0),
+      price: Math.max(0, Number(item.unit_price || 0) - Number(item.discount || 0)),
       duration_minutes: 30,
       tax_rate: Number(item.tax_rate || 0),
       staff_id: item.staff_id || null,
@@ -449,7 +449,7 @@ function convertBillToAppointment(bill: BillListItem): AppointmentListItem {
     .map((item) => ({
       product_id: item.item_id || '',
       name: item.name || '',
-      price: Number(item.unit_price || 0),
+      price: Math.max(0, Number(item.unit_price || 0) - Number(item.discount || 0)),
       tax_rate: Number(item.tax_rate || 0),
       quantity: Number(item.quantity || 1),
       staff_id: item.staff_id || null,
@@ -469,6 +469,7 @@ function convertBillToAppointment(bill: BillListItem): AppointmentListItem {
     status: bill.status || 'COMPLETED',
     booking_source: 'WALK_IN',
     payment_type: bill.payment_method || 'CASH',
+    payment_methods: bill.payment_methods,
     payment_status: bill.payment_status || 'PAID',
     paid_amount: bill.paid_amount || 0,
     services,
