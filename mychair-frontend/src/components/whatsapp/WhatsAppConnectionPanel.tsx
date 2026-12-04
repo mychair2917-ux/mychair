@@ -368,7 +368,7 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
       } else {
         setFeedbackSuccess(
           res.data?.last_error ||
-          `Own-number configuration saved with status: ${res.data?.status || 'PENDING'}. Complete provider verification before sending.`
+            `Own-number configuration saved with status: ${res.data?.status || 'PENDING'}. Complete provider verification before sending.`
         );
         showToast('info', 'Own number saved; verification pending');
       }
@@ -393,7 +393,7 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
       } else {
         setFeedbackError(
           res.data?.last_error ||
-          `Verification returned status: ${res.data?.status || 'VERIFICATION_REQUIRED'}`
+            `Verification returned status: ${res.data?.status || 'VERIFICATION_REQUIRED'}`
         );
       }
     } catch (err: unknown) {
@@ -488,7 +488,7 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
     } catch (err: unknown) {
       setFeedbackError(
         (err as { data?: { detail?: string } })?.data?.detail ||
-        'Manual developer connect failed.'
+          'Manual developer connect failed.'
       );
     }
   };
@@ -754,10 +754,11 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
                   setSelectedMode('OWN_NUMBER');
                   setOwnConnectionType('API_ONLY');
                 }}
-                className={`rounded-2xl border p-3 text-left transition ${selectedMode === 'OWN_NUMBER' && ownConnectionType === 'API_ONLY'
+                className={`rounded-2xl border p-3 text-left transition ${
+                  selectedMode === 'OWN_NUMBER' && ownConnectionType === 'API_ONLY'
                     ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-bg)]'
                     : 'border-[var(--color-border-soft)] bg-white hover:bg-[var(--color-surface-bg)]'
-                  }`}
+                }`}
               >
                 <div className="text-sm font-semibold text-[var(--color-text-primary)]">API-Only Connection</div>
                 <div className="mt-1 text-xs text-[var(--color-text-secondary)]">
@@ -772,10 +773,11 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
                   setSelectedMode('OWN_NUMBER');
                   setOwnConnectionType('COEXISTENCE');
                 }}
-                className={`rounded-2xl border p-3 text-left transition ${selectedMode === 'OWN_NUMBER' && ownConnectionType === 'COEXISTENCE'
+                className={`rounded-2xl border p-3 text-left transition ${
+                  selectedMode === 'OWN_NUMBER' && ownConnectionType === 'COEXISTENCE'
                     ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-bg)]'
                     : 'border-[var(--color-border-soft)] bg-white hover:bg-[var(--color-surface-bg)]'
-                  } disabled:cursor-not-allowed disabled:opacity-55`}
+                } disabled:cursor-not-allowed disabled:opacity-55`}
               >
                 <div className="flex items-center justify-between gap-1 text-sm font-semibold text-[var(--color-text-primary)]">
                   <span>Coexistence</span>
@@ -984,17 +986,19 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
             return (
               <div
                 key={item.key}
-                className={`flex items-start justify-between gap-4 rounded-2xl border p-4 transition ${isEnabled
+                className={`flex items-start justify-between gap-4 rounded-2xl border p-4 transition ${
+                  isEnabled
                     ? 'border-[var(--color-border-soft)] bg-white'
                     : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] opacity-75'
-                  }`}
+                }`}
               >
                 <div className="flex items-start gap-3">
                   <div
-                    className={`rounded-xl p-2.5 ${isEnabled
+                    className={`rounded-xl p-2.5 ${
+                      isEnabled
                         ? 'bg-[var(--color-surface-muted)] text-[var(--color-brand-gold-dark)]'
                         : 'bg-slate-100 text-slate-400'
-                      }`}
+                    }`}
                   >
                     <IconComp className="h-5 w-5" />
                   </div>
@@ -1015,12 +1019,14 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
                   aria-label={`Toggle ${item.title}`}
                   onClick={() => handleToggleFeature(item.key, isEnabled)}
                   disabled={disabledToggle}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none ${isEnabled ? 'bg-emerald-600' : 'bg-slate-300'
-                    } disabled:cursor-not-allowed disabled:opacity-50`}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none ${
+                    isEnabled ? 'bg-emerald-600' : 'bg-slate-300'
+                  } disabled:cursor-not-allowed disabled:opacity-50`}
                 >
                   <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${isEnabled ? 'translate-x-5' : 'translate-x-0'
-                      }`}
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      isEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
                   />
                 </button>
               </div>
@@ -1167,10 +1173,11 @@ export const WhatsAppConnectionPanel: React.FC<WhatsAppConnectionPanelProps> = (
         <form onSubmit={handleSendTest} className="space-y-4">
           {testResult && (
             <div
-              className={`rounded-xl border p-3 text-xs ${testResult.success
+              className={`rounded-xl border p-3 text-xs ${
+                testResult.success
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : 'border-red-200 bg-red-50 text-red-700'
-                }`}
+              }`}
             >
               {testResult.message}
             </div>
