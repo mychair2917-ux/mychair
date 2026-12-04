@@ -765,23 +765,23 @@ class NotificationService:
         )
 
     async def _send_whatsapp(self, phone: str, body: str, salon_id: Optional[str] = None) -> Tuple[bool, Optional[str], Optional[str]]:
-        # Provider layer is intentionally isolated here. Reuses unified sender credentials and Meta provider.
+        # Routed through centralized WhatsAppService for sender resolution, logging, and usage tracking.
         from app.services.whatsapp import whatsapp_service
 
-        creds = await whatsapp_service.resolve_sender_credentials(salon_id)
-        if not creds.is_valid:
-            return False, "WhatsApp Cloud API is not configured.", None
+        if not salon_id:
+            return False, "salon_id is required for WhatsApp dispatch.", None
 
         try:
-            res = await whatsapp_service.provider.send_text_message(
-                phone_number_id=creds.phone_number_id,
-                access_token=creds.access_token,
-                to_phone=phone,
+            log = await whatsapp_service.send_session_message(
+                salon_id=salon_id,
+                customer_id=None,
+                recipient_phone=phone,
                 message_body=body,
+                require_active_session=False,
             )
-            if res.get("success"):
-                return True, None, res.get("wamid")
-            return False, res.get("error_message") or "WhatsApp service unavailable", None
+            if log.status in {"SENT", "DELIVERED", "READ"}:
+                return True, None, log.provider_message_id or log.wamid
+            return False, log.error_message or "WhatsApp service unavailable", None
         except Exception as exc:
             return False, f"WhatsApp service unavailable: {exc}", None
 

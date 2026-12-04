@@ -145,6 +145,28 @@ class Settings(BaseSettings):
         description="Language code for Meta-approved templates (e.g. en or en_US)",
     )
 
+    # Fast2SMS WhatsApp Business API (central multi-salon provider)
+    WHATSAPP_PROVIDER: str = Field(
+        default="auto",
+        description="WhatsApp provider selector: 'auto', 'fast2sms', or 'meta'",
+    )
+    FAST2SMS_API_KEY: str = Field(default="")
+    FAST2SMS_BASE_URL: str = Field(default="https://www.fast2sms.com/dev")
+    FAST2SMS_WEBHOOK_SECRET: str = Field(default="")
+    WHATSAPP_CREDENTIALS_KEY: str = Field(
+        default="",
+        description="Dedicated encryption key for provider credentials at rest (never reuse JWT SECRET_KEY in production)",
+    )
+    FAST2SMS_CENTRAL_PHONE_NUMBER: str = Field(default="")
+    FAST2SMS_CENTRAL_PHONE_NUMBER_ID: str = Field(default="")
+    FAST2SMS_CENTRAL_WABA_ID: str = Field(default="")
+    FAST2SMS_CENTRAL_SENDER_ID: str = Field(default="")
+    FAST2SMS_CURRENCY: str = Field(default="INR")
+    FAST2SMS_RATE_UTILITY: float = Field(default=0.12)
+    FAST2SMS_RATE_MARKETING: float = Field(default=0.80)
+    FAST2SMS_RATE_AUTHENTICATION: float = Field(default=0.12)
+    FAST2SMS_RATE_SERVICE: float = Field(default=0.0)
+
     def _evaluate_secret_presence(self, env_key: str, attr_val: Optional[str]) -> str:
         import os
         raw_val = (attr_val or "").strip()
@@ -181,12 +203,47 @@ class Settings(BaseSettings):
             "WHATSAPP_TEST_RECIPIENT_PHONE": self._evaluate_secret_presence("WHATSAPP_TEST_RECIPIENT_PHONE", self.WHATSAPP_TEST_RECIPIENT_PHONE),
         }
 
+    def get_fast2sms_runtime_diagnostics(self) -> Dict[str, str]:
+        """
+        Returns safe runtime diagnostics for Fast2SMS WhatsApp configuration.
+        Secrets are NEVER returned.
+        """
+        return {
+            "WHATSAPP_PROVIDER": str(self.WHATSAPP_PROVIDER or "auto"),
+            "FAST2SMS_BASE_URL": str(self.FAST2SMS_BASE_URL or "https://www.fast2sms.com/dev"),
+            "FAST2SMS_API_KEY": self._evaluate_secret_presence("FAST2SMS_API_KEY", self.FAST2SMS_API_KEY),
+            "FAST2SMS_WEBHOOK_SECRET": self._evaluate_secret_presence("FAST2SMS_WEBHOOK_SECRET", self.FAST2SMS_WEBHOOK_SECRET),
+            "WHATSAPP_CREDENTIALS_KEY": self._evaluate_secret_presence("WHATSAPP_CREDENTIALS_KEY", self.WHATSAPP_CREDENTIALS_KEY),
+            "FAST2SMS_CENTRAL_PHONE_NUMBER_ID": self._evaluate_secret_presence(
+                "FAST2SMS_CENTRAL_PHONE_NUMBER_ID",
+                self.FAST2SMS_CENTRAL_PHONE_NUMBER_ID or self.WHATSAPP_PHONE_NUMBER_ID,
+            ),
+            "FAST2SMS_CENTRAL_WABA_ID": self._evaluate_secret_presence(
+                "FAST2SMS_CENTRAL_WABA_ID",
+                self.FAST2SMS_CENTRAL_WABA_ID or self.WHATSAPP_BUSINESS_ACCOUNT_ID,
+            ),
+            "FAST2SMS_CURRENCY": str(self.FAST2SMS_CURRENCY or "INR"),
+        }
+
     def validate_whatsapp_platform_config(self) -> List[str]:
         """
         Validates platform mode credentials safely without leaking secrets.
         Returns a list of human-readable warnings if required vars are missing.
         """
         warnings: List[str] = []
+        provider = (self.WHATSAPP_PROVIDER or "auto").lower().strip()
+        if provider == "fast2sms" or (provider == "auto" and bool((self.FAST2SMS_API_KEY or "").strip())):
+            if not (self.FAST2SMS_API_KEY or "").strip():
+                warnings.append("Fast2SMS provider is enabled but FAST2SMS_API_KEY is missing.")
+            if not (self.FAST2SMS_WEBHOOK_SECRET or "").strip():
+                warnings.append("Fast2SMS provider is enabled but FAST2SMS_WEBHOOK_SECRET is missing.")
+            if not (self.WHATSAPP_CREDENTIALS_KEY or "").strip():
+                warnings.append("WHATSAPP_CREDENTIALS_KEY is not set; using legacy SECRET_KEY fallback in non-production.")
+            central_phone_id = (self.FAST2SMS_CENTRAL_PHONE_NUMBER_ID or self.WHATSAPP_PHONE_NUMBER_ID or "").strip()
+            if not central_phone_id:
+                warnings.append("Fast2SMS central WhatsApp number ID is missing (FAST2SMS_CENTRAL_PHONE_NUMBER_ID).")
+            return warnings
+
         mode = (self.WHATSAPP_SENDER_MODE or "platform").lower().strip()
         if mode == "platform":
             if not self.WHATSAPP_PHONE_NUMBER_ID or not self.WHATSAPP_PHONE_NUMBER_ID.strip():
@@ -280,6 +337,13 @@ class Settings(BaseSettings):
                 raise ValueError("Local MongoDB URIs are not allowed when ENVIRONMENT=production")
             if self._is_local_uri(self.REDIS_URI):
                 raise ValueError("Local Redis URIs are not allowed when ENVIRONMENT=production")
+            if self.resolved_whatsapp_provider == "fast2sms":
+                if not (self.FAST2SMS_API_KEY or "").strip():
+                    raise ValueError("FAST2SMS_API_KEY is required when ENVIRONMENT=production and WHATSAPP_PROVIDER=fast2sms")
+                if not (self.FAST2SMS_WEBHOOK_SECRET or "").strip():
+                    raise ValueError("FAST2SMS_WEBHOOK_SECRET is required when ENVIRONMENT=production and WHATSAPP_PROVIDER=fast2sms")
+                if not (self.WHATSAPP_CREDENTIALS_KEY or "").strip():
+                    raise ValueError("WHATSAPP_CREDENTIALS_KEY is required when ENVIRONMENT=production and WHATSAPP_PROVIDER=fast2sms")
 
         return self
 
@@ -303,6 +367,15 @@ class Settings(BaseSettings):
     @property
     def whatsapp_bearer_token(self) -> str:
         return self.WHATSAPP_ACCESS_TOKEN or self.WHATSAPP_TOKEN
+
+    @property
+    def resolved_whatsapp_provider(self) -> str:
+        explicit = (self.WHATSAPP_PROVIDER or "auto").lower().strip()
+        if explicit in {"fast2sms", "meta"}:
+            return explicit
+        if (self.FAST2SMS_API_KEY or "").strip():
+            return "fast2sms"
+        return "meta"
 
     @staticmethod
     def mask_uri(uri: str) -> str:

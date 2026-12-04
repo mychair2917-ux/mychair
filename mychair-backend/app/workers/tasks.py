@@ -105,11 +105,13 @@ async def process_whatsapp_message_job(
     reference_type: Optional[str] = None,
     reference_id: Optional[str] = None,
     tenant_id: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    existing_log_id: Optional[str] = None,
 ) -> bool:
     """
     ARQ Background Worker Task for sending WhatsApp Messages asynchronously.
     Decouples payment/appointment flows from WhatsApp delivery latency or failures.
-    Includes safe retry logic with exponential backoff for temporary failures.
+    Includes idempotent retry logic via ARQ backoff without creating duplicate logs or usage entries.
     """
     from app.db.connection import init_db
     from app.services.whatsapp import whatsapp_service
@@ -120,7 +122,13 @@ async def process_whatsapp_message_job(
         pass
 
     logger.info("[ARQ Worker] Processing WhatsApp job salon_id=%s reference=%s:%s type=%s", salon_id, reference_type, reference_id, message_type)
-    
+
+    effective_idempotency = idempotency_key or existing_log_id or (
+        f"arq:{salon_id}:{reference_type}:{reference_id}:{message_type}"
+        if reference_type and reference_id
+        else None
+    )
+
     log = await whatsapp_service.send_template_message(
         salon_id=salon_id,
         customer_id=customer_id,
@@ -132,8 +140,22 @@ async def process_whatsapp_message_job(
         reference_type=reference_type,
         reference_id=reference_id,
         tenant_id=tenant_id,
+        idempotency_key=effective_idempotency,
+        existing_log_id=existing_log_id,
+        max_retries=0,
+        retry_via_arq=False,
     )
-    
+
+    if log.status == "FAILED" and getattr(log, "error_code", None) in {"TIMEOUT", "RATE_LIMITED", "429", "500", "502", "503", "504"}:
+        job_try = int(ctx.get("job_try", 1) or 1)
+        max_tries = int(getattr(log, "max_retries", 2) or 2) + 1
+        if job_try < max_tries:
+            try:
+                from arq import Retry
+                raise Retry(defer=job_try * 15)
+            except ImportError:
+                pass
+
     return log.status in {"SENT", "DELIVERED", "READ"}
 
 

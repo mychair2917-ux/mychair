@@ -157,7 +157,7 @@ class BillingService:
                 )
                 return None
 
-            account = creds.salon_account if creds.sender_type == "SALON" else None
+            account = creds.salon_account or await whatsapp_service.get_salon_account(salon_id)
             if account and not account.features.get("billing_enabled", True):
                 return None
 

@@ -55,6 +55,16 @@ from app.models.user_permission import PermissionRecord
 from app.models.plan_config import PlanConfig
 from app.models.whatsapp_message import WhatsAppMessageLog
 from app.models.salon_whatsapp_account import SalonWhatsAppAccount
+from app.models.whatsapp_platform import (
+    SalonWhatsAppTemplateConfig,
+    WhatsAppConversationThread,
+    WhatsAppMessageAttempt,
+    WhatsAppNumberRegistration,
+    WhatsAppProviderConfig,
+    WhatsAppTemplate,
+    WhatsAppUsageLedger,
+    WhatsAppWebhookEvent,
+)
 from app.models.bulk_billing import BulkBillingBatch
 from app.models.feature_lock import FeatureLockConfig
 
@@ -117,6 +127,14 @@ BEANIE_MODELS = [
     Expense,
     PermissionRecord,
     WhatsAppMessageLog,
+    WhatsAppProviderConfig,
+    WhatsAppNumberRegistration,
+    WhatsAppTemplate,
+    SalonWhatsAppTemplateConfig,
+    WhatsAppUsageLedger,
+    WhatsAppWebhookEvent,
+    WhatsAppMessageAttempt,
+    WhatsAppConversationThread,
     FeatureLockConfig,
 ]
 
