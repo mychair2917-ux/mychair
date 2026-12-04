@@ -1,7 +1,7 @@
 import asyncio
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 import hashlib
 import inspect
 import json
@@ -9,13 +9,16 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+from zoneinfo import ZoneInfo
 from beanie import PydanticObjectId
 from cryptography.fernet import Fernet, InvalidToken
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import settings
 from app.models.customer import Customer
+from app.models.salon import Salon
 from app.models.salon_whatsapp_account import SalonWhatsAppAccount
+from app.models.tenant import Tenant
 from app.models.whatsapp_message import WhatsAppMessageLog
 from app.models.whatsapp_platform import (
     SalonWhatsAppTemplateConfig,
@@ -31,7 +34,7 @@ from app.services.whatsapp.base_provider import WhatsAppProvider
 from app.services.whatsapp.fast2sms_provider import Fast2SMSProvider
 from app.services.whatsapp.meta_provider import MetaCloudApiProvider
 from app.utils.phone import is_client_reference_id
-from app.utils.timezone import now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc
 
 logger = logging.getLogger("whatsapp.service")
 
@@ -2833,6 +2836,43 @@ class WhatsAppService:
             )
         return log
 
+    async def resolve_salon_timezone(self, salon_id: Optional[str]) -> Tuple[Any, str]:
+        """
+        Resolves the salon's configured timezone from Salon / Tenant metadata.
+        Falls back to MyChair default 'Asia/Kolkata' when unset or still at schema default 'UTC'.
+        """
+        raw_tz: Optional[str] = None
+        if salon_id:
+            sal = None
+            if _beanie_ready(Salon):
+                try:
+                    sal = await Salon.find_one({"_id": PydanticObjectId(salon_id), "is_deleted": False})
+                except Exception:
+                    sal = None
+                if sal and isinstance(getattr(sal, "timezone", None), str):
+                    candidate = sal.timezone.strip()
+                    if candidate and candidate.upper() != "UTC":
+                        raw_tz = candidate
+            if not raw_tz and _beanie_ready(Tenant):
+                tenant_lookup_id = getattr(sal, "tenant_id", None) if sal else salon_id
+                if tenant_lookup_id:
+                    try:
+                        ten = await Tenant.find_one({"_id": PydanticObjectId(tenant_lookup_id), "is_deleted": False})
+                        if ten and isinstance(getattr(ten, "timezone", None), str):
+                            candidate = ten.timezone.strip()
+                            if candidate and candidate.upper() != "UTC":
+                                raw_tz = candidate
+                    except Exception:
+                        pass
+
+        if raw_tz:
+            try:
+                return ZoneInfo(raw_tz), raw_tz
+            except Exception:
+                logger.warning("Invalid timezone '%s' for salon %s; falling back to Asia/Kolkata", raw_tz, salon_id)
+
+        return KOLKATA_TZ, "Asia/Kolkata"
+
     async def get_salon_usage_summary(
         self,
         salon_id: str,
@@ -2840,7 +2880,14 @@ class WhatsAppService:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """Aggregates WhatsApp usage and cost metrics strictly scoped to `salon_id`."""
+        """
+        Aggregates WhatsApp usage, today/pending counts, and cost metrics strictly scoped to `salon_id`.
+        Uses `WhatsAppUsageLedger` for period counts/costs and `WhatsAppMessageLog` for `sent_today`
+        (calculated in the salon's configured timezone, defaulting to Asia/Kolkata) and `pending_messages`,
+        with zero double counting between collections.
+        """
+        salon_tz, tz_name = await self.resolve_salon_timezone(salon_id)
+
         query: Dict[str, Any] = {"salon_id": salon_id, "is_deleted": False}
         if billing_period:
             query["billing_period"] = billing_period
@@ -2853,7 +2900,59 @@ class WhatsAppService:
             query["created_at"] = date_filter
 
         entries = await WhatsAppUsageLedger.find(query).to_list() if _beanie_ready(WhatsAppUsageLedger) else []
-        return self._aggregate_ledger_entries(entries, salon_id=salon_id)
+        summary = self._aggregate_ledger_entries(entries, salon_id=salon_id)
+
+        sent_today = 0
+        pending_messages = 0
+        if _beanie_ready(WhatsAppMessageLog):
+            local_now = now_utc().astimezone(salon_tz)
+            local_day_start = datetime.combine(local_now.date(), time.min, tzinfo=salon_tz)
+            local_next_day_start = local_day_start + timedelta(days=1)
+            utc_day_start = local_day_start.astimezone(timezone.utc)
+            utc_day_end = local_next_day_start.astimezone(timezone.utc)
+
+            sent_today = await WhatsAppMessageLog.find(
+                {
+                    "salon_id": salon_id,
+                    "direction": "OUTBOUND",
+                    "is_deleted": False,
+                    "status": {"$in": ["SENT", "DELIVERED", "READ"]},
+                    "$or": [
+                        {"sent_at": {"$gte": utc_day_start, "$lt": utc_day_end}},
+                        {"sent_at": None, "created_at": {"$gte": utc_day_start, "$lt": utc_day_end}},
+                    ],
+                }
+            ).count()
+
+            pending_query: Dict[str, Any] = {
+                "salon_id": salon_id,
+                "direction": "OUTBOUND",
+                "is_deleted": False,
+                "status": {"$in": ["QUEUED", "SENDING"]},
+            }
+            if start_date or end_date:
+                pending_date_filter: Dict[str, Any] = {}
+                if start_date:
+                    pending_date_filter["$gte"] = start_date
+                if end_date:
+                    pending_date_filter["$lte"] = end_date
+                pending_query["created_at"] = pending_date_filter
+            elif billing_period and re.match(r"^\d{4}-\d{2}$", billing_period):
+                try:
+                    yr_s, mo_s = billing_period.split("-", 1)
+                    yr, mo = int(yr_s), int(mo_s)
+                    period_start = datetime(yr, mo, 1, tzinfo=salon_tz).astimezone(timezone.utc)
+                    next_m = datetime(yr + 1, 1, 1, tzinfo=salon_tz) if mo == 12 else datetime(yr, mo + 1, 1, tzinfo=salon_tz)
+                    period_end = next_m.astimezone(timezone.utc)
+                    pending_query["created_at"] = {"$gte": period_start, "$lt": period_end}
+                except Exception:
+                    pass
+            pending_messages = await WhatsAppMessageLog.find(pending_query).count()
+
+        summary["sent_today"] = sent_today
+        summary["pending_messages"] = pending_messages
+        summary["timezone"] = tz_name
+        return summary
 
     async def get_admin_usage_overview(
         self,

@@ -197,14 +197,32 @@ export const API_PATHS = {
   },
   WHATSAPP: {
     CONFIG: '/whatsapp/config',
-    EMBEDDED_EXCHANGE: '/whatsapp/embedded-signup/exchange',
     STATUS: '/whatsapp/status',
+    CONNECTION: '/whatsapp/connection',
+    OWN_NUMBER_VERIFY: '/whatsapp/own-number/verify',
+    EMBEDDED_EXCHANGE: '/whatsapp/embedded-signup/exchange',
     CONNECT: '/whatsapp/connect',
     DISCONNECT: '/whatsapp/disconnect',
     SETTINGS: '/whatsapp/settings',
     TEST: '/whatsapp/test',
+    SESSION_MESSAGE: '/whatsapp/session-message',
+    TEMPLATES: '/whatsapp/templates',
+    TEMPLATES_SALON_CONFIG: '/whatsapp/templates/salon-config',
+    TEMPLATES_SYNC: '/whatsapp/templates/sync',
     MESSAGES: '/whatsapp/messages',
+    CONVERSATIONS: '/whatsapp/conversations',
+    CONVERSATION_MESSAGES: (conversationId: string) =>
+      `/whatsapp/conversations/${conversationId}/messages`,
+    USAGE_SUMMARY: '/whatsapp/usage/summary',
+    USAGE_LEDGER: '/whatsapp/usage/ledger',
     ADMIN_SALONS: '/whatsapp/admin/salons',
+    ADMIN_PROVIDER_CONFIG: '/whatsapp/admin/provider-config',
+    ADMIN_PROVIDER_CONFIG_SYNC: '/whatsapp/admin/provider-config/sync',
+    ADMIN_TEMPLATES: '/whatsapp/admin/templates',
+    ADMIN_USAGE_OVERVIEW: '/whatsapp/admin/usage/overview',
+    ADMIN_UNASSIGNED_MESSAGES: '/whatsapp/admin/unassigned-messages',
+    ADMIN_ASSIGN_UNASSIGNED: (messageId: string) =>
+      `/whatsapp/admin/unassigned-messages/${messageId}/assign`,
   },
 
 };

@@ -1,7 +1,8 @@
 import hashlib
 import hmac
 import logging
-from datetime import datetime
+import re
+from datetime import datetime, time, timezone
 from typing import Any, Dict, List, Optional
 
 from beanie import PydanticObjectId
@@ -19,6 +20,7 @@ from app.auth.rbac_config import (
     normalize_role,
 )
 from app.core.config import settings
+from app.models.customer import Customer
 from app.models.salon import Salon
 from app.models.salon_whatsapp_account import SalonWhatsAppAccount
 from app.models.user import User
@@ -49,7 +51,7 @@ from app.services.whatsapp import (
     whatsapp_service,
 )
 from app.utils.api_response import success_response
-from app.utils.timezone import now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc
 
 logger = logging.getLogger("whatsapp.api")
 router = APIRouter()
@@ -67,7 +69,103 @@ def _safe_iso(val: Any) -> Optional[str]:
     return val.isoformat() if isinstance(val, datetime) else None
 
 
-def _sanitize_account_dict(acc: Optional[SalonWhatsAppAccount], salon_id: str) -> Dict[str, Any]:
+async def _resolve_central_public_phone() -> Optional[str]:
+    """Resolves the public display phone number for MyChair's shared central sender (never exposes secrets)."""
+    cfg = await whatsapp_service.get_provider_config()
+    raw = (
+        (getattr(cfg, "central_phone_number", None) if cfg else None)
+        or settings.FAST2SMS_CENTRAL_PHONE_NUMBER
+        or None
+    )
+    if not raw or not is_real_value(raw):
+        return None
+    return normalize_phone_number(raw) or str(raw).strip()
+
+
+def _parse_date_param(raw: Optional[str], end_of_day: bool = False, tz: Any = KOLKATA_TZ) -> Optional[datetime]:
+    if not raw or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    try:
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", cleaned):
+            parsed_date = datetime.strptime(cleaned, "%Y-%m-%d").date()
+            dt = datetime.combine(parsed_date, time.max if end_of_day else time.min, tzinfo=tz)
+            return dt.astimezone(timezone.utc)
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid date format '{cleaned}'. Expected YYYY-MM-DD or ISO datetime.",
+        )
+
+
+def _extract_message_body(log: WhatsAppMessageLog) -> Optional[str]:
+    payload = getattr(log, "message_payload", None)
+    if isinstance(payload, dict):
+        for key in ("body", "text", "message"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    tpl = getattr(log, "template_name", None)
+    if isinstance(tpl, str) and tpl.strip():
+        return f"[Template] {tpl.strip()}"
+    return None
+
+
+async def _resolve_customer_names(
+    customer_ids: List[str],
+    target_salon_id: str,
+    user_tenant_id: Optional[str] = None,
+) -> Dict[str, str]:
+    """Batch-resolves safe customer full names strictly scoped to the salon/tenant."""
+    if not customer_ids:
+        return {}
+    valid_oids: List[PydanticObjectId] = []
+    for cid in set(customer_ids):
+        try:
+            valid_oids.append(PydanticObjectId(str(cid)))
+        except Exception:
+            continue
+    if not valid_oids:
+        return {}
+
+    tenant_candidates = {target_salon_id}
+    if user_tenant_id and user_tenant_id != "system":
+        tenant_candidates.add(user_tenant_id)
+    try:
+        sal = await Salon.find_one({"_id": PydanticObjectId(target_salon_id), "is_deleted": False})
+        if sal and getattr(sal, "tenant_id", None):
+            tenant_candidates.add(sal.tenant_id)
+    except Exception:
+        pass
+
+    try:
+        customers = await Customer.find(
+            {
+                "_id": {"$in": valid_oids},
+                "tenant_id": {"$in": list(tenant_candidates)},
+                "is_deleted": False,
+            }
+        ).to_list()
+    except Exception:
+        return {}
+
+    result: Dict[str, str] = {}
+    for c in customers:
+        full_name = f"{getattr(c, 'first_name', '') or ''} {getattr(c, 'last_name', '') or ''}".strip()
+        if full_name:
+            result[str(c.id)] = full_name
+    return result
+
+
+def _sanitize_account_dict(
+    acc: Optional[SalonWhatsAppAccount],
+    salon_id: str,
+    central_phone_number: Optional[str] = None,
+) -> Dict[str, Any]:
     """Formats safe salon WhatsApp account representation for the frontend (NEVER exposes secrets)."""
     default_features = {
         "billing_enabled": True,
@@ -98,6 +196,8 @@ def _sanitize_account_dict(acc: Optional[SalonWhatsAppAccount], salon_id: str) -
             "waba_id": None,
             "phone_number_id": None,
             "business_phone_number": None,
+            "sender_number": central_phone_number,
+            "central_phone_number": central_phone_number,
             "fast2sms_sender_id": None,
             "display_name": None,
             "quality_rating": None,
@@ -134,6 +234,13 @@ def _sanitize_account_dict(acc: Optional[SalonWhatsAppAccount], salon_id: str) -
             )
         )
 
+    own_biz_phone = _safe_str(getattr(acc, "business_phone_number", None))
+    resolved_sender_number = (
+        central_phone_number
+        if conn_mode == "MYCHAIR_NUMBER"
+        else own_biz_phone
+    )
+
     return {
         "id": str(acc.id) if getattr(acc, "id", None) else None,
         "salon_id": _safe_str(getattr(acc, "salon_id", None), salon_id) or salon_id,
@@ -148,7 +255,9 @@ def _sanitize_account_dict(acc: Optional[SalonWhatsAppAccount], salon_id: str) -
         "coexistence_status": _safe_str(getattr(acc, "coexistence_status", None), "NOT_APPLICABLE"),
         "waba_id": _safe_str(getattr(acc, "waba_id", None)),
         "phone_number_id": _safe_str(getattr(acc, "phone_number_id", None)),
-        "business_phone_number": _safe_str(getattr(acc, "business_phone_number", None)),
+        "business_phone_number": own_biz_phone,
+        "sender_number": resolved_sender_number,
+        "central_phone_number": central_phone_number,
         "fast2sms_sender_id": _safe_str(getattr(acc, "fast2sms_sender_id", None)),
         "display_name": _safe_str(getattr(acc, "display_name", None)),
         "quality_rating": _safe_str(getattr(acc, "quality_rating", None)),
@@ -284,6 +393,7 @@ async def get_whatsapp_config(
 
     cfg = await whatsapp_service.get_provider_config()
     central_phone_id = (cfg.central_phone_number_id if cfg else None) or settings.FAST2SMS_CENTRAL_PHONE_NUMBER_ID or settings.WHATSAPP_PHONE_NUMBER_ID
+    central_phone = await _resolve_central_public_phone()
 
     return success_response(
         "WhatsApp configuration retrieved",
@@ -295,6 +405,7 @@ async def get_whatsapp_config(
             "provider": (cfg.provider if cfg else settings.resolved_whatsapp_provider),
             "coexistence_supported": (cfg.coexistence_supported if cfg else True),
             "central_number_available": bool(is_real_value(central_phone_id)),
+            "central_phone_number": central_phone,
         },
     )
 
@@ -309,7 +420,8 @@ async def get_whatsapp_status(
 
     try:
         account = await whatsapp_service.get_salon_account(target_salon_id)
-        data = _sanitize_account_dict(account, target_salon_id)
+        central_phone = await _resolve_central_public_phone()
+        data = _sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone)
         return success_response("WhatsApp status retrieved successfully", data=data)
     except HTTPException:
         raise
@@ -346,9 +458,10 @@ async def configure_whatsapp_connection(
             display_name=payload.display_name,
             verify_with_provider=payload.verify_with_provider,
         )
+        central_phone = await _resolve_central_public_phone()
         return success_response(
             "Salon WhatsApp connection settings updated",
-            data=_sanitize_account_dict(account, target_salon_id),
+            data=_sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone),
         )
     except ValueError as exc:
         code = status.HTTP_409_CONFLICT if "already connected" in str(exc).lower() else status.HTTP_400_BAD_REQUEST
@@ -364,9 +477,10 @@ async def verify_own_whatsapp_number(
     target_salon_id = await _resolve_authorized_salon_id(current_user, salon_id, require_write=True)
     try:
         account = await whatsapp_service.verify_own_number_with_provider(target_salon_id)
+        central_phone = await _resolve_central_public_phone()
         return success_response(
             "Own WhatsApp number verification check completed",
-            data=_sanitize_account_dict(account, target_salon_id),
+            data=_sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone),
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -398,9 +512,10 @@ async def exchange_embedded_signup(
             detail=f"Failed to complete Meta Embedded Signup onboarding: {str(exc)}",
         )
 
+    central_phone = await _resolve_central_public_phone()
     return success_response(
         "Meta WhatsApp onboarding completed successfully",
-        data=_sanitize_account_dict(account, target_salon_id),
+        data=_sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone),
     )
 
 
@@ -428,9 +543,10 @@ async def connect_whatsapp(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
+    central_phone = await _resolve_central_public_phone()
     return success_response(
         "WhatsApp connected successfully",
-        data=_sanitize_account_dict(account, target_salon_id),
+        data=_sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone),
     )
 
 
@@ -442,9 +558,10 @@ async def disconnect_whatsapp(
     """Disconnects salon WhatsApp Business Account."""
     target_salon_id = await _resolve_authorized_salon_id(current_user, salon_id, require_write=True)
     account = await whatsapp_service.disconnect_salon_waba(target_salon_id)
+    central_phone = await _resolve_central_public_phone()
     return success_response(
         "WhatsApp disconnected successfully",
-        data=_sanitize_account_dict(account, target_salon_id),
+        data=_sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone),
     )
 
 
@@ -468,9 +585,10 @@ async def update_whatsapp_settings(
         account.templates = updated_templates
 
     await account.save()
+    central_phone = await _resolve_central_public_phone()
     return success_response(
         "WhatsApp settings updated successfully",
-        data=_sanitize_account_dict(account, target_salon_id),
+        data=_sanitize_account_dict(account, target_salon_id, central_phone_number=central_phone),
     )
 
 
@@ -653,28 +771,64 @@ async def list_whatsapp_messages(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     message_type: Optional[str] = Query(default=None),
     direction: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None, description="YYYY-MM-DD or ISO datetime"),
+    end_date: Optional[str] = Query(default=None, description="YYYY-MM-DD or ISO datetime"),
+    template_name: Optional[str] = Query(default=None),
+    connection_mode: Optional[str] = Query(default=None),
+    customer_phone: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
 ):
     """Retrieves paginated audit log of WhatsApp messages strictly scoped to the authorized salon."""
     target_salon_id = await _resolve_authorized_salon_id(current_user, salon_id, require_write=False)
+    salon_tz, _ = await whatsapp_service.resolve_salon_timezone(target_salon_id)
+
+    start_dt = _parse_date_param(start_date, end_of_day=False, tz=salon_tz)
+    end_dt = _parse_date_param(end_date, end_of_day=True, tz=salon_tz)
+    if start_dt and end_dt and start_dt > end_dt:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="start_date cannot be after end_date.",
+        )
 
     query: Dict[str, Any] = {"salon_id": target_salon_id, "is_deleted": False}
     if status_filter:
-        query["status"] = status_filter.upper()
+        query["status"] = status_filter.strip().upper()
     if message_type:
-        query["message_type"] = message_type.upper()
+        query["message_type"] = message_type.strip().upper()
     if direction:
-        query["direction"] = direction.upper()
+        query["direction"] = direction.strip().upper()
+    if connection_mode:
+        query["connection_mode"] = connection_mode.strip().upper()
+    if template_name and template_name.strip():
+        query["template_name"] = {"$regex": re.escape(template_name.strip()), "$options": "i"}
+    if customer_phone and customer_phone.strip():
+        digits = re.sub(r"\D+", "", customer_phone.strip())
+        needle = digits if digits else customer_phone.strip()
+        query["phone_number"] = {"$regex": re.escape(needle), "$options": "i"}
+    if start_dt or end_dt:
+        date_q: Dict[str, Any] = {}
+        if start_dt:
+            date_q["$gte"] = start_dt
+        if end_dt:
+            date_q["$lte"] = end_dt
+        query["created_at"] = date_q
 
     total = await WhatsAppMessageLog.find(query).count()
     skip = (page - 1) * limit
     logs = await WhatsAppMessageLog.find(query).sort("-created_at").skip(skip).limit(limit).to_list()
+
+    customer_names = await _resolve_customer_names(
+        [str(l.customer_id) for l in logs if getattr(l, "customer_id", None)],
+        target_salon_id=target_salon_id,
+        user_tenant_id=getattr(current_user, "tenant_id", None),
+    )
 
     items = [
         {
             "id": str(l.id),
             "salon_id": l.salon_id,
             "customer_id": l.customer_id,
+            "customer_name": customer_names.get(str(l.customer_id)) if l.customer_id else None,
             "phone_number": l.phone_number,
             "direction": getattr(l, "direction", "OUTBOUND"),
             "connection_mode": getattr(l, "connection_mode", "MYCHAIR_NUMBER"),
@@ -682,6 +836,7 @@ async def list_whatsapp_messages(
             "sender_number": getattr(l, "sender_number", None),
             "message_type": l.message_type,
             "message_purpose": getattr(l, "message_purpose", l.message_type),
+            "message_body": _extract_message_body(l),
             "status": l.status,
             "delivery_status": l.delivery_status,
             "template_name": l.template_name,
@@ -726,11 +881,18 @@ async def list_salon_conversations(
     skip = (page - 1) * limit
     threads = await WhatsAppConversationThread.find(query).sort("-updated_at").skip(skip).limit(limit).to_list()
 
+    customer_names = await _resolve_customer_names(
+        [str(t.customer_id) for t in threads if getattr(t, "customer_id", None)],
+        target_salon_id=target_salon_id,
+        user_tenant_id=getattr(current_user, "tenant_id", None),
+    )
+
     items = [
         {
             "id": str(t.id),
             "salon_id": t.salon_id,
             "customer_id": t.customer_id,
+            "customer_name": customer_names.get(str(t.customer_id)) if t.customer_id else None,
             "customer_phone": t.customer_phone,
             "connection_mode": t.connection_mode,
             "sender_number": t.sender_number,
@@ -748,15 +910,145 @@ async def list_salon_conversations(
     )
 
 
+@router.get("/conversations/{conversation_id}/messages", dependencies=[Depends(require_feature_unlocked("settings"))])
+async def get_conversation_messages(
+    conversation_id: str,
+    salon_id: Optional[str] = Query(default=None, description="Salon ID"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns full chronological message history for an authorized salon's WhatsApp conversation thread."""
+    target_salon_id = await _resolve_authorized_salon_id(current_user, salon_id, require_write=False)
+
+    try:
+        conv_oid = PydanticObjectId(conversation_id)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid conversation ID.")
+
+    thread = await WhatsAppConversationThread.find_one({"_id": conv_oid, "is_deleted": False})
+    if not thread:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found.")
+    if thread.salon_id != target_salon_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied. This conversation belongs to another salon.",
+        )
+
+    norm_phone = normalize_phone_number(thread.customer_phone) or thread.customer_phone
+    tail = norm_phone[-10:] if norm_phone else ""
+    msg_query: Dict[str, Any] = {
+        "salon_id": target_salon_id,
+        "is_deleted": False,
+        "routing_status": {"$ne": "UNASSIGNED"},
+    }
+    if tail:
+        msg_query["phone_number"] = {"$regex": f"{re.escape(tail)}$"}
+    elif norm_phone:
+        msg_query["phone_number"] = norm_phone
+
+    total = await WhatsAppMessageLog.find(msg_query).count()
+    skip = (page - 1) * limit
+    logs = await WhatsAppMessageLog.find(msg_query).sort("created_at").skip(skip).limit(limit).to_list()
+
+    cust_ids = [str(l.customer_id) for l in logs if getattr(l, "customer_id", None)]
+    if thread.customer_id:
+        cust_ids.append(str(thread.customer_id))
+    customer_names = await _resolve_customer_names(
+        cust_ids,
+        target_salon_id=target_salon_id,
+        user_tenant_id=getattr(current_user, "tenant_id", None),
+    )
+
+    items = [
+        {
+            "id": str(l.id),
+            "salon_id": l.salon_id,
+            "customer_id": l.customer_id,
+            "customer_name": customer_names.get(str(l.customer_id)) if l.customer_id else None,
+            "phone_number": l.phone_number,
+            "direction": getattr(l, "direction", "OUTBOUND"),
+            "connection_mode": getattr(l, "connection_mode", "MYCHAIR_NUMBER"),
+            "sender_type": getattr(l, "sender_type", "PLATFORM"),
+            "sender_number": getattr(l, "sender_number", None),
+            "message_type": l.message_type,
+            "message_purpose": getattr(l, "message_purpose", l.message_type),
+            "message_body": _extract_message_body(l),
+            "status": l.status,
+            "delivery_status": l.delivery_status,
+            "template_name": l.template_name,
+            "provider_message_id": getattr(l, "provider_message_id", None) or l.wamid,
+            "error_message": l.error_message,
+            "sent_at": _safe_iso(l.sent_at),
+            "delivered_at": _safe_iso(l.delivered_at),
+            "read_at": _safe_iso(l.read_at),
+            "failed_at": _safe_iso(l.failed_at),
+            "created_at": _safe_iso(l.created_at),
+        }
+        for l in logs
+    ]
+
+    pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
+    return success_response(
+        "Conversation messages retrieved",
+        data={
+            "thread": {
+                "id": str(thread.id),
+                "salon_id": thread.salon_id,
+                "customer_id": thread.customer_id,
+                "customer_name": customer_names.get(str(thread.customer_id)) if thread.customer_id else None,
+                "customer_phone": thread.customer_phone,
+                "connection_mode": thread.connection_mode,
+                "sender_number": thread.sender_number,
+                "last_outbound_at": _safe_iso(thread.last_outbound_at),
+                "last_inbound_at": _safe_iso(thread.last_inbound_at),
+                "session_window_expires_at": _safe_iso(thread.session_window_expires_at),
+            },
+            "items": items,
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "pages": pages,
+        },
+    )
+
+
 @router.get("/usage/summary", dependencies=[Depends(require_feature_unlocked("settings"))])
 async def get_salon_usage_summary(
     salon_id: Optional[str] = Query(default=None, description="Salon ID"),
     billing_period: Optional[str] = Query(default=None, description="YYYY-MM"),
+    start_date: Optional[str] = Query(default=None, description="YYYY-MM-DD or ISO datetime"),
+    end_date: Optional[str] = Query(default=None, description="YYYY-MM-DD or ISO datetime"),
     current_user: User = Depends(get_current_user),
 ):
-    """Returns salon-specific WhatsApp usage, delivery counts, category breakdown, and cost totals."""
+    """Returns salon-specific WhatsApp usage, today/pending counts, category breakdown, and cost totals."""
     target_salon_id = await _resolve_authorized_salon_id(current_user, salon_id, require_write=False)
-    summary = await whatsapp_service.get_salon_usage_summary(salon_id=target_salon_id, billing_period=billing_period)
+    salon_tz, _ = await whatsapp_service.resolve_salon_timezone(target_salon_id)
+
+    start_dt = _parse_date_param(start_date, end_of_day=False, tz=salon_tz)
+    end_dt = _parse_date_param(end_date, end_of_day=True, tz=salon_tz)
+    if start_dt and end_dt and start_dt > end_dt:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="start_date cannot be after end_date.",
+        )
+
+    summary = await whatsapp_service.get_salon_usage_summary(
+        salon_id=target_salon_id,
+        billing_period=billing_period,
+        start_date=start_dt,
+        end_date=end_dt,
+    )
+    account = await whatsapp_service.get_salon_account(target_salon_id)
+    central_phone = await _resolve_central_public_phone()
+    conn_mode = _safe_str(getattr(account, "connection_mode", None), "MYCHAIR_NUMBER") or "MYCHAIR_NUMBER"
+    sender_num = (
+        _safe_str(getattr(account, "business_phone_number", None))
+        if conn_mode == "OWN_NUMBER"
+        else central_phone
+    )
+    summary["connection_mode"] = conn_mode
+    summary["sender_number"] = sender_num
     return success_response("Salon WhatsApp usage summary retrieved", data=summary)
 
 

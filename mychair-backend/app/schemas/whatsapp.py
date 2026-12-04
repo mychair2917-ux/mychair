@@ -16,6 +16,8 @@ class WhatsAppAccountResponse(BaseModel):
     waba_id: Optional[str] = None
     phone_number_id: Optional[str] = None
     business_phone_number: Optional[str] = None
+    sender_number: Optional[str] = None
+    central_phone_number: Optional[str] = None
     fast2sms_sender_id: Optional[str] = None
     display_name: Optional[str] = None
     quality_rating: Optional[str] = None
@@ -36,6 +38,7 @@ class WhatsAppConfigResponse(BaseModel):
     provider: str = Field(default="fast2sms")
     coexistence_supported: bool = Field(default=True)
     central_number_available: bool = Field(default=False)
+    central_phone_number: Optional[str] = Field(default=None)
 
 
 class WhatsAppConnectionModePayload(BaseModel):
@@ -142,6 +145,7 @@ class WhatsAppMessageLogResponse(BaseModel):
     id: str
     salon_id: str
     customer_id: Optional[str] = None
+    customer_name: Optional[str] = None
     phone_number: str
     direction: str = "OUTBOUND"
     connection_mode: str = "MYCHAIR_NUMBER"
@@ -149,6 +153,7 @@ class WhatsAppMessageLogResponse(BaseModel):
     sender_number: Optional[str] = None
     message_type: str
     message_purpose: str = "GENERAL"
+    message_body: Optional[str] = None
     status: str
     delivery_status: Optional[str] = None
     template_name: Optional[str] = None

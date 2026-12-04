@@ -1,70 +1,82 @@
 import React, { useState } from 'react';
 import { MapPin, MessageSquare, ShieldAlert } from 'lucide-react';
+
 import AttendanceLocationSettings from '../../components/attendance/AttendanceLocationSettings';
 import { FeatureLockTabGate } from '../../components/featureLock/FeatureLockGuard';
 import { MembershipSettingsComponent } from '../../components/membership/MembershipSettingsComponent';
-import { useAppSelector } from '../../redux/hooks';
-import { WhatsAppSettingsTab } from '../../components/whatsapp/WhatsAppSettingsTab';
 import { AdminWhatsAppOverview } from '../../components/whatsapp/AdminWhatsAppOverview';
+import { WhatsAppSettingsTab } from '../../components/whatsapp/WhatsAppSettingsTab';
+import { isSuperAdmin } from '../../config/rbac';
+import { useAppSelector } from '../../redux/hooks';
+import { resolveAuthorizedWhatsAppSalonId } from '../../utils/whatsappHelpers';
 
 const Settings: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'whatsapp' | 'attendance' | 'admin_whatsapp'>('whatsapp');
   const user = useAppSelector((state) => state.auth.user);
-  const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId) || user?.salon_id || 'default';
-  const isSuperAdmin = user?.role === 'super_admin';
+  const orgId = useAppSelector((state) => state.auth.orgId);
+  const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
+  const isPlatformAdmin = isSuperAdmin(user?.role);
+  const [activeTab, setActiveTab] = useState<'whatsapp' | 'attendance' | 'admin_whatsapp'>(
+    isPlatformAdmin ? 'admin_whatsapp' : 'whatsapp'
+  );
+
+  const effectiveSalonId =
+    resolveAuthorizedWhatsAppSalonId(user, selectedSalonId, orgId) || undefined;
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 bg-slate-950 text-slate-100 min-h-screen">
+    <div className="min-h-screen space-y-6 bg-[var(--color-surface-bg)] p-4 text-[var(--color-text-primary)] sm:p-6">
       <div>
-        <h1 className="text-2xl font-semibold text-white">Settings</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Manage salon location preferences, attendance tracking, membership configurations, and multi-tenant WhatsApp Cloud API communications.
+        <h1 className="text-2xl font-semibold text-[var(--color-text-primary)]">Settings</h1>
+        <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
+          Manage salon WhatsApp Business connections, usage reports, attendance tracking, and membership preferences.
         </p>
       </div>
 
       {/* Tab Navigation */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border-soft)] pb-3">
+        {isPlatformAdmin && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('admin_whatsapp')}
+            className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-sm font-semibold transition ${
+              activeTab === 'admin_whatsapp'
+                ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-muted)] text-[var(--color-brand-gold-dark)]'
+                : 'border-[var(--color-border-soft)] bg-white text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-bg)] hover:text-[var(--color-text-primary)]'
+            }`}
+          >
+            <ShieldAlert className="h-4 w-4" />
+            Admin WhatsApp Console
+          </button>
+        )}
+
         <button
+          type="button"
           onClick={() => setActiveTab('whatsapp')}
-          className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all inline-flex items-center gap-2 ${
+          className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-sm font-semibold transition ${
             activeTab === 'whatsapp'
-              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-              : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
+              ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-muted)] text-[var(--color-brand-gold-dark)]'
+              : 'border-[var(--color-border-soft)] bg-white text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-bg)] hover:text-[var(--color-text-primary)]'
           }`}
         >
-          <MessageSquare className="w-4 h-4" />
+          <MessageSquare className="h-4 w-4" />
           WhatsApp Integration
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('attendance')}
-          className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all inline-flex items-center gap-2 ${
+          className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-sm font-semibold transition ${
             activeTab === 'attendance'
-              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-              : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
+              ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-muted)] text-[var(--color-brand-gold-dark)]'
+              : 'border-[var(--color-border-soft)] bg-white text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-bg)] hover:text-[var(--color-text-primary)]'
           }`}
         >
-          <MapPin className="w-4 h-4" />
-          Attendance & Location
+          <MapPin className="h-4 w-4" />
+          Attendance &amp; Location
         </button>
-
-        {isSuperAdmin && (
-          <button
-            onClick={() => setActiveTab('admin_whatsapp')}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all inline-flex items-center gap-2 ${
-              activeTab === 'admin_whatsapp'
-                ? 'bg-teal-500/10 text-teal-400 border border-teal-500/30'
-                : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <ShieldAlert className="w-4 h-4" />
-            Admin WhatsApp Overview
-          </button>
-        )}
       </div>
 
       {/* Active Tab Content */}
-      {activeTab === 'whatsapp' && <WhatsAppSettingsTab salonId={selectedSalonId} />}
+      {activeTab === 'whatsapp' && <WhatsAppSettingsTab salonId={effectiveSalonId} />}
 
       {activeTab === 'attendance' && (
         <div className="space-y-6">
@@ -77,7 +89,7 @@ const Settings: React.FC = () => {
         </div>
       )}
 
-      {activeTab === 'admin_whatsapp' && isSuperAdmin && <AdminWhatsAppOverview />}
+      {activeTab === 'admin_whatsapp' && isPlatformAdmin && <AdminWhatsAppOverview />}
     </div>
   );
 };

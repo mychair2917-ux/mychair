@@ -37,6 +37,7 @@ from app.core.config import Settings, settings  # noqa: E402
 from app.models.customer import Customer  # noqa: E402
 from app.models.salon import Salon  # noqa: E402
 from app.models.salon_whatsapp_account import SalonWhatsAppAccount  # noqa: E402
+from app.models.tenant import Tenant  # noqa: E402
 from app.models.user import User  # noqa: E402
 from app.models.whatsapp_message import WhatsAppMessageLog  # noqa: E402
 from app.models.whatsapp_platform import (  # noqa: E402
@@ -59,6 +60,7 @@ from scripts.migrate_whatsapp_fast2sms import migrate_whatsapp_collections  # no
 
 TEST_MODELS = [
     Salon,
+    Tenant,
     Customer,
     User,
     SalonWhatsAppAccount,
@@ -1392,3 +1394,403 @@ async def test_credentials_key_migration_prod_validation_and_duplicate_precheck(
     mig_res = await migrate_whatsapp_collections()
     assert mig_res["unique_indexes"]["whatsapp_usage_ledger.message_id"].startswith("SKIPPED_DUPLICATES")
     assert await ledger_coll.count_documents({"message_id": "dup-msg-99"}) == 2
+
+
+@pytest.mark.asyncio
+async def test_shared_number_usage_metrics_message_filters_and_conversation_history(db_env):
+    """
+    Tests the 4 final backend integration endpoints & contracts:
+      - Safe exposure of central_phone_number & sender_number (no credentials)
+      - Usage summary sent_today, pending_messages, start_date & end_date
+      - Server-side message history filters (start_date, end_date, template_name, connection_mode, customer_phone) + customer_name
+      - GET /whatsapp/conversations/{id}/messages chronological history + strict cross-salon & branch isolation
+    """
+    from datetime import datetime, timezone
+
+    salon_a = "salon-int-a"
+    salon_b = "salon-int-b"
+    await whatsapp_service.configure_salon_connection(salon_a, salon_a, "MYCHAIR_NUMBER")
+    await whatsapp_service.configure_salon_connection(salon_b, salon_b, "MYCHAIR_NUMBER")
+
+    cfg = await whatsapp_service.get_or_create_provider_config()
+    cfg.central_phone_number = "+919000000000"
+    cfg.credentials_encrypted = {
+        "api_key": encrypt_provider_secret("SECRET_SHOULD_NOT_LEAK"),
+        "webhook_secret": encrypt_provider_secret("WH_SECRET_NOT_LEAK"),
+    }
+    await cfg.save()
+
+    cust_a = Customer(
+        tenant_id=salon_a,
+        first_name="Meera",
+        last_name="Nair",
+        phone="919876501111",
+    )
+    await cust_a.insert()
+    cust_b = Customer(
+        tenant_id=salon_b,
+        first_name="Other",
+        last_name="SalonClient",
+        phone="919876502222",
+    )
+    await cust_b.insert()
+
+    # Seed logs across dates and statuses for Salon A + 1 pending log + 1 inbound reply + 1 UNASSIGNED log
+    today_dt = now_utc()
+    old_dt = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
+
+    out_old = WhatsAppMessageLog(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        customer_id=str(cust_a.id),
+        phone_number="919876501111",
+        provider="fast2sms",
+        connection_mode="MYCHAIR_NUMBER",
+        direction="OUTBOUND",
+        sender_type="PLATFORM",
+        sender_number="919000000000",
+        message_type="BILL_RECEIPT",
+        template_name="central_bill_old",
+        status="DELIVERED",
+        sent_at=old_dt,
+        created_at=old_dt,
+        estimated_cost=0.12,
+    )
+    await out_old.insert()
+    await WhatsAppMessageLog.get_pymongo_collection().update_one(
+        {"_id": out_old.id}, {"$set": {"created_at": old_dt, "sent_at": old_dt}}
+    )
+
+    out_today = WhatsAppMessageLog(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        customer_id=str(cust_a.id),
+        phone_number="919876501111",
+        provider="fast2sms",
+        connection_mode="MYCHAIR_NUMBER",
+        direction="OUTBOUND",
+        sender_type="PLATFORM",
+        sender_number="919000000000",
+        message_type="APPOINTMENT_BOOKING",
+        template_name="central_appt_today",
+        status="SENT",
+        sent_at=today_dt,
+        created_at=today_dt,
+        estimated_cost=0.12,
+    )
+    await out_today.insert()
+
+    queued_today = WhatsAppMessageLog(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        customer_id=str(cust_a.id),
+        phone_number="919876501111",
+        provider="fast2sms",
+        connection_mode="MYCHAIR_NUMBER",
+        direction="OUTBOUND",
+        sender_type="PLATFORM",
+        sender_number="919000000000",
+        message_type="BILL_RECEIPT",
+        template_name="central_pending_tpl",
+        status="QUEUED",
+        created_at=today_dt,
+        estimated_cost=0.12,
+    )
+    await queued_today.insert()
+
+    inbound_today = WhatsAppMessageLog(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        customer_id=str(cust_a.id),
+        phone_number="919876501111",
+        provider="fast2sms",
+        connection_mode="MYCHAIR_NUMBER",
+        direction="INBOUND",
+        sender_type="PLATFORM",
+        sender_phone_number_id="central-phone-id-000",
+        message_type="INBOUND_REPLY",
+        status="DELIVERED",
+        routing_status="ASSIGNED",
+        message_payload={"body": "Yes, see you at 4 PM!"},
+        sent_at=today_dt + timedelta(minutes=2),
+        created_at=today_dt + timedelta(minutes=2),
+    )
+    await inbound_today.insert()
+
+    # Corresponding usage ledger rows for Salon A
+    led_old = WhatsAppUsageLedger(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        message_id=str(out_old.id),
+        recipient_number="919876501111",
+        connection_mode="MYCHAIR_NUMBER",
+        provider_status="DELIVERED",
+        billable=True,
+        estimated_cost=0.12,
+        billing_period="2026-01",
+        created_at=old_dt,
+    )
+    await led_old.insert()
+    await WhatsAppUsageLedger.get_pymongo_collection().update_one(
+        {"_id": led_old.id}, {"$set": {"created_at": old_dt}}
+    )
+    await WhatsAppUsageLedger(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        message_id=str(out_today.id),
+        recipient_number="919876501111",
+        connection_mode="MYCHAIR_NUMBER",
+        provider_status="SENT",
+        billable=True,
+        estimated_cost=0.12,
+        billing_period=today_dt.strftime("%Y-%m"),
+        created_at=today_dt,
+    ).insert()
+
+    thread_a = WhatsAppConversationThread(
+        tenant_id=salon_a,
+        salon_id=salon_a,
+        customer_id=str(cust_a.id),
+        customer_phone="919876501111",
+        sender_phone_number_id="central-phone-id-000",
+        sender_number="919000000000",
+        connection_mode="MYCHAIR_NUMBER",
+        last_outbound_at=today_dt,
+        last_inbound_at=today_dt + timedelta(minutes=2),
+        session_window_expires_at=today_dt + timedelta(hours=24),
+    )
+    await thread_a.insert()
+
+    # Salon B log referencing cust_b (must never bleed into Salon A)
+    thread_b = WhatsAppConversationThread(
+        tenant_id=salon_b,
+        salon_id=salon_b,
+        customer_id=str(cust_b.id),
+        customer_phone="919876502222",
+        sender_phone_number_id="central-phone-id-000",
+        sender_number="919000000000",
+        connection_mode="MYCHAIR_NUMBER",
+    )
+    await thread_b.insert()
+
+    holder = {"user": _make_actor("salon_owner", salon_a)}
+    app = _build_test_app(holder)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Shared MyChair Number safely exposed on /config and /status (zero secrets)
+        cfg_res = await client.get("/api/v1/whatsapp/config")
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["data"]["central_phone_number"] == "919000000000"
+        assert "SECRET_SHOULD_NOT_LEAK" not in cfg_res.text
+
+        st_res = await client.get("/api/v1/whatsapp/status")
+        assert st_res.status_code == 200
+        st_data = st_res.json()["data"]
+        assert st_data["sender_number"] == "919000000000"
+        assert st_data["central_phone_number"] == "919000000000"
+        assert "SECRET_SHOULD_NOT_LEAK" not in st_res.text
+
+        # 2. Usage summary: sent_today, pending_messages, start_date & end_date
+        sum_all = await client.get("/api/v1/whatsapp/usage/summary")
+        assert sum_all.status_code == 200
+        s_data = sum_all.json()["data"]
+        assert s_data["sent_today"] == 1
+        assert s_data["pending_messages"] == 1
+        assert s_data["sent_messages"] == 2
+        assert s_data["sender_number"] == "919000000000"
+
+        sum_jan = await client.get("/api/v1/whatsapp/usage/summary?start_date=2026-01-01&end_date=2026-01-31")
+        assert sum_jan.status_code == 200
+        assert sum_jan.json()["data"]["sent_messages"] == 1
+        assert sum_jan.json()["data"]["pending_messages"] == 0
+
+        # 3. Server-side message history filters & resolved customer_name
+        msg_tpl = await client.get("/api/v1/whatsapp/messages?template_name=central_appt_today&connection_mode=MYCHAIR_NUMBER&customer_phone=9876501111")
+        assert msg_tpl.status_code == 200
+        msg_items = msg_tpl.json()["data"]["items"]
+        assert len(msg_items) == 1
+        assert msg_items[0]["customer_name"] == "Meera Nair"
+
+        msg_old = await client.get("/api/v1/whatsapp/messages?start_date=2026-01-01&end_date=2026-01-31")
+        assert msg_old.status_code == 200
+        assert len(msg_old.json()["data"]["items"]) == 1
+        assert msg_old.json()["data"]["items"][0]["template_name"] == "central_bill_old"
+
+        # 4. Complete chronological conversation history & cross-salon isolation
+        conv_res = await client.get(f"/api/v1/whatsapp/conversations/{thread_a.id}/messages")
+        assert conv_res.status_code == 200
+        conv_data = conv_res.json()["data"]
+        assert conv_data["thread"]["customer_name"] == "Meera Nair"
+        assert len(conv_data["items"]) == 4
+        # Oldest to newest chronological order
+        assert conv_data["items"][0]["template_name"] == "central_bill_old"
+        assert conv_data["items"][-1]["direction"] == "INBOUND"
+        assert conv_data["items"][-1]["message_body"] == "Yes, see you at 4 PM!"
+
+        # Salon A owner cannot read Salon B's conversation (403)
+        cross_res = await client.get(f"/api/v1/whatsapp/conversations/{thread_b.id}/messages")
+        assert cross_res.status_code == 403
+
+        # Branch manager on branch-x cannot access Salon A's conversation (403)
+        bm = _make_actor("salon_manager", salon_a)
+        bm.branch_id = "branch-x"
+        holder["user"] = bm
+        bm_res = await client.get(f"/api/v1/whatsapp/conversations/{thread_a.id}/messages?salon_id={salon_a}")
+        assert bm_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_timezone_midnight_boundaries_no_double_counting_and_unassigned_security(db_env):
+    """
+    Pre-staging verification:
+      - Unconfigured/default salon timezone falls back to Asia/Kolkata
+      - Midnight boundaries in Asia/Kolkata vs UTC are respected without double counting
+      - Custom configured salon timezone (e.g. America/New_York) shifts date-range filtering cleanly
+      - Unassigned incoming replies stay isolated from ordinary salons and are assignable by Super Admin
+    """
+    from datetime import datetime, timezone
+
+    # 1. Salon without custom timezone -> defaults to Asia/Kolkata
+    salon_ist_id = "salon-tz-ist"
+    await whatsapp_service.configure_salon_connection(salon_ist_id, salon_ist_id, "MYCHAIR_NUMBER")
+
+    # Simulate current time = 2026-12-03 19:00:00Z == 2026-12-04 00:30:00 IST
+    fake_now_utc = datetime(2026, 12, 3, 19, 0, 0, tzinfo=timezone.utc)
+    # Sent at 2026-12-03 23:45 IST (18:15Z) -> yesterday in IST (must NOT count in sent_today)
+    t_before_ist_midnight = datetime(2026, 12, 3, 18, 15, 0, tzinfo=timezone.utc)
+    # Sent at 2026-12-04 00:05 IST (18:35Z) -> today in IST (MUST count in sent_today)
+    t_after_ist_midnight = datetime(2026, 12, 3, 18, 35, 0, tzinfo=timezone.utc)
+
+    l_before = WhatsAppMessageLog(
+        tenant_id=salon_ist_id,
+        salon_id=salon_ist_id,
+        phone_number="919800000001",
+        direction="OUTBOUND",
+        connection_mode="MYCHAIR_NUMBER",
+        message_type="BILL_RECEIPT",
+        status="SENT",
+        sent_at=t_before_ist_midnight,
+    )
+    await l_before.insert()
+    await WhatsAppMessageLog.get_pymongo_collection().update_one(
+        {"_id": l_before.id}, {"$set": {"created_at": t_before_ist_midnight, "sent_at": t_before_ist_midnight}}
+    )
+    led_before = WhatsAppUsageLedger(
+        tenant_id=salon_ist_id,
+        salon_id=salon_ist_id,
+        message_id=str(l_before.id),
+        recipient_number="919800000001",
+        provider_status="SENT",
+        billable=True,
+        estimated_cost=0.12,
+        billing_period="2026-12",
+    )
+    await led_before.insert()
+    await WhatsAppUsageLedger.get_pymongo_collection().update_one(
+        {"_id": led_before.id}, {"$set": {"created_at": t_before_ist_midnight}}
+    )
+
+    l_after = WhatsAppMessageLog(
+        tenant_id=salon_ist_id,
+        salon_id=salon_ist_id,
+        phone_number="919800000002",
+        direction="OUTBOUND",
+        connection_mode="MYCHAIR_NUMBER",
+        message_type="BILL_RECEIPT",
+        status="DELIVERED",
+        sent_at=t_after_ist_midnight,
+    )
+    await l_after.insert()
+    await WhatsAppMessageLog.get_pymongo_collection().update_one(
+        {"_id": l_after.id}, {"$set": {"created_at": t_after_ist_midnight, "sent_at": t_after_ist_midnight}}
+    )
+    led_after = WhatsAppUsageLedger(
+        tenant_id=salon_ist_id,
+        salon_id=salon_ist_id,
+        message_id=str(l_after.id),
+        recipient_number="919800000002",
+        provider_status="DELIVERED",
+        billable=True,
+        estimated_cost=0.12,
+        billing_period="2026-12",
+    )
+    await led_after.insert()
+    await WhatsAppUsageLedger.get_pymongo_collection().update_one(
+        {"_id": led_after.id}, {"$set": {"created_at": t_after_ist_midnight}}
+    )
+
+    with patch("app.services.whatsapp.service.now_utc", return_value=fake_now_utc):
+        ist_summary = await whatsapp_service.get_salon_usage_summary(salon_ist_id)
+
+    assert ist_summary["timezone"] == "Asia/Kolkata"
+    assert ist_summary["sent_today"] == 1
+    assert ist_summary["sent_messages"] == 2  # No double counting across ledger + logs
+
+    # 2. Salon with configured custom timezone: America/New_York (-05:00 in Dec)
+    ny_salon = Salon(tenant_id="tenant-ny", name="NY Studio", timezone="America/New_York")
+    await ny_salon.insert()
+    ny_salon_id = str(ny_salon.id)
+
+    # 2026-12-04 02:00 UTC is 2026-12-03 21:00 EST (still Dec 3 in America/New_York!)
+    ny_dec3_evening_utc = datetime(2026, 12, 4, 2, 0, 0, tzinfo=timezone.utc)
+    ny_led = WhatsAppUsageLedger(
+        tenant_id="tenant-ny",
+        salon_id=ny_salon_id,
+        message_id="msg-ny-1",
+        recipient_number="12125550101",
+        provider_status="DELIVERED",
+        billable=True,
+        estimated_cost=0.12,
+        billing_period="2026-12",
+    )
+    await ny_led.insert()
+    await WhatsAppUsageLedger.get_pymongo_collection().update_one(
+        {"_id": ny_led.id}, {"$set": {"created_at": ny_dec3_evening_utc}}
+    )
+
+    # Unassigned message quarantine & Super Admin API contract check
+    unassigned_in = WhatsAppMessageLog(
+        tenant_id="platform",
+        salon_id="UNASSIGNED",
+        phone_number="919877777777",
+        direction="INBOUND",
+        connection_mode="MYCHAIR_NUMBER",
+        sender_phone_number_id="central-phone-id-000",
+        message_type="INBOUND_REPLY",
+        status="DELIVERED",
+        routing_status="UNASSIGNED",
+        routing_reason="AMBIGUOUS_MULTI_SALON_THREAD",
+        message_payload={"body": "Need reschedule"},
+    )
+    await unassigned_in.insert()
+
+    holder = {"user": _make_actor("salon_owner", "tenant-ny")}
+    app = _build_test_app(holder)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        ny_dec3_res = await client.get(
+            f"/api/v1/whatsapp/usage/summary?salon_id={ny_salon_id}&start_date=2026-12-03&end_date=2026-12-03"
+        )
+        assert ny_dec3_res.status_code == 200
+        assert ny_dec3_res.json()["data"]["timezone"] == "America/New_York"
+        assert ny_dec3_res.json()["data"]["sent_messages"] == 1
+
+        # Salon owner cannot see UNASSIGNED messages or call /admin/unassigned-messages
+        own_msgs = await client.get(f"/api/v1/whatsapp/messages?salon_id={ny_salon_id}")
+        assert own_msgs.status_code == 200
+        assert all(item["id"] != str(unassigned_in.id) for item in own_msgs.json()["data"]["items"])
+        assert (await client.get("/api/v1/whatsapp/admin/unassigned-messages")).status_code == 403
+
+        # Super Admin can list & assign UNASSIGNED incoming reply
+        holder["user"] = _make_actor("super_admin", "system")
+        admin_unassigned = await client.get("/api/v1/whatsapp/admin/unassigned-messages")
+        assert admin_unassigned.status_code == 200
+        assert admin_unassigned.json()["data"]["total"] >= 1
+
+        assign_res = await client.post(
+            f"/api/v1/whatsapp/admin/unassigned-messages/{unassigned_in.id}/assign",
+            json={"salon_id": ny_salon_id},
+        )
+        assert assign_res.status_code == 200
+        assert assign_res.json()["data"]["salon_id"] == ny_salon_id
+        assert assign_res.json()["data"]["routing_status"] == "MANUALLY_ASSIGNED"
