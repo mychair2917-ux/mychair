@@ -1,5 +1,17 @@
 export type WhatsAppConnectionMode = 'OWN_NUMBER' | 'MYCHAIR_NUMBER';
 export type WhatsAppConnectionType = 'COEXISTENCE' | 'API_ONLY' | 'SHARED_CENTRAL';
+export type OwnWhatsAppConnectionType = 'COEXISTENCE' | 'API_ONLY';
+
+/**
+ * Safely normalizes backend `connection_type` strings (`COEXISTENCE`, `API_ONLY`, `SHARED_CENTRAL`, etc.)
+ * into a strict salon-owned connection type without relying on unsafe type assertions.
+ */
+export function normalizeOwnConnectionType(value?: string | null): OwnWhatsAppConnectionType {
+  if (typeof value !== 'string') return 'API_ONLY';
+  const normalized = value.trim().toUpperCase();
+  if (normalized === 'COEXISTENCE') return 'COEXISTENCE';
+  return 'API_ONLY';
+}
 
 export type WhatsAppDisplayStatus =
   | 'Not Connected'

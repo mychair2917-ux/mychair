@@ -9,6 +9,7 @@ import {
   deriveWhatsAppConnectionDisplay,
   filterWhatsAppMessagesClientSide,
   formatWhatsAppCurrency,
+  normalizeOwnConnectionType,
   resolveAuthorizedWhatsAppSalonId,
 } from './whatsappHelpers.ts';
 
@@ -173,4 +174,15 @@ test('API paths contract & zero backend secret exposure in frontend UI component
   );
   assert.ok(!connPanelSource.includes('FAST2SMS_API_KEY'));
   assert.ok(!connPanelSource.includes('FAST2SMS_WEBHOOK_SECRET'));
+});
+
+test('Runtime normalization of Own WhatsApp connection_type accepts COEXISTENCE/API_ONLY and safely defaults others', () => {
+  assert.equal(normalizeOwnConnectionType('COEXISTENCE'), 'COEXISTENCE');
+  assert.equal(normalizeOwnConnectionType(' coexistence '), 'COEXISTENCE');
+  assert.equal(normalizeOwnConnectionType('API_ONLY'), 'API_ONLY');
+  assert.equal(normalizeOwnConnectionType('api_only'), 'API_ONLY');
+  assert.equal(normalizeOwnConnectionType('SHARED_CENTRAL'), 'API_ONLY');
+  assert.equal(normalizeOwnConnectionType('UNKNOWN_TYPE'), 'API_ONLY');
+  assert.equal(normalizeOwnConnectionType(null), 'API_ONLY');
+  assert.equal(normalizeOwnConnectionType(undefined), 'API_ONLY');
 });
