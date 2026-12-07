@@ -10,9 +10,26 @@ from app.models.billing import Invoice, Payment
 from app.models.customer import Customer
 from app.models.salon import Salon
 from app.models.tenant import Tenant
-from app.auth.rbac_config import ROLE_SALON_OWNER
-from app.core.exceptions import ResourceNotFoundException
-from app.schemas.billing import InvoiceCreate, PaymentCreate, RefundCreate
+from app.auth.rbac_config import (
+    ROLE_SALON_ADMIN,
+    ROLE_SALON_MANAGER,
+    ROLE_SALON_OWNER,
+    ROLE_SUPER_ADMIN,
+    normalize_role,
+)
+from app.core.exceptions import PermissionDeniedException, ResourceNotFoundException
+from app.schemas.billing import (
+    InvoiceCancelRequest,
+    InvoiceCreate,
+    InvoiceUpdate,
+    PaymentCreate,
+    RefundCreate,
+)
+from app.schemas.tip import (
+    InvoiceTipsUpdate,
+    TipAdjustmentSettleRequest,
+    TipPayoutCreate,
+)
 from app.services.billing import BillingService
 from app.services.notifications import notification_service
 from app.services.payment_summary import (
@@ -21,6 +38,7 @@ from app.services.payment_summary import (
     matches_payment_method_filter,
     resolve_payment_breakdown,
 )
+from app.services.tip import tip_service
 from app.services.whatsapp import WhatsAppService
 from app.utils.api_response import success_response
 from app.utils.timezone import KOLKATA_TZ
@@ -46,6 +64,11 @@ def _invoice_to_dict(
     staff_names = list({
         item.staff_name for item in invoice.items if item.staff_name
     })
+    tips_list = list(getattr(invoice, "tips", None) or [])
+    tip_amount = round(float(getattr(invoice, "tip_amount", 0.0) or 0.0), 2)
+    tips_summary = ", ".join(
+        f"{t.staff_name}: ₹{float(t.amount):g}" for t in tips_list
+    )
     payment_info = resolve_payment_breakdown(
         payments,
         fallback_method=invoice.payment_method,
@@ -74,13 +97,24 @@ def _invoice_to_dict(
         "subtotal": invoice.subtotal,
         "tax_amount": invoice.tax_amount,
         "discount_amount": invoice.discount_amount,
+        "tip_amount": tip_amount,
         "total_amount": invoice.total_amount,
         "paid_amount": invoice.paid_amount,
         "remaining_amount": invoice.remaining_amount,
         "services_summary": services_summary,
         "products_summary": products_summary,
+        "tips_summary": tips_summary,
         "items_summary": ", ".join(filter(None, [services_summary, products_summary])),
         "staff_summary": ", ".join(staff_names),
+        "tips": [
+            {
+                "tip_id": getattr(t, "tip_id", None),
+                "staff_id": t.staff_id,
+                "staff_name": t.staff_name,
+                "amount": round(float(t.amount or 0.0), 2),
+            }
+            for t in tips_list
+        ],
         "items": [
             {
                 "item_type": item.item_type,
@@ -250,6 +284,7 @@ async def list_bills(
     total_pending = 0.0
     total_tax = 0.0
     total_discount = 0.0
+    total_tips = 0.0
     skip = (page_num - 1) * limit_num
 
     if payment_method_filter:
@@ -279,6 +314,7 @@ async def list_bills(
             total_pending = round(total_pending + float(inv.remaining_amount or 0.0), 2)
             total_tax = round(total_tax + float(inv.tax_amount or 0.0), 2)
             total_discount = round(total_discount + float(inv.discount_amount or 0.0), 2)
+            total_tips = round(total_tips + float(getattr(inv, "tip_amount", 0.0) or 0.0), 2)
 
         page_pairs = matched_pairs[skip : skip + limit_num]
         raw_invoices = [pair[0] for pair in page_pairs]
@@ -301,6 +337,7 @@ async def list_bills(
                             "total_pending": {"$sum": "$remaining_amount"},
                             "total_tax": {"$sum": "$tax_amount"},
                             "total_discount": {"$sum": "$discount_amount"},
+                            "total_tips": {"$sum": {"$ifNull": ["$tip_amount", 0]}},
                         }
                     },
                 ]
@@ -312,6 +349,7 @@ async def list_bills(
                     total_pending = round(float(agg_data.get("total_pending") or 0.0), 2)
                     total_tax = round(float(agg_data.get("total_tax") or 0.0), 2)
                     total_discount = round(float(agg_data.get("total_discount") or 0.0), 2)
+                    total_tips = round(float(agg_data.get("total_tips") or 0.0), 2)
             except Exception:
                 fallback_invoices = await invoices_query.to_list()
                 total_amount = round(
@@ -328,6 +366,9 @@ async def list_bills(
                 )
                 total_discount = round(
                     sum(float(getattr(inv, "discount_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                )
+                total_tips = round(
+                    sum(float(getattr(inv, "tip_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
                 )
 
         raw_invoices = await invoices_query.skip(skip).limit(limit_num).to_list()
@@ -360,6 +401,7 @@ async def list_bills(
                 "total_pending": total_pending,
                 "total_tax": total_tax,
                 "total_discount": total_discount,
+                "total_tips": total_tips,
             },
             "month": filter_month,
             "year": filter_year,
@@ -608,8 +650,85 @@ async def create_draft_invoice(
         salon_id=payload.salon_id,
         customer_id=payload.customer_id,
         appointment_id=payload.appointment_id,
-        items_payload=[item.model_dump() for item in payload.items]
+        items_payload=[item.model_dump() for item in payload.items],
+        tips_payload=[t.model_dump() for t in payload.tips],
     )
+
+
+@router.put("/invoices/{id}", response_model=Invoice)
+async def update_draft_invoice(
+    id: str,
+    payload: InvoiceUpdate,
+    current_user: User = Depends(PermissionChecker("billing.create")),
+) -> Invoice:
+    """Updates items and/or tips on a DRAFT invoice before finalization."""
+    invoice = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
+    return await billing_service.update_draft_invoice(
+        invoice_id=id,
+        items_payload=[item.model_dump() for item in payload.items] if payload.items is not None else None,
+        tips_payload=[t.model_dump() for t in payload.tips] if payload.tips is not None else None,
+    )
+
+
+@router.post("/invoices/{id}/cancel", response_model=Invoice)
+async def cancel_invoice(
+    id: str,
+    payload: Optional[InvoiceCancelRequest] = None,
+    current_user: User = Depends(PermissionChecker("billing.create")),
+) -> Invoice:
+    """Cancels/voids an invoice and reverses/adjusts associated staff tips."""
+    invoice = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
+    return await billing_service.cancel_invoice(
+        invoice_id=id,
+        reason=payload.reason if payload else None,
+        actor_id=str(current_user.id),
+    )
+
+
+@router.delete("/invoices/{id}")
+async def delete_invoice(
+    id: str,
+    current_user: User = Depends(PermissionChecker("billing.create")),
+):
+    """Deletes a DRAFT or unpaid invoice (blocked if paid or tips already paid out)."""
+    invoice = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
+    deleted = await billing_service.delete_invoice(
+        invoice_id=id,
+        actor_id=str(current_user.id),
+    )
+    return success_response("Invoice deleted successfully", data={"id": str(deleted.id)})
+
+
+@router.get("/invoices/{id}/tips")
+async def get_invoice_tips(
+    id: str,
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Retrieves persistent StaffTip ledger entries and adjustments for an invoice."""
+    invoice = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
+    tenant_id = await _resolve_tips_tenant_scope(current_user, invoice.salon_id)
+    data = await tip_service.get_invoice_tips(invoice_id=id, tenant_id=tenant_id)
+    return success_response("Invoice tips retrieved successfully", data=data)
+
+
+@router.put("/invoices/{id}/tips")
+async def update_invoice_tips(
+    id: str,
+    payload: InvoiceTipsUpdate,
+    current_user: User = Depends(PermissionChecker("billing.create")),
+):
+    """Updates tips on a DRAFT invoice before finalization."""
+    invoice = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
+    updated = await billing_service.update_draft_invoice(
+        invoice_id=id,
+        tips_payload=[t.model_dump() for t in payload.tips],
+    )
+    return success_response("Invoice tips updated successfully", data=_invoice_to_dict(updated))
 
 
 @router.post("/invoices/{id}/finalize", response_model=Invoice)
@@ -671,4 +790,269 @@ async def process_refund(
         payment_id=id,
         amount=payload.amount,
         reason=payload.reason
+    )
+
+
+# ------------------------------------------------------------------ #
+# Staff Tips Ledger, Payouts & Reporting Endpoints
+# ------------------------------------------------------------------ #
+async def _resolve_tips_tenant_scope(
+    current_user: User, salon_id: Optional[str] = None
+) -> str:
+    norm_role = normalize_role(current_user.role)
+    if norm_role == ROLE_SUPER_ADMIN:
+        resolved = (salon_id or tenant_context.get_tenant_id() or "").strip()
+        if not resolved or resolved == "system":
+            raise HTTPException(status_code=400, detail="salon_id is required")
+        return resolved
+    user_tenant = str(getattr(current_user, "tenant_id", "") or "").strip()
+    cleaned_salon = (salon_id or "").strip()
+    if cleaned_salon and user_tenant and cleaned_salon != user_tenant:
+        branch_ok = False
+        try:
+            branch_doc = await Salon.find_one(
+                {
+                    "_id": PydanticObjectId(cleaned_salon),
+                    "tenant_id": user_tenant,
+                    "is_deleted": False,
+                }
+            )
+            branch_ok = branch_doc is not None
+        except Exception:
+            branch_ok = False
+        if not branch_ok:
+            raise PermissionDeniedException(detail="Cross-salon access is not allowed")
+    return user_tenant or cleaned_salon
+
+
+def _assert_salon_scope(
+    current_user: User,
+    resource_salon_id: Optional[str],
+    resource_tenant_id: Optional[str],
+) -> None:
+    norm_role = normalize_role(current_user.role)
+    if norm_role == ROLE_SUPER_ADMIN:
+        return
+    user_tenant = str(getattr(current_user, "tenant_id", "") or "").strip()
+    res_tenant = (resource_tenant_id or "").strip()
+    res_salon = (resource_salon_id or "").strip()
+    if user_tenant and res_tenant and res_tenant != "system" and res_tenant != user_tenant:
+        raise PermissionDeniedException(detail="Cross-salon access is not allowed")
+    if user_tenant and not res_tenant and res_salon and res_salon != user_tenant:
+        raise PermissionDeniedException(detail="Cross-salon access is not allowed")
+
+
+def _assert_can_payout_tips(current_user: User) -> None:
+    norm_role = normalize_role(current_user.role)
+    if norm_role not in {
+        ROLE_SUPER_ADMIN,
+        ROLE_SALON_OWNER,
+        ROLE_SALON_ADMIN,
+        ROLE_SALON_MANAGER,
+    }:
+        raise PermissionDeniedException(
+            detail="You do not have permission to perform staff tip payouts"
+        )
+
+
+@router.get("/tips/summary")
+async def get_tips_summary(
+    salon_id: Optional[str] = Query(default=None),
+    staff_id: Optional[str] = Query(default=None),
+    period: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None, alias="startDate"),
+    end_date: Optional[str] = Query(default=None, alias="endDate"),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100),
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Salon-level tip summary metrics with date and staff filters."""
+    tenant_id = await _resolve_tips_tenant_scope(current_user, salon_id)
+    data = await tip_service.get_summary(
+        tenant_id=tenant_id,
+        salon_id=salon_id or tenant_id,
+        staff_id=staff_id,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+    )
+    return success_response("Tip summary retrieved successfully", data=data)
+
+
+@router.get("/tips/staff-summary")
+async def get_staff_tips_summary(
+    salon_id: Optional[str] = Query(default=None),
+    staff_id: Optional[str] = Query(default=None),
+    period: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None, alias="startDate"),
+    end_date: Optional[str] = Query(default=None, alias="endDate"),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100),
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Staff-wise aggregated tip balances (earned, collected, paid, pending, recovery due)."""
+    tenant_id = await _resolve_tips_tenant_scope(current_user, salon_id)
+    rows = await tip_service.get_staff_summary(
+        tenant_id=tenant_id,
+        salon_id=salon_id or tenant_id,
+        staff_id=staff_id,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+    )
+    return success_response("Staff tip summary retrieved successfully", data=rows)
+
+
+@router.get("/tips/ledger")
+async def list_tips_ledger(
+    salon_id: Optional[str] = Query(default=None),
+    staff_id: Optional[str] = Query(default=None),
+    collection_status: Optional[str] = Query(default=None),
+    payout_status: Optional[str] = Query(default=None),
+    period: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None, alias="startDate"),
+    end_date: Optional[str] = Query(default=None, alias="endDate"),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100),
+    search: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Paginated staff-wise / invoice-wise tip ledger."""
+    tenant_id = await _resolve_tips_tenant_scope(current_user, salon_id)
+    data = await tip_service.list_ledger(
+        tenant_id=tenant_id,
+        salon_id=salon_id or tenant_id,
+        staff_id=staff_id,
+        collection_status=collection_status,
+        payout_status=payout_status,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+        search=search,
+        page=page,
+        limit=limit,
+    )
+    return success_response("Tip ledger retrieved successfully", data=data)
+
+
+@router.get("/tips/invoices/{invoice_id}")
+async def get_tips_by_invoice(
+    invoice_id: str,
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Retrieve persistent tip ledger records and adjustments for a given invoice."""
+    invoice = await billing_service.invoice_repo.get(invoice_id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
+    tenant_id = await _resolve_tips_tenant_scope(current_user, invoice.salon_id)
+    data = await tip_service.get_invoice_tips(invoice_id=invoice_id, tenant_id=tenant_id)
+    return success_response("Invoice tips retrieved successfully", data=data)
+
+
+@router.post("/tips/payouts", status_code=status.HTTP_201_CREATED)
+async def record_tip_payout(
+    payload: TipPayoutCreate,
+    current_user: User = Depends(PermissionChecker("billing.create")),
+):
+    """Records a full or partial tip payout to a staff member with strict safeguards."""
+    _assert_can_payout_tips(current_user)
+    tenant_id = await _resolve_tips_tenant_scope(current_user, payload.salon_id)
+    effective_salon_id = (payload.salon_id or tenant_id).strip()
+    payout = await tip_service.record_payout(
+        salon_id=effective_salon_id,
+        tenant_id=tenant_id,
+        staff_id=payload.staff_id,
+        payout_amount=payload.payout_amount,
+        payment_method=payload.payment_method,
+        payment_date=payload.payment_date,
+        transaction_reference=payload.transaction_reference,
+        notes=payload.notes,
+        idempotency_key=payload.idempotency_key,
+        tip_ids=payload.tip_ids,
+        actor=current_user,
+    )
+    return success_response(
+        "Tip payout recorded successfully",
+        data=tip_service._payout_to_dict(payout),
+        status_code=201,
+    )
+
+
+@router.get("/tips/payouts")
+async def list_tip_payouts(
+    salon_id: Optional[str] = Query(default=None),
+    staff_id: Optional[str] = Query(default=None),
+    period: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None, alias="startDate"),
+    end_date: Optional[str] = Query(default=None, alias="endDate"),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    year: Optional[int] = Query(default=None, ge=2000, le=2100),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Retrieve completed tip payout history."""
+    tenant_id = await _resolve_tips_tenant_scope(current_user, salon_id)
+    data = await tip_service.list_payouts(
+        tenant_id=tenant_id,
+        salon_id=salon_id or tenant_id,
+        staff_id=staff_id,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+        page=page,
+        limit=limit,
+    )
+    return success_response("Tip payouts retrieved successfully", data=data)
+
+
+@router.get("/tips/adjustments")
+async def list_tip_adjustments(
+    salon_id: Optional[str] = Query(default=None),
+    staff_id: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(PermissionChecker("billing.view")),
+):
+    """Retrieve tip recovery/adjustment records generated by refunds or cancellations after payout."""
+    tenant_id = await _resolve_tips_tenant_scope(current_user, salon_id)
+    data = await tip_service.list_adjustments(
+        tenant_id=tenant_id,
+        salon_id=salon_id or tenant_id,
+        staff_id=staff_id,
+        status=status_filter,
+        page=page,
+        limit=limit,
+    )
+    return success_response("Tip adjustments retrieved successfully", data=data)
+
+
+@router.post("/tips/adjustments/{adjustment_id}/settle")
+async def settle_tip_adjustment(
+    adjustment_id: str,
+    payload: Optional[TipAdjustmentSettleRequest] = None,
+    current_user: User = Depends(PermissionChecker("billing.create")),
+):
+    """Marks an open tip recovery adjustment as settled."""
+    _assert_can_payout_tips(current_user)
+    tenant_id = await _resolve_tips_tenant_scope(current_user, None)
+    adj = await tip_service.settle_adjustment(
+        adjustment_id=adjustment_id,
+        tenant_id=tenant_id,
+        actor=current_user,
+        settlement_note=payload.settlement_note if payload else None,
+    )
+    return success_response(
+        "Tip adjustment settled successfully",
+        data=tip_service._adjustment_to_dict(adj),
     )

@@ -38,7 +38,17 @@ class InvoicePDFService:
         path = self.invoice_dir / filename
         try:
             self.invoice_dir.mkdir(parents=True, exist_ok=True)
-            if not path.exists():
+            doc_updated = getattr(invoice_or_bill, "updated_at", None)
+            should_write = not path.exists()
+            if not should_write and doc_updated is not None:
+                try:
+                    file_mtime = path.stat().st_mtime
+                    doc_ts = doc_updated.timestamp()
+                    if doc_ts > file_mtime:
+                        should_write = True
+                except Exception:
+                    pass
+            if should_write:
                 self._write_pdf(path, invoice_or_bill)
             return self._public_url_for(filename)
         except Exception as exc:
@@ -92,6 +102,20 @@ class InvoicePDFService:
                 ]
             )
 
+        tips_list = list(getattr(bill, "tips", None) or [])
+        for tip in tips_list:
+            t_staff = getattr(tip, "staff_name", None) or (tip.get("staff_name") if isinstance(tip, dict) else "Staff")
+            t_amt = float(getattr(tip, "amount", 0.0) if not isinstance(tip, dict) else tip.get("amount", 0.0))
+            rows.append(
+                [
+                    f"Tip - {t_staff}",
+                    "1",
+                    f"Rs. {t_amt:.2f}",
+                    "Rs. 0.00",
+                    f"Rs. {t_amt:.2f}",
+                ]
+            )
+
         table = Table(rows, colWidths=[72 * mm, 16 * mm, 28 * mm, 28 * mm, 28 * mm])
         table.setStyle(
             TableStyle(
@@ -107,18 +131,26 @@ class InvoicePDFService:
                 ]
             )
         )
-        story.extend(
+        tip_total = float(getattr(bill, "tip_amount", 0.0) or 0.0)
+        summary_paragraphs = [
+            table,
+            Spacer(1, 8 * mm),
+            Paragraph(f"Subtotal: Rs. {getattr(bill, 'subtotal', 0.0):.2f}", styles["Normal"]),
+            Paragraph(f"Tax: Rs. {getattr(bill, 'tax_amount', 0.0):.2f}", styles["Normal"]),
+        ]
+        if tip_total > 0:
+            summary_paragraphs.append(
+                Paragraph(f"Tips: Rs. {tip_total:.2f}", styles["Normal"])
+            )
+        summary_paragraphs.extend(
             [
-                table,
-                Spacer(1, 8 * mm),
-                Paragraph(f"Subtotal: Rs. {getattr(bill, 'subtotal', 0.0):.2f}", styles["Normal"]),
-                Paragraph(f"Tax: Rs. {getattr(bill, 'tax_amount', 0.0):.2f}", styles["Normal"]),
                 Paragraph(f"Total: Rs. {getattr(bill, 'total_amount', 0.0):.2f}", styles["Heading3"]),
                 Paragraph(f"Paid: Rs. {getattr(bill, 'paid_amount', 0.0):.2f}", styles["Normal"]),
                 Paragraph(f"Remaining: Rs. {getattr(bill, 'remaining_amount', 0.0):.2f}", styles["Normal"]),
                 Paragraph(f"Payment status: {getattr(bill, 'payment_status', 'PENDING')}", styles["Normal"]),
             ]
         )
+        story.extend(summary_paragraphs)
 
         history = list(getattr(bill, "payment_history", None) or [])
         if history:

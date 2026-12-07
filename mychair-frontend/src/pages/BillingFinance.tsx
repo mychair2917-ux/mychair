@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Eye,
   FileText,
+  HandCoins,
   IndianRupee,
   Pencil,
   Plus,
@@ -20,7 +22,9 @@ import {
 } from 'lucide-react';
 
 import BulkBillingModal from '../components/billing/BulkBillingModal';
+import InvoiceDetailModal from '../components/billing/InvoiceDetailModal';
 import PaymentMethodBadge from '../components/billing/PaymentMethodBadge';
+import TipsManagementSection from '../components/billing/TipsManagementSection';
 import { Button, Input, MonthSelector, MONTH_NAMES, Select } from '../components/common';
 import { showToast } from '../components/common/Toast/toastService';
 import ExpensesSection from '../components/expenses/ExpensesSection';
@@ -28,7 +32,7 @@ import PayrollSection from '../components/payroll/PayrollSection';
 import { ROLES } from '../constants';
 import { useAppSelector } from '../redux/hooks';
 import { useLazyGetBillDetailQuery, useListBillsQuery } from '../redux/slices/billing/billingApi';
-import { BillListItem } from '../redux/slices/billing/Types';
+import { BillDetail, BillListItem } from '../redux/slices/billing/Types';
 import { EditAppointmentModal, canEditAppointment } from '../components/appointments/EditAppointmentModal';
 import { useLazyGetAppointmentDetailQuery } from '../redux/slices/appointments/appointmentsApi';
 import type {
@@ -42,7 +46,7 @@ import { formatCurrency } from '../utils/currency';
 import { downloadInvoicePDF } from '../utils/invoicePdf';
 import { formatDateDMY } from '../utils/utilities';
 
-type SectionKey = 'bills' | 'payroll' | 'expenses';
+type SectionKey = 'bills' | 'payroll' | 'expenses' | 'tips';
 type StatusTone = 'paid' | 'pending' | 'refunded' | 'processing' | 'partial' | 'approved' | 'danger' | 'neutral';
 
 interface TabItem {
@@ -64,6 +68,7 @@ const sectionItems: Array<{ key: SectionKey; label: string; description: string;
   { key: 'bills', label: 'History and Billing', description: 'Invoices, payments, and bulk record imports', icon: ReceiptText },
   { key: 'payroll', label: 'Payroll', description: 'Salary and incentives', icon: Users },
   { key: 'expenses', label: 'Expenses', description: 'Spend and approvals', icon: FileText },
+  { key: 'tips', label: 'Staff Tips & Payouts', description: 'Tip ledger, collection & staff payouts', icon: HandCoins },
 ];
 
 const isSectionKey = (value: string | undefined): value is SectionKey =>
@@ -84,9 +89,13 @@ const tabsBySection: Record<SectionKey, TabItem[]> = {
   expenses: [
     { label: 'All Expenses', value: 'all' },
     { label: 'Add Expense', value: 'add' },
-    
   ],
-
+  tips: [
+    { label: 'Staff Balances', value: 'balance' },
+    { label: 'Tip Ledger', value: 'ledger' },
+    { label: 'Payout History', value: 'payouts' },
+    { label: 'Adjustments', value: 'adjustments' },
+  ],
 };
 
 const statusStyles: Record<StatusTone, string> = {
@@ -474,6 +483,14 @@ function convertBillToAppointment(bill: BillListItem): AppointmentListItem {
     paid_amount: bill.paid_amount || 0,
     services,
     products,
+    tips: (bill.tips || []).map((t) => ({
+      tip_id: t.tip_id,
+      staff_id: t.staff_id,
+      staff_name: t.staff_name,
+      amount: Number(t.amount || 0),
+      notes: t.notes,
+    })),
+    tip_amount: Number(bill.tip_amount ?? bill.total_tips ?? 0),
     all_services: services,
     all_products: products,
     notes: bill.notes || '',
@@ -510,6 +527,8 @@ const BillsSection: React.FC<{
   const [staffName, setStaffName] = useState('');
   const [branchId, setBranchId] = useState(salonId);
   const [printingBillId, setPrintingBillId] = useState<string | null>(null);
+  const [viewingBillId, setViewingBillId] = useState<string | null>(null);
+  const [viewingInvoiceDetail, setViewingInvoiceDetail] = useState<BillDetail | null>(null);
   const [editingAppointment, setEditingAppointment] = useState<AppointmentListItem | null>(null);
   const [loadingEditBillId, setLoadingEditBillId] = useState<string | null>(null);
   const [fetchAppointmentDetail] = useLazyGetAppointmentDetailQuery();
@@ -618,6 +637,22 @@ const BillsSection: React.FC<{
       showToast('error', 'Failed to fetch bill details for printing');
     } finally {
       setPrintingBillId(null);
+    }
+  };
+
+  const handleViewInvoice = async (billId: string) => {
+    setViewingBillId(billId);
+    try {
+      const res = await fetchBillDetail(billId).unwrap();
+      if (res?.data) {
+        setViewingInvoiceDetail(res.data);
+      } else {
+        showToast('error', 'No invoice detail found for this bill');
+      }
+    } catch {
+      showToast('error', 'Failed to fetch invoice details');
+    } finally {
+      setViewingBillId(null);
     }
   };
 
@@ -902,6 +937,11 @@ const BillsSection: React.FC<{
                       </td>
                       <td className="max-w-[160px] px-4 py-4 text-gray-600">
                         <span className="line-clamp-2 text-xs">{bill.items_summary || '-'}</span>
+                        {Number(bill.tip_amount ?? bill.total_tips ?? 0) > 0 && (
+                          <span className="mt-1 inline-flex items-center rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200/70">
+                            {bill.tips_summary || `Tips: ${formatCurrency(Number(bill.tip_amount ?? bill.total_tips ?? 0))}`}
+                          </span>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-4 text-xs text-gray-600">
                         {bill.staff_summary || '-'}
@@ -943,6 +983,16 @@ const BillsSection: React.FC<{
                       </td>
                       <td className="sticky right-0 bg-white px-4 py-4">
                         <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleViewInvoice(bill.id)}
+                            title="View formatted invoice"
+                            disabled={viewingBillId === bill.id}
+                            className="inline-flex items-center gap-1 rounded-xl border border-[var(--color-border-strong)] bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:border-[var(--color-brand-gold)] hover:text-[var(--color-brand-gold-dark)] disabled:opacity-40"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            {viewingBillId === bill.id ? 'Loading...' : 'View'}
+                          </button>
                           {canEdit && (
                             <button
                               type="button"
@@ -1040,6 +1090,12 @@ const BillsSection: React.FC<{
             refetch();
           }}
         />
+        {viewingInvoiceDetail && (
+          <InvoiceDetailModal
+            detail={viewingInvoiceDetail}
+            onClose={() => setViewingInvoiceDetail(null)}
+          />
+        )}
       </div>
     </SectionStack>
   );
@@ -1087,6 +1143,7 @@ const BillingFinance: React.FC = () => {
     bills: 'all',
     payroll: 'structure',
     expenses: 'all',
+    tips: 'balance',
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -1110,6 +1167,8 @@ const BillingFinance: React.FC = () => {
         return <PayrollSection activeTab={activeTab} salonId={salonId} />;
       case 'expenses':
         return <ExpensesSection activeTab={activeTab} salonId={salonId} />;
+      case 'tips':
+        return <TipsManagementSection salonId={salonId} activeTab={activeTab} />;
     
      
       default:

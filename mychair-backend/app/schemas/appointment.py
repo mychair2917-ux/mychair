@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
+from app.schemas.tip import TipEntryInput, TipLineResponse
 from app.utils.timezone import now_utc, make_aware
 
 
@@ -117,10 +118,11 @@ class FrontDeskAppointmentCreate(BaseModel):
     start_datetime: datetime
     services: List[AppointmentServiceCreate] = Field(default_factory=list)
     products: List[AppointmentProductCreate] = Field(default_factory=list)
+    tips: List[TipEntryInput] = Field(default_factory=list)
     payment_type: str = Field(..., description="Payment method: CASH, UPI, or CARD")
     payment_status: str = Field(default="PAID", description="PAID, PENDING, or PARTIALLY_PAID")
     paid_amount: Optional[float] = Field(default=None, ge=0, description="Required for PARTIALLY_PAID")
-    total_amount: float = Field(..., ge=0)
+    total_amount: Optional[float] = Field(default=None, ge=0)
     booking_source: str = Field(default="WALK_IN")
     notes: Optional[str] = None
     send_whatsapp: bool = Field(default=False, description="Send outbound WhatsApp message upon billing completion")
@@ -151,9 +153,9 @@ class FrontDeskAppointmentCreate(BaseModel):
         if not self.services and not self.products:
             raise ValueError("At least one service or product is required")
         if self.payment_status == "PARTIALLY_PAID":
-            if self.paid_amount is None:
+            if self.paid_amount is None or self.paid_amount <= 0:
                 raise ValueError("paid_amount is required when payment_status is PARTIALLY_PAID")
-            if self.paid_amount >= self.total_amount:
+            if self.total_amount is not None and self.paid_amount >= self.total_amount:
                 raise ValueError("paid_amount must be less than total_amount for PARTIALLY_PAID status")
         return self
 
@@ -266,6 +268,8 @@ class AppointmentResponse(BaseModel):
     booking_source: str
     services: List[AppointmentServiceResponse] = Field(default_factory=list)
     products: List[AppointmentProductResponse] = Field(default_factory=list)
+    tips: List[TipLineResponse] = Field(default_factory=list)
+    tip_amount: float = 0.0
     payment_type: Optional[str] = None
     payment_status: str = "PENDING"
     paid_amount: float = 0.0

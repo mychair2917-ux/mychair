@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 from beanie import PydanticObjectId
 from beanie.exceptions import CollectionWasNotInitialized
 from app.models.appointment import Appointment, ProductSnapshot, ServiceSnapshot
 from app.models.bill import Bill
 from app.models.billing import Invoice, Payment, PaymentHistoryEntry, build_payment_history_note
+from app.models.tip import TipLineItem
 from app.models.product import Product
 from app.models.salon import Salon
 from app.models.salon_product import SalonProduct
@@ -16,6 +18,7 @@ from app.models.user import User
 from app.repositories.appointment import AppointmentRepository
 from app.services.billing import BillingService
 from app.services.bill import BillService
+from app.services.tip import tip_service
 from app.services.whatsapp import WhatsAppService
 from app.utils.user_name import user_display_name
 from app.core.exceptions import (
@@ -101,6 +104,16 @@ class AppointmentService:
             "payment_type": appointment.payment_type,
             "payment_status": appointment.payment_status,
             "paid_amount": appointment.paid_amount,
+            "tip_amount": round(float(getattr(appointment, "tip_amount", 0.0) or 0.0), 2),
+            "tips": [
+                {
+                    "tip_id": getattr(t, "tip_id", None),
+                    "staff_id": t.staff_id,
+                    "staff_name": t.staff_name,
+                    "amount": round(float(t.amount or 0.0), 2),
+                }
+                for t in (getattr(appointment, "tips", None) or [])
+            ],
             "whatsapp_status": whatsapp_status,
             "services": [
                 {
@@ -135,6 +148,7 @@ class AppointmentService:
                 "subtotal": invoice.subtotal if invoice else appointment.total_price,
                 "tax_amount": invoice.tax_amount if invoice else 0.0,
                 "discount_amount": invoice.discount_amount if invoice else 0.0,
+                "tip_amount": getattr(invoice, "tip_amount", 0.0) if invoice else getattr(appointment, "tip_amount", 0.0),
                 "total_amount": invoice.total_amount if invoice else appointment.total_price,
                 "amount_paid": invoice.paid_amount if invoice else appointment.paid_amount,
                 "payments": [
@@ -426,10 +440,11 @@ class AppointmentService:
         payment_type: str,
         payment_status: str,
         paid_amount: Optional[float],
-        total_amount: float,
+        total_amount: Optional[float] = None,
         notes: Optional[str] = None,
         booking_source: str = "WALK_IN",
         appointment_id: Optional[str] = None,
+        tips: Optional[List[dict]] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
     ) -> Appointment:
@@ -666,16 +681,42 @@ class AppointmentService:
 
         end_dt = start_dt + timedelta(minutes=total_duration)
 
-        applied_lines_total = round(
-            sum(float(s.price) for s in service_snapshots)
-            + sum(float(p.price) * max(int(getattr(p, "quantity", 1) or 1), 1) for p in product_snapshots),
-            2,
+        validated_tips: List[Dict[str, Any]] = []
+        if tips:
+            validated_tips = await tip_service.validate_tip_entries(
+                salon_id=salon_id,
+                tenant_id=getattr(customer, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
+                tips_payload=tips,
+            )
+        tip_snapshots = [
+            TipLineItem(
+                tip_id=t.get("tip_id"),
+                staff_id=t["staff_id"],
+                staff_name=t["staff_name"],
+                amount=t["amount"],
+            )
+            for t in validated_tips
+        ]
+        tips_total = tip_service.compute_tips_total(validated_tips)
+
+        applied_lines_decimal = sum(
+            (Decimal(str(s.price)) for s in service_snapshots), Decimal("0.00")
+        ) + sum(
+            (
+                Decimal(str(p.price)) * Decimal(str(max(int(getattr(p, "quantity", 1) or 1), 1)))
+                for p in product_snapshots
+            ),
+            Decimal("0.00"),
         )
-        # When the client used the calculated total (sum of submitted line prices),
-        # prefer the membership-corrected applied total. Keep intentional total overrides.
-        effective_total_amount = float(total_amount)
-        if abs(effective_total_amount - submitted_lines_total) < 0.02:
-            effective_total_amount = applied_lines_total
+        applied_lines_total = float(
+            applied_lines_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        )
+        # Backend independently calculates and validates the authoritative grand total.
+        effective_total_amount = float(
+            (applied_lines_decimal + Decimal(str(tips_total))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
 
         # Compute effective paid amount based on payment status
         if payment_status == "PAID":
@@ -684,6 +725,12 @@ class AppointmentService:
             effective_paid = 0.0
         else:  # PARTIALLY_PAID
             effective_paid = float(paid_amount or 0.0)
+            if effective_paid <= 0:
+                raise ImmutableResourceException("paid_amount must be greater than 0 for partial payment")
+            if effective_paid >= effective_total_amount:
+                raise ImmutableResourceException(
+                    "paid_amount must be less than total_amount for PARTIALLY_PAID status"
+                )
 
         remaining_at_create = round(max(effective_total_amount - effective_paid, 0.0), 2)
         initial_history = PaymentHistoryEntry(
@@ -720,6 +767,8 @@ class AppointmentService:
             existing_appt.end_datetime = end_dt
             existing_appt.services = service_snapshots
             existing_appt.products = product_snapshots
+            existing_appt.tips = tip_snapshots
+            existing_appt.tip_amount = tips_total
             existing_appt.total_price = effective_total_amount
             existing_appt.status = "COMPLETED"
             existing_appt.notes = notes if notes is not None else existing_appt.notes
@@ -750,6 +799,8 @@ class AppointmentService:
                 "end_datetime": end_dt,
                 "services": service_snapshots,
                 "products": product_snapshots,
+                "tips": tip_snapshots,
+                "tip_amount": tips_total,
                 "total_price": effective_total_amount,
                 "status": "COMPLETED",
                 "booking_source": booking_source,
@@ -810,54 +861,9 @@ class AppointmentService:
         customer_name_str = customer.full_name.strip() if customer.full_name else ""
         customer_phone_str = customer.phone or ""
 
-        # Auto-generate/update Invoice (financial ledger record)
-        try:
-            if existing_appt:
-                await self.billing_service.update_invoice_from_appointment(
-                    appointment_id=str(appointment.id),
-                    salon_id=salon_id,
-                    salon_name=salon_name,
-                    salon_phone=salon_phone,
-                    salon_address=salon_address_str,
-                    customer_id=customer_id,
-                    customer_name=customer_name_str,
-                    customer_phone=customer_phone_str,
-                    services=service_payload,
-                    products=product_payload,
-                    payment_status=payment_status,
-                    payment_method=payment_type,
-                    total_amount=effective_total_amount,
-                    paid_amount=effective_paid,
-                    notes=appointment.notes,
-                    send_whatsapp=send_whatsapp,
-                    send_bill_pdf=send_bill_pdf,
-                )
-            else:
-                await self.billing_service.create_invoice_from_appointment(
-                    appointment_id=str(appointment.id),
-                    salon_id=salon_id,
-                    salon_name=salon_name,
-                    salon_phone=salon_phone,
-                    salon_address=salon_address_str,
-                    customer_id=customer_id,
-                    customer_name=customer_name_str,
-                    customer_phone=customer_phone_str,
-                    services=service_payload,
-                    products=product_payload,
-                    payment_status=payment_status,
-                    payment_method=payment_type,
-                    total_amount=effective_total_amount,
-                    paid_amount=effective_paid,
-                    notes=appointment.notes,
-                    send_whatsapp=send_whatsapp,
-                    send_bill_pdf=send_bill_pdf,
-                )
-        except Exception:
-            # Invoice creation failure must not block appointment creation
-            pass
-
         # Auto-generate/update Bill (customer-facing bill stored in bills collection)
-        created_invoice_id: Optional[str] = None
+        created_bill_id: Optional[str] = None
+        bill = None
         try:
             if existing_appt:
                 bill = await self.bill_service.update_bill_from_appointment(
@@ -876,6 +882,7 @@ class AppointmentService:
                     total_amount=effective_total_amount,
                     paid_amount=effective_paid,
                     notes=appointment.notes,
+                    tips=validated_tips,
                 )
             else:
                 bill = await self.bill_service.create_bill_from_appointment(
@@ -894,14 +901,72 @@ class AppointmentService:
                     total_amount=effective_total_amount,
                     paid_amount=effective_paid,
                     notes=appointment.notes,
+                    tips=validated_tips,
                 )
             if bill:
-                created_invoice_id = str(bill.id)
+                created_bill_id = str(bill.id)
         except Exception:
             # Bill creation failure must not block appointment creation
             pass
 
-        # Award reward points — isolated so any failure never blocks booking
+        # Auto-generate/update Invoice (financial ledger record)
+        created_invoice_id: Optional[str] = created_bill_id
+        try:
+            if existing_appt:
+                invoice = await self.billing_service.update_invoice_from_appointment(
+                    appointment_id=str(appointment.id),
+                    salon_id=salon_id,
+                    salon_name=salon_name,
+                    salon_phone=salon_phone,
+                    salon_address=salon_address_str,
+                    customer_id=customer_id,
+                    customer_name=customer_name_str,
+                    customer_phone=customer_phone_str,
+                    services=service_payload,
+                    products=product_payload,
+                    payment_status=payment_status,
+                    payment_method=payment_type,
+                    total_amount=effective_total_amount,
+                    paid_amount=effective_paid,
+                    notes=appointment.notes,
+                    tips=validated_tips,
+                    bill_id=created_bill_id,
+                    send_whatsapp=send_whatsapp,
+                    send_bill_pdf=send_bill_pdf,
+                )
+            else:
+                invoice = await self.billing_service.create_invoice_from_appointment(
+                    appointment_id=str(appointment.id),
+                    salon_id=salon_id,
+                    salon_name=salon_name,
+                    salon_phone=salon_phone,
+                    salon_address=salon_address_str,
+                    customer_id=customer_id,
+                    customer_name=customer_name_str,
+                    customer_phone=customer_phone_str,
+                    services=service_payload,
+                    products=product_payload,
+                    payment_status=payment_status,
+                    payment_method=payment_type,
+                    total_amount=effective_total_amount,
+                    paid_amount=effective_paid,
+                    notes=appointment.notes,
+                    tips=validated_tips,
+                    bill_id=created_bill_id,
+                    send_whatsapp=send_whatsapp,
+                    send_bill_pdf=send_bill_pdf,
+                )
+            if invoice and getattr(invoice, "tips", None):
+                appointment.tips = list(invoice.tips)
+                await appointment.save()
+                if bill:
+                    bill.tips = list(invoice.tips)
+                    await bill.save()
+        except Exception:
+            # Invoice creation failure must not block appointment creation
+            pass
+
+        # Award reward points — isolated so any failure never blocks booking (exclude tips from spend)
         try:
             effective_tenant_id = str(customer.tenant_id or "").strip() or salon_id
             from app.services.reward import RewardService
@@ -909,7 +974,7 @@ class AppointmentService:
             await reward_svc.award_points_for_invoice(
                 customer_id=customer_id,
                 invoice_id=created_invoice_id or "",
-                bill_amount=float(total_amount or 0),
+                bill_amount=float(applied_lines_total or 0),
                 tenant_id=effective_tenant_id,
             )
         except Exception:
@@ -928,9 +993,10 @@ class AppointmentService:
         payment_type: str,
         payment_status: str,
         paid_amount: Optional[float],
-        total_amount: float,
+        total_amount: Optional[float] = None,
         notes: Optional[str] = None,
         booking_source: str = "WALK_IN",
+        tips: Optional[List[dict]] = None,
     ) -> Appointment:
         appointment = await self.appointment_repo.get(appointment_id)
         if not appointment:
@@ -1201,14 +1267,47 @@ class AppointmentService:
             )
 
         end_dt = start_dt + timedelta(minutes=total_duration)
-        applied_lines_total = round(
-            sum(float(s.price) for s in service_snapshots)
-            + sum(float(p.price) * max(int(getattr(p, "quantity", 1) or 1), 1) for p in product_snapshots),
-            2,
+        if tips is not None:
+            existing_tip_staff_ids = {
+                t.staff_id for t in (getattr(appointment, "tips", None) or []) if getattr(t, "staff_id", None)
+            }
+            validated_tips: Optional[List[Dict[str, Any]]] = await tip_service.validate_tip_entries(
+                salon_id=effective_salon_id,
+                tenant_id=getattr(appointment, "tenant_id", None) or getattr(customer, "tenant_id", None) or effective_salon_id,
+                tips_payload=tips,
+                existing_staff_ids=existing_tip_staff_ids,
+            )
+            tip_snapshots = [
+                TipLineItem(
+                    tip_id=t.get("tip_id"),
+                    staff_id=t["staff_id"],
+                    staff_name=t["staff_name"],
+                    amount=t["amount"],
+                )
+                for t in validated_tips
+            ]
+            tips_total = tip_service.compute_tips_total(validated_tips)
+        else:
+            validated_tips = None
+            tip_snapshots = list(getattr(appointment, "tips", None) or [])
+            tips_total = tip_service.compute_tips_total(
+                [t.model_dump() if hasattr(t, "model_dump") else dict(t) for t in tip_snapshots]
+            )
+
+        applied_lines_decimal = sum(
+            (Decimal(str(s.price)) for s in service_snapshots), Decimal("0.00")
+        ) + sum(
+            (
+                Decimal(str(p.price)) * Decimal(str(max(int(getattr(p, "quantity", 1) or 1), 1)))
+                for p in product_snapshots
+            ),
+            Decimal("0.00"),
         )
-        effective_total_amount = float(total_amount)
-        if abs(effective_total_amount - submitted_lines_total) < 0.02:
-            effective_total_amount = applied_lines_total
+        effective_total_amount = float(
+            (applied_lines_decimal + Decimal(str(tips_total))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
 
         if payment_status == "PAID":
             effective_paid = effective_total_amount
@@ -1216,6 +1315,12 @@ class AppointmentService:
             effective_paid = 0.0
         else:
             effective_paid = float(paid_amount or 0.0)
+            if effective_paid <= 0:
+                raise ImmutableResourceException("paid_amount must be greater than 0 for partial payment")
+            if effective_paid >= effective_total_amount:
+                raise ImmutableResourceException(
+                    "paid_amount must be less than total_amount for PARTIALLY_PAID status"
+                )
 
         prev_total = float(getattr(appointment, "total_price", 0.0) or 0.0)
         prev_paid = float(getattr(appointment, "paid_amount", 0.0) or 0.0)
@@ -1243,6 +1348,8 @@ class AppointmentService:
         appointment.end_datetime = end_dt
         appointment.services = service_snapshots
         appointment.products = product_snapshots
+        appointment.tips = tip_snapshots
+        appointment.tip_amount = tips_total
         appointment.total_price = effective_total_amount
         appointment.payment_type = payment_type
         appointment.payment_status = payment_status
@@ -1380,7 +1487,7 @@ class AppointmentService:
                             pass
 
             try:
-                await self.billing_service.update_invoice_from_appointment(
+                updated_bill = await self.bill_service.update_bill_from_appointment(
                     appointment_id=str(appointment.id),
                     salon_id=effective_salon_id,
                     salon_name=salon_name,
@@ -1396,13 +1503,14 @@ class AppointmentService:
                     total_amount=effective_total_amount,
                     paid_amount=effective_paid,
                     notes=appointment.notes,
+                    tips=validated_tips,
                     session=session,
                 )
             except CollectionWasNotInitialized:
-                pass
+                updated_bill = None
 
             try:
-                await self.bill_service.update_bill_from_appointment(
+                updated_invoice = await self.billing_service.update_invoice_from_appointment(
                     appointment_id=str(appointment.id),
                     salon_id=effective_salon_id,
                     salon_name=salon_name,
@@ -1418,8 +1526,16 @@ class AppointmentService:
                     total_amount=effective_total_amount,
                     paid_amount=effective_paid,
                     notes=appointment.notes,
+                    tips=validated_tips,
+                    bill_id=str(updated_bill.id) if updated_bill else None,
                     session=session,
                 )
+                if updated_invoice and getattr(updated_invoice, "tips", None) is not None:
+                    appointment.tips = list(updated_invoice.tips)
+                    await appointment.save(**sk)
+                    if updated_bill:
+                        updated_bill.tips = list(updated_invoice.tips)
+                        await updated_bill.save(**sk)
             except CollectionWasNotInitialized:
                 pass
 
@@ -1450,6 +1566,20 @@ class AppointmentService:
                     )
                 except Exception:
                     pass
+            try:
+                invoice = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
+                if invoice:
+                    if invoice.status != "VOIDED":
+                        invoice.status = "VOIDED"
+                        await invoice.save()
+                    await tip_service.reconcile_invoice_tip_collections(
+                        invoice=invoice,
+                        appointment_status="CANCELLED",
+                        actor_id=user_id,
+                        reason=reason or "Appointment cancelled",
+                    )
+            except Exception:
+                pass
 
         return appointment
 
@@ -1622,5 +1752,15 @@ class AppointmentService:
                     payment_date=now_utc(),
                 )
                 await payment.insert()
+
+            try:
+                await tip_service.reconcile_invoice_tip_collections(
+                    invoice=invoice,
+                    appointment_status=appointment.status,
+                    actor_id=tenant_context.get_user_id(),
+                    reason=history_note,
+                )
+            except CollectionWasNotInitialized:
+                pass
 
         return appointment

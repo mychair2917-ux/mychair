@@ -124,7 +124,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body,
       }),
-      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard'],
+      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard', 'Tips'],
     }),
     updateFrontDeskAppointment: builder.mutation<
       ApiResponse<AppointmentListItem>,
@@ -143,6 +143,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         'Notifications',
         'CustomerAnalytics',
         'Customers',
+        'Tips',
       ],
     }),
     updateAppointmentPayment: builder.mutation<
@@ -154,7 +155,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.PUT,
         body,
       }),
-      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard'],
+      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard', 'Tips'],
     }),
     listAppointments: builder.query<ApiResponse<PaginatedAppointmentData>, AppointmentListParams>({
       query: (params) => {

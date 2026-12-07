@@ -123,6 +123,8 @@ export interface AppointmentListItem {
   whatsapp_status?: 'sent' | 'failed' | 'pending' | string;
   services: AppointmentServiceSnapshot[];
   products: AppointmentProductSnapshot[];
+  tips?: AppointmentTipSnapshot[];
+  tip_amount?: number;
   all_services?: AppointmentServiceSnapshot[];
   all_products?: AppointmentProductSnapshot[];
   billing_details?: AppointmentBillingDetails;
@@ -158,6 +160,22 @@ export interface AppointmentProductRequest {
   quantity?: number;
 }
 
+export interface AppointmentTipRequest {
+  tip_id?: string;
+  staff_id: string;
+  staff_name?: string;
+  amount: number;
+  notes?: string;
+}
+
+export interface AppointmentTipSnapshot {
+  tip_id?: string | null;
+  staff_id: string;
+  staff_name: string;
+  amount: number;
+  notes?: string | null;
+}
+
 export interface CreateFrontDeskAppointmentRequest {
   salon_id: string;
   customer_id: string;
@@ -165,6 +183,7 @@ export interface CreateFrontDeskAppointmentRequest {
   start_datetime: string;
   services: AppointmentServiceRequest[];
   products?: AppointmentProductRequest[];
+  tips?: AppointmentTipRequest[];
   payment_type: string;
   payment_status: string;
   paid_amount?: number;

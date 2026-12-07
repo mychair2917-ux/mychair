@@ -98,6 +98,14 @@ export const API_PATHS = {
     BULK_SUMMARY: (id: string) => `/billing/bulk-upload/batches/${id}/summary`,
     BULK_GENERATED_CLIENT_IDS: (id: string) => `/billing/bulk-upload/batches/${id}/generated-client-ids`,
     BULK_EDIT_ROW: (batchId: string, excelRow: number) => `/billing/bulk-upload/batches/${batchId}/rows/${excelRow}`,
+    TIPS_SUMMARY: '/billing/tips/summary',
+    TIPS_STAFF_SUMMARY: '/billing/tips/staff-summary',
+    TIPS_LEDGER: '/billing/tips/ledger',
+    TIPS_BY_INVOICE: (invoiceId: string) => `/billing/tips/invoices/${invoiceId}`,
+    TIPS_INVOICE_UPDATE: (invoiceId: string) => `/billing/invoices/${invoiceId}/tips`,
+    TIPS_PAYOUTS: '/billing/tips/payouts',
+    TIPS_ADJUSTMENTS: '/billing/tips/adjustments',
+    TIPS_ADJUSTMENT_SETTLE: (id: string) => `/billing/tips/adjustments/${id}/settle`,
   },
   EXPENSES: {
     LIST: '/expenses',
@@ -129,6 +137,7 @@ export const API_PATHS = {
     ACTIVITY: '/my-earnings/activity',
     SALON_REPORT: '/my-earnings/salon/report',
     SALON_TRANSACTIONS: '/my-earnings/salon/transactions',
+    TIPS: '/my-earnings/tips',
   },
   ATTENDANCE: {
     SUMMARY: '/attendance/summary',

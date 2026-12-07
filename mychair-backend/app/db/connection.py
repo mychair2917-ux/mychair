@@ -67,6 +67,7 @@ from app.models.whatsapp_platform import (
 )
 from app.models.bulk_billing import BulkBillingBatch
 from app.models.feature_lock import FeatureLockConfig
+from app.models.tip import StaffTip, TipAdjustment, TipPayout
 
 logger = logging.getLogger("db")
 
@@ -136,6 +137,9 @@ BEANIE_MODELS = [
     WhatsAppMessageAttempt,
     WhatsAppConversationThread,
     FeatureLockConfig,
+    StaffTip,
+    TipPayout,
+    TipAdjustment,
 ]
 
 _mongo_client: Optional[AsyncIOMotorClient] = None

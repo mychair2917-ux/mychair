@@ -287,3 +287,64 @@ export interface SalonTransactionsResponse {
   period_end: string;
   range_label: string;
 }
+
+export interface MyTipsReportResponse {
+  summary: {
+    total_tips_earned: number;
+    total_tips_collected: number;
+    total_tips_payable: number;
+    total_tips_paid: number;
+    pending_staff_payouts: number;
+    net_pending_payout: number;
+    total_refunded: number;
+    total_recovery_due: number;
+    transaction_count: number;
+  };
+  ledger: {
+    items: Array<{
+      id: string;
+      invoice_id: string;
+      invoice_number?: string | null;
+      client_name?: string | null;
+      staff_name: string;
+      tip_amount: number;
+      collected_amount: number;
+      paid_out_amount: number;
+      remaining_payable: number;
+      overpaid_recovery_balance: number;
+      collection_status: string;
+      payout_status: string;
+      invoice_date?: string | null;
+      collection_date?: string | null;
+    }>;
+    total: number;
+    page: number;
+    limit: number;
+    pages: number;
+  };
+  payouts: {
+    items: Array<{
+      id: string;
+      payout_reference?: string;
+      payout_amount: number;
+      recovery_deducted?: number;
+      payment_method: string;
+      payment_date: string;
+      transaction_reference?: string | null;
+      notes?: string | null;
+    }>;
+    total: number;
+  };
+  adjustments: {
+    items: Array<{
+      id: string;
+      invoice_number?: string | null;
+      amount: number;
+      remaining_adjustment?: number;
+      reason: string;
+      status: string;
+      created_at?: string | null;
+    }>;
+    total: number;
+  };
+}

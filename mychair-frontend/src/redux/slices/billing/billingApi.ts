@@ -9,6 +9,16 @@ import {
   EditBulkRowPayload,
   PaginatedBillData,
   PaginatedBulkBatches,
+  PaginatedTipAdjustments,
+  PaginatedTipLedger,
+  PaginatedTipPayouts,
+  RecordTipPayoutPayload,
+  StaffTipRecord,
+  StaffTipSummaryRow,
+  TipAdjustmentRecord,
+  TipPayoutRecord,
+  TipQueryParams,
+  TipSummary,
 } from './Types';
 
 export const billingApi = baseApi.injectEndpoints({
@@ -166,6 +176,78 @@ export const billingApi = baseApi.injectEndpoints({
         body: data,
       }),
     }),
+    getTipsSummary: builder.query<ApiResponse<TipSummary>, TipQueryParams | void>({
+      query: (params) => ({
+        url: API_PATHS.BILLING.TIPS_SUMMARY,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['Tips'],
+    }),
+    getStaffTipsSummary: builder.query<ApiResponse<StaffTipSummaryRow[]>, TipQueryParams | void>({
+      query: (params) => ({
+        url: API_PATHS.BILLING.TIPS_STAFF_SUMMARY,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['Tips', 'TipPayouts'],
+    }),
+    listTipsLedger: builder.query<ApiResponse<PaginatedTipLedger>, TipQueryParams | void>({
+      query: (params) => ({
+        url: API_PATHS.BILLING.TIPS_LEDGER,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['Tips', 'TipPayouts'],
+    }),
+    getInvoiceTips: builder.query<
+      ApiResponse<{ invoice_id: string; items: StaffTipRecord[]; adjustments: TipAdjustmentRecord[] }>,
+      string
+    >({
+      query: (invoiceId) => ({
+        url: API_PATHS.BILLING.TIPS_BY_INVOICE(invoiceId),
+        method: HTTP_METHODS.GET,
+      }),
+      providesTags: ['Tips'],
+    }),
+    recordTipPayout: builder.mutation<ApiResponse<TipPayoutRecord>, RecordTipPayoutPayload>({
+      query: (body) => ({
+        url: API_PATHS.BILLING.TIPS_PAYOUTS,
+        method: HTTP_METHODS.POST,
+        body,
+      }),
+      invalidatesTags: ['Tips', 'TipPayouts', 'MyEarnings'],
+    }),
+    listTipPayouts: builder.query<ApiResponse<PaginatedTipPayouts>, TipQueryParams | void>({
+      query: (params) => ({
+        url: API_PATHS.BILLING.TIPS_PAYOUTS,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['TipPayouts'],
+    }),
+    listTipAdjustments: builder.query<
+      ApiResponse<PaginatedTipAdjustments>,
+      { salon_id?: string; staff_id?: string; status?: string; page?: number; limit?: number } | void
+    >({
+      query: (params) => ({
+        url: API_PATHS.BILLING.TIPS_ADJUSTMENTS,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['Tips', 'TipPayouts'],
+    }),
+    settleTipAdjustment: builder.mutation<
+      ApiResponse<TipAdjustmentRecord>,
+      { adjustmentId: string; settlement_note?: string }
+    >({
+      query: ({ adjustmentId, settlement_note }) => ({
+        url: API_PATHS.BILLING.TIPS_ADJUSTMENT_SETTLE(adjustmentId),
+        method: HTTP_METHODS.POST,
+        body: settlement_note ? { settlement_note } : {},
+      }),
+      invalidatesTags: ['Tips', 'TipPayouts', 'MyEarnings'],
+    }),
   }),
 });
 
@@ -185,6 +267,14 @@ export const {
   useLazyDownloadBatchSummaryQuery,
   useLazyDownloadGeneratedClientIdsQuery,
   useEditBulkRowMutation,
+  useGetTipsSummaryQuery,
+  useGetStaffTipsSummaryQuery,
+  useListTipsLedgerQuery,
+  useGetInvoiceTipsQuery,
+  useRecordTipPayoutMutation,
+  useListTipPayoutsQuery,
+  useListTipAdjustmentsQuery,
+  useSettleTipAdjustmentMutation,
 } = billingApi;
 
 

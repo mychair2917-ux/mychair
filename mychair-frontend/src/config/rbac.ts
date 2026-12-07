@@ -268,6 +268,7 @@ function financeChildren(
 ): SidebarNavChild[] {
   const items: { name: string; key: string; segment: string }[] = [
     { name: 'History and Billing', key: BILLING_PERMISSION_KEYS.BILLS, segment: 'bills' },
+    { name: 'Staff Tips', key: BILLING_PERMISSION_KEYS.BILLS, segment: 'tips' },
     { name: 'Payroll', key: BILLING_PERMISSION_KEYS.PAYROLL, segment: 'payroll' },
     { name: 'Expenses', key: BILLING_PERMISSION_KEYS.EXPENSES, segment: 'expenses' },
   ];

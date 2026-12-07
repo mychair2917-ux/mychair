@@ -32,14 +32,18 @@ export interface BillListItem {
   subtotal: number;
   tax_amount: number;
   discount_amount: number;
+  tip_amount?: number;
   total_amount: number;
   paid_amount: number;
   remaining_amount: number;
   services_summary: string;
   products_summary: string;
+  tips_summary?: string;
+  total_tips?: number;
   items_summary: string;
   staff_summary: string;
   items: BillItem[];
+  tips?: TipLineItem[];
   created_at?: string | null;
   finalized_at?: string | null;
   whatsapp_status?: 'sent' | 'failed' | 'pending' | string;
@@ -135,11 +139,177 @@ export interface BillEntityDetail {
   notes?: string | null;
 }
 
+export interface TipLineItem {
+  tip_id?: string | null;
+  staff_id: string;
+  staff_name: string;
+  amount: number;
+  notes?: string | null;
+}
+
+export interface StaffTipRecord {
+  id: string;
+  salon_id: string;
+  invoice_id: string;
+  invoice_number?: string | null;
+  appointment_id?: string | null;
+  bill_id?: string | null;
+  client_id?: string | null;
+  client_name?: string | null;
+  client_phone?: string | null;
+  staff_id: string;
+  staff_name: string;
+  tip_amount: number;
+  collected_amount: number;
+  refunded_amount: number;
+  paid_out_amount: number;
+  remaining_payable: number;
+  overpaid_recovery_balance: number;
+  collection_status:
+    | 'PENDING'
+    | 'PARTIALLY_COLLECTED'
+    | 'COLLECTED'
+    | 'PARTIALLY_REFUNDED'
+    | 'REFUNDED'
+    | 'CANCELLED'
+    | string;
+  payout_status: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'RECOVERABLE' | 'CANCELLED' | string;
+  collection_date?: string | null;
+  invoice_date?: string | null;
+  reversal_reason?: string | null;
+  is_cancelled?: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface TipSummary {
+  total_tips_earned: number;
+  total_tips_collected: number;
+  total_tips_payable: number;
+  total_tips_paid: number;
+  pending_staff_payouts: number;
+  net_pending_payout: number;
+  total_refunded: number;
+  total_recovery_due: number;
+  transaction_count: number;
+}
+
+export interface StaffTipSummaryRow {
+  staff_id: string;
+  staff_name: string;
+  transaction_count: number;
+  total_tips_earned: number;
+  total_tips_collected: number;
+  total_tips_paid: number;
+  pending_payout: number;
+  recovery_due: number;
+  net_eligible_payout: number;
+  refunded_amount: number;
+}
+
+export interface TipPayoutAllocation {
+  tip_id: string;
+  invoice_id: string;
+  invoice_number?: string | null;
+  allocated_amount: number;
+}
+
+export interface TipPayoutRecord {
+  id: string;
+  payout_reference?: string;
+  salon_id: string;
+  staff_id: string;
+  staff_name: string;
+  recovery_deducted?: number;
+  payout_amount: number;
+  payment_method: string;
+  payment_date: string;
+  transaction_reference?: string | null;
+  notes?: string | null;
+  status: string;
+  performed_by?: string | null;
+  performed_by_name?: string | null;
+  allocations: TipPayoutAllocation[];
+  created_at?: string | null;
+}
+
+export interface TipAdjustmentRecord {
+  id: string;
+  salon_id: string;
+  invoice_id: string;
+  invoice_number?: string | null;
+  tip_id: string;
+  staff_id: string;
+  staff_name: string;
+  adjustment_type: string;
+  amount: number;
+  remaining_adjustment?: number;
+  reason: string;
+  status: 'OPEN' | 'SETTLED' | string;
+  settled_at?: string | null;
+  settlement_note?: string | null;
+  created_at?: string | null;
+}
+
+export interface TipQueryParams {
+  salon_id?: string;
+  staff_id?: string;
+  collection_status?: string;
+  payout_status?: string;
+  period?: string;
+  startDate?: string;
+  endDate?: string;
+  month?: number;
+  year?: number;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface PaginatedTipLedger {
+  items: StaffTipRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+  summary: TipSummary;
+}
+
+export interface PaginatedTipPayouts {
+  items: TipPayoutRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+export interface PaginatedTipAdjustments {
+  items: TipAdjustmentRecord[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+export interface RecordTipPayoutPayload {
+  salon_id?: string;
+  staff_id: string;
+  payout_amount: number;
+  payment_method: string;
+  payment_date: string;
+  transaction_reference?: string;
+  notes?: string;
+  idempotency_key?: string;
+  tip_ids?: string[];
+}
+
 export interface BillDetail extends BillListItem {
   customer: BillEntityDetail;
   salon: BillEntityDetail;
   services: BillLineDetail[];
   products: BillLineDetail[];
+  tips: TipLineItem[];
+  tip_amount: number;
   tax_breakdown: BillTaxBreakdown[];
   payments: BillPaymentDetail[];
   payment_history?: BillPaymentHistoryEntry[];

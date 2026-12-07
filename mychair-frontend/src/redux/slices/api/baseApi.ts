@@ -187,6 +187,8 @@ export const baseApi = createApi({
     'WhatsAppConversations',
     'WhatsAppAdmin',
     'FeatureLock',
+    'Tips',
+    'TipPayouts',
   ],
   baseQuery: baseQueryWithAuthHandling,
   endpoints: (builder) => ({

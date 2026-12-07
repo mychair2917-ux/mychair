@@ -3,6 +3,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import Field, BaseModel
 from app.models.base import BaseTenantDocument
 from app.models.billing import PaymentHistoryEntry
+from app.models.tip import TipLineItem
 from app.utils.timezone import now_utc
 
 class ServiceSnapshot(BaseModel):
@@ -64,6 +65,8 @@ class Appointment(BaseTenantDocument):
     # Snapshotted services list
     services: List[ServiceSnapshot] = Field(default_factory=list)
     products: List[ProductSnapshot] = Field(default_factory=list)
+    tips: List[TipLineItem] = Field(default_factory=list)
+    tip_amount: float = Field(default=0.0, ge=0.0)
     total_price: float = Field(default=0.0)
     
     # State management

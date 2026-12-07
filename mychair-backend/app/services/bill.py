@@ -1,6 +1,8 @@
 from typing import List, Dict, Any, Optional
 from app.models.bill import Bill, BillItem
 from app.models.billing import PaymentHistoryEntry, build_payment_history_note
+from app.models.tip import TipLineItem
+from app.services.tip import tip_service
 from app.utils.timezone import now_utc
 
 
@@ -31,6 +33,7 @@ class BillService:
         total_amount: float,
         paid_amount: float,
         notes: Optional[str] = None,
+        tips: Optional[List[Dict[str, Any]]] = None,
         session: Any = None,
     ) -> Bill:
         """
@@ -58,6 +61,8 @@ class BillService:
                     total_amount=total_amount,
                     paid_amount=paid_amount,
                     notes=notes,
+                    tips=tips,
+                    session=session,
                 )
 
         items: List[BillItem] = []
@@ -127,7 +132,17 @@ class BillService:
                 line_total=line_total,
             ))
 
-        computed_total = total_amount if total_amount > 0 else round(subtotal - discount_amount + tax_amount, 2)
+        tip_amount = tip_service.compute_tips_total(tips or [])
+        tip_snapshots = [
+            TipLineItem(
+                tip_id=t.get("tip_id"),
+                staff_id=t["staff_id"],
+                staff_name=t.get("staff_name") or "Staff",
+                amount=float(t["amount"]),
+            )
+            for t in (tips or [])
+        ]
+        computed_total = total_amount if total_amount > 0 else round(subtotal - discount_amount + tax_amount + tip_amount, 2)
 
         # Resolve paid/remaining amounts based on payment status
         if payment_status == "PAID":
@@ -174,9 +189,11 @@ class BillService:
             notes=notes,
             category="APPOINTMENT",
             items=items,
+            tips=tip_snapshots,
             subtotal=round(subtotal, 2),
             tax_amount=round(tax_amount, 2),
             discount_amount=round(discount_amount, 2),
+            tip_amount=round(tip_amount, 2),
             total_amount=computed_total,
             paid_amount=round(effective_paid, 2),
             remaining_amount=remaining,
@@ -206,6 +223,7 @@ class BillService:
         total_amount: float,
         paid_amount: float,
         notes: Optional[str] = None,
+        tips: Optional[List[Dict[str, Any]]] = None,
         session: Any = None,
     ) -> Optional[Bill]:
         """
@@ -234,6 +252,7 @@ class BillService:
                 total_amount=total_amount,
                 paid_amount=paid_amount,
                 notes=notes,
+                tips=tips,
                 session=session,
             )
 
@@ -306,10 +325,15 @@ class BillService:
                 )
             )
 
+        effective_tip_amount = (
+            tip_service.compute_tips_total(tips)
+            if tips is not None
+            else float(getattr(bill, "tip_amount", 0.0) or 0.0)
+        )
         computed_total = (
             float(total_amount)
             if total_amount is not None and float(total_amount) >= 0
-            else round(subtotal - discount_amount + tax_amount, 2)
+            else round(subtotal - discount_amount + tax_amount + effective_tip_amount, 2)
         )
 
         if payment_status == "PAID":
@@ -341,6 +365,17 @@ class BillService:
         bill.subtotal = round(subtotal, 2)
         bill.tax_amount = round(tax_amount, 2)
         bill.discount_amount = round(discount_amount, 2)
+        if tips is not None:
+            bill.tip_amount = round(effective_tip_amount, 2)
+            bill.tips = [
+                TipLineItem(
+                    tip_id=t.get("tip_id"),
+                    staff_id=t["staff_id"],
+                    staff_name=t.get("staff_name") or "Staff",
+                    amount=float(t["amount"]),
+                )
+                for t in tips
+            ]
         bill.total_amount = round(computed_total, 2)
         bill.paid_amount = round(effective_paid, 2)
         bill.remaining_amount = remaining

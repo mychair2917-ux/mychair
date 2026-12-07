@@ -315,6 +315,9 @@ export function resolveRouteFeatureKey(pathname: string, moduleKey?: ModuleKey):
   if (cleanPath.includes(`/${ROUTE_PATHS.BILLING_FINANCE}/bills`)) {
     return 'billing_bills';
   }
+  if (cleanPath.includes(`/${ROUTE_PATHS.BILLING_FINANCE}/tips`)) {
+    return 'billing_bills';
+  }
   if (cleanPath.includes(`/${ROUTE_PATHS.BILLING_FINANCE}/payroll`)) {
     return 'billing_payroll';
   }

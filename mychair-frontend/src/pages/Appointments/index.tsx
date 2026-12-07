@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ClipboardList,
   Download,
+  Eye,
   Pencil,
   Plus,
   ReceiptText,
@@ -17,6 +18,7 @@ import {
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import BulkBillingModal from '../../components/billing/BulkBillingModal';
+import InvoiceDetailModal from '../../components/billing/InvoiceDetailModal';
 import PaymentMethodBadge from '../../components/billing/PaymentMethodBadge';
 import { formatCurrency } from '../../utils/currency';
 import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
@@ -46,6 +48,7 @@ import {
   useUpdateAppointmentPaymentMutation,
 } from '../../redux/slices/appointments/appointmentsApi';
 import { useLazyGetBillDetailQuery } from '../../redux/slices/billing/billingApi';
+import type { BillDetail } from '../../redux/slices/billing/Types';
 import {
   AppointmentClient,
   AppointmentListItem,
@@ -95,6 +98,15 @@ type ProductRow = {
   price: string;
   quantity: string;
   _prefillProductName?: string;
+  _prefillStaffUserId?: string;
+  _prefillStaffName?: string;
+};
+
+type TipRow = {
+  id: string;
+  tip_id?: string;
+  staff_id: string;
+  amount: string;
   _prefillStaffUserId?: string;
   _prefillStaffName?: string;
 };
@@ -164,6 +176,14 @@ function createProductRow(): ProductRow {
   };
 }
 
+function createTipRow(staffId: string = ''): TipRow {
+  return {
+    id: crypto.randomUUID(),
+    staff_id: staffId,
+    amount: '',
+  };
+}
+
 function canManageMembership(role: string | undefined): boolean {
   const normalized = normalizeRole(role);
   return (
@@ -221,6 +241,19 @@ function isProductRowComplete(row: ProductRow): boolean {
   return Boolean(
     row.salon_product_id && row.staff_id && hasValidPrice(row.price) && hasValidQuantity(row.quantity)
   );
+}
+
+function isTipRowBlank(row: TipRow): boolean {
+  return !row.staff_id && row.amount.trim() === '';
+}
+
+function hasValidTipAmount(value: string): boolean {
+  const num = Number(value);
+  return value.trim() !== '' && Number.isFinite(num) && num > 0;
+}
+
+function isTipRowComplete(row: TipRow): boolean {
+  return Boolean(row.staff_id && hasValidTipAmount(row.amount));
 }
 
 function productLineTotal(unitPrice: string | number, quantity: string | number): number {
@@ -530,6 +563,8 @@ const AppointmentListTab: React.FC<{
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [downloadingBillId, setDownloadingBillId] = useState<string | null>(null);
+  const [viewingInvoiceId, setViewingInvoiceId] = useState<string | null>(null);
+  const [viewingInvoiceDetail, setViewingInvoiceDetail] = useState<BillDetail | null>(null);
   const [updatingAppointment, setUpdatingAppointment] = useState<AppointmentListItem | null>(null);
   const [editingAppointment, setEditingAppointment] = useState<AppointmentListItem | null>(null);
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(highlightAppointmentId);
@@ -834,6 +869,11 @@ const AppointmentListTab: React.FC<{
                     <td className="px-3 py-3 whitespace-nowrap">
                       <div>
                         <p className="font-medium text-gray-900">{formatCurrency(appt.total_price)}</p>
+                        {Number(appt.tip_amount || 0) > 0 && (
+                          <p className="text-[11px] font-medium text-amber-700">
+                            Incl. Tip {formatCurrency(Number(appt.tip_amount || 0))}
+                          </p>
+                        )}
                         {canUpdatePaymentStatus(appt.payment_status) && (
                           <p className="text-xs text-gray-500">
                             Paid {formatCurrency(appt.paid_amount || 0)}
@@ -842,48 +882,86 @@ const AppointmentListTab: React.FC<{
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="!px-2 !py-1 text-xs"
-                        title={appt.payment_status === 'PENDING' ? 'No bill yet' : 'Download bill'}
-                        disabled={downloadingBillId === rowKey}
-                        onClick={async () => {
-                          if (appt.payment_status === 'PENDING') {
-                            showToast('warning', 'No bill available — payment is still pending.');
-                            return;
-                          }
-                          setDownloadingBillId(rowKey);
-                          try {
-                            const listRes = await fetchBillByAppointment({
-                              salon_id: salonId,
-                              appointment_id: appt.id,
-                            }).unwrap();
-                            if (!listRes.data) {
-                              showToast('warning', 'No bill found for this appointment.');
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="!px-2 !py-1 text-xs"
+                          title={appt.payment_status === 'PENDING' ? 'No invoice yet' : 'View invoice'}
+                          disabled={viewingInvoiceId === rowKey}
+                          onClick={async () => {
+                            if (appt.payment_status === 'PENDING') {
+                              showToast('warning', 'No invoice available — payment is still pending.');
                               return;
                             }
-                            const detailRes = await fetchBillDetail(listRes.data.id).unwrap();
-                            if (detailRes.data) {
-                              downloadInvoicePDF(detailRes.data);
-                            } else {
-                              downloadInvoicePDF(listRes.data);
+                            setViewingInvoiceId(rowKey);
+                            try {
+                              const listRes = await fetchBillByAppointment({
+                                salon_id: salonId,
+                                appointment_id: appt.id,
+                              }).unwrap();
+                              if (!listRes.data) {
+                                showToast('warning', 'No invoice found for this appointment.');
+                                return;
+                              }
+                              const detailRes = await fetchBillDetail(listRes.data.id).unwrap();
+                              if (detailRes.data) {
+                                setViewingInvoiceDetail(detailRes.data);
+                              } else {
+                                showToast('warning', 'Invoice detail unavailable.');
+                              }
+                            } catch {
+                              showToast('error', 'Failed to fetch invoice. Please try again.');
+                            } finally {
+                              setViewingInvoiceId(null);
                             }
-                          } catch {
-                            showToast('error', 'Failed to fetch bill. Please try again.');
-                          } finally {
-                            setDownloadingBillId(null);
-                          }
-                        }}
-                      >
-                        {downloadingBillId === rowKey ? (
-                          <span className="text-xs text-gray-400">…</span>
-                        ) : appt.payment_status === 'PENDING' ? (
-                          <ReceiptText className="h-4 w-4 text-gray-300" />
-                        ) : (
-                          <Download className="h-4 w-4 text-[var(--color-brand-gold)]" />
-                        )}
-                      </Button>
+                          }}
+                        >
+                          <Eye className="h-4 w-4 text-gray-600" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="!px-2 !py-1 text-xs"
+                          title={appt.payment_status === 'PENDING' ? 'No bill yet' : 'Download bill'}
+                          disabled={downloadingBillId === rowKey}
+                          onClick={async () => {
+                            if (appt.payment_status === 'PENDING') {
+                              showToast('warning', 'No bill available — payment is still pending.');
+                              return;
+                            }
+                            setDownloadingBillId(rowKey);
+                            try {
+                              const listRes = await fetchBillByAppointment({
+                                salon_id: salonId,
+                                appointment_id: appt.id,
+                              }).unwrap();
+                              if (!listRes.data) {
+                                showToast('warning', 'No bill found for this appointment.');
+                                return;
+                              }
+                              const detailRes = await fetchBillDetail(listRes.data.id).unwrap();
+                              if (detailRes.data) {
+                                downloadInvoicePDF(detailRes.data);
+                              } else {
+                                downloadInvoicePDF(listRes.data);
+                              }
+                            } catch {
+                              showToast('error', 'Failed to fetch bill. Please try again.');
+                            } finally {
+                              setDownloadingBillId(null);
+                            }
+                          }}
+                        >
+                          {downloadingBillId === rowKey ? (
+                            <span className="text-xs text-gray-400">…</span>
+                          ) : appt.payment_status === 'PENDING' ? (
+                            <ReceiptText className="h-4 w-4 text-gray-300" />
+                          ) : (
+                            <Download className="h-4 w-4 text-[var(--color-brand-gold)]" />
+                          )}
+                        </Button>
+                      </div>
                     </td>
                     <td className="px-3 py-3 text-right">
                       {canEdit ? (
@@ -992,6 +1070,12 @@ const AppointmentListTab: React.FC<{
           refetch();
         }}
       />
+      {viewingInvoiceDetail && (
+        <InvoiceDetailModal
+          detail={viewingInvoiceDetail}
+          onClose={() => setViewingInvoiceDetail(null)}
+        />
+      )}
     </div >
   );
 };
@@ -1050,8 +1134,10 @@ const Appointments: React.FC = () => {
   const [clientPhoneError, setClientPhoneError] = useState('');
   const [serviceRows, setServiceRows] = useState<ServiceRow[]>([createRow()]);
   const [productRows, setProductRows] = useState<ProductRow[]>([]);
+  const [tipRows, setTipRows] = useState<TipRow[]>([]);
   const [invalidServiceRowIds, setInvalidServiceRowIds] = useState<string[]>([]);
   const [invalidProductRowIds, setInvalidProductRowIds] = useState<string[]>([]);
+  const [invalidTipRowIds, setInvalidTipRowIds] = useState<string[]>([]);
   const [paymentMethod, setPaymentMethod] = useState('');
   const [paymentStatus, setPaymentStatus] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
@@ -1303,6 +1389,22 @@ const Appointments: React.FC = () => {
         ]);
       }
       setProductRows(mappedProducts);
+      const apptTips = ('tips' in appt && Array.isArray(appt.tips) ? appt.tips : []) as Array<{
+        tip_id?: string | null;
+        staff_id?: string;
+        staff_name?: string;
+        amount?: number;
+      }>;
+      setTipRows(
+        apptTips.map((tip) => ({
+          id: crypto.randomUUID(),
+          tip_id: tip.tip_id || undefined,
+          staff_id: findMatchingStaffId(staff, undefined, tip.staff_id, tip.staff_name),
+          amount: tip.amount != null ? String(tip.amount) : '',
+          _prefillStaffName: tip.staff_name || undefined,
+        }))
+      );
+      setInvalidTipRowIds([]);
 
       if (options.syncUrl) {
         setSearchParams(
@@ -1343,6 +1445,7 @@ const Appointments: React.FC = () => {
     setShowDropdown(false);
     setServiceRows([createRow()]);
     setProductRows([]);
+    setTipRows([]);
     setTotalAmount('');
     setPaidAmount('');
     setPaymentMethod('');
@@ -1351,6 +1454,7 @@ const Appointments: React.FC = () => {
     setNotes('');
     setInvalidServiceRowIds([]);
     setInvalidProductRowIds([]);
+    setInvalidTipRowIds([]);
     clearAppointmentQueryAndState();
   }, [clearAppointmentQueryAndState, defaultStart]);
 
@@ -1546,6 +1650,27 @@ const Appointments: React.FC = () => {
       });
       return changed ? next : prev;
     });
+
+    setTipRows((prev) => {
+      let changed = false;
+      const next = prev.map((row) => {
+        const isValidStaff = row.staff_id && staff.some((m) => m.id === row.staff_id);
+        if (isValidStaff) return row;
+        if (!row._prefillStaffUserId && !row._prefillStaffName && !row.staff_id) return row;
+        const matchedId = findMatchingStaffId(
+          staff,
+          row._prefillStaffUserId,
+          row.staff_id,
+          row._prefillStaffName
+        );
+        if (!matchedId || !staff.some((m) => m.id === matchedId) || matchedId === row.staff_id) {
+          return row;
+        }
+        changed = true;
+        return { ...row, staff_id: matchedId };
+      });
+      return changed ? next : prev;
+    });
   }, [staff]);
 
   const handleGenerateClientFormId = async () => {
@@ -1661,6 +1786,8 @@ const Appointments: React.FC = () => {
   const staffOptions = staff.map((member) => ({ value: member.id, label: member.name }));
 
   const summaryBreakdown = useMemo(() => {
+    let servicesSubtotal = 0;
+    let productsSubtotal = 0;
     let originalSubtotal = 0;
     let membershipDiscount = 0;
 
@@ -1668,7 +1795,9 @@ const Appointments: React.FC = () => {
       const item = services.find((service) => service.salon_service_id === row.salon_service_id);
       if (!item) {
         if (row.price !== '' && Number.isFinite(Number(row.price))) {
-          originalSubtotal += Number(row.price);
+          const val = Number(row.price);
+          originalSubtotal += val;
+          servicesSubtotal += val;
         }
         return;
       }
@@ -1684,8 +1813,10 @@ const Appointments: React.FC = () => {
       if (hasMemberDiscount) {
         originalSubtotal += normalPrice;
         membershipDiscount += (normalPrice - item.member_price!);
+        servicesSubtotal += appliedPrice;
       } else {
         originalSubtotal += appliedPrice;
+        servicesSubtotal += appliedPrice;
       }
     });
 
@@ -1694,18 +1825,33 @@ const Appointments: React.FC = () => {
       if (!item) {
         if (row.price !== '' && Number.isFinite(Number(row.price))) {
           const qty = Math.max(1, Number(row.quantity || 1));
-          originalSubtotal += productLineTotal(row.price, qty);
+          const val = productLineTotal(row.price, qty);
+          originalSubtotal += val;
+          productsSubtotal += val;
         }
         return;
       }
       const qty = Math.max(1, Number(row.quantity || 1));
       const lineTotal = productLineTotal(row.price || item.price, qty);
       originalSubtotal += lineTotal;
+      productsSubtotal += lineTotal;
     });
 
-    const netTotal = Math.max(0, originalSubtotal - membershipDiscount);
-    return { originalSubtotal, membershipDiscount, netTotal };
-  }, [serviceRows, productRows, services, products, selectedClient]);
+    const tipsTotal = tipRows.reduce((sum, row) => {
+      const amt = Number(row.amount || 0);
+      return amt > 0 && Number.isFinite(amt) ? sum + amt : sum;
+    }, 0);
+
+    const netTotal = Math.max(0, originalSubtotal - membershipDiscount) + tipsTotal;
+    return {
+      servicesSubtotal,
+      productsSubtotal,
+      tipsTotal,
+      originalSubtotal,
+      membershipDiscount,
+      netTotal,
+    };
+  }, [serviceRows, productRows, tipRows, services, products, selectedClient]);
 
   const calculatedTotal = summaryBreakdown.netTotal;
 
@@ -1718,7 +1864,10 @@ const Appointments: React.FC = () => {
     const productRowsToSubmit = productRows.filter((row) => !isProductRowBlank(row));
     const invalidProductCount = productRowsToSubmit.filter((row) => !isProductRowComplete(row)).length;
 
-    if (invalidServiceCount > 0 || invalidProductCount > 0) return false;
+    const tipRowsToSubmit = tipRows.filter((row) => !isTipRowBlank(row));
+    const invalidTipCount = tipRowsToSubmit.filter((row) => !isTipRowComplete(row)).length;
+
+    if (invalidServiceCount > 0 || invalidProductCount > 0 || invalidTipCount > 0) return false;
     if (serviceRowsToSubmit.length === 0 && productRowsToSubmit.length === 0) return false;
 
     if (!paymentMethod || !paymentStatus) return false;
@@ -1735,6 +1884,7 @@ const Appointments: React.FC = () => {
     selectedClient,
     serviceRows,
     productRows,
+    tipRows,
     paymentMethod,
     paymentStatus,
     paidAmount,
@@ -1950,6 +2100,18 @@ const Appointments: React.FC = () => {
     setInvalidProductRowIds((ids) => ids.filter((id) => id !== rowId));
   };
 
+  const updateTipRow = (rowId: string, field: keyof TipRow, value: string) => {
+    setInvalidTipRowIds((ids) => ids.filter((id) => id !== rowId));
+    setTipRows((rows) =>
+      rows.map((row) => (row.id === rowId ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const removeTipRow = (rowId: string) => {
+    setTipRows((rows) => rows.filter((row) => row.id !== rowId));
+    setInvalidTipRowIds((ids) => ids.filter((id) => id !== rowId));
+  };
+
   const effectiveTotal = Number(totalAmount || calculatedTotal);
   const remainingAmount =
     paymentStatus === 'PARTIALLY_PAID' && paidAmount
@@ -1965,6 +2127,7 @@ const Appointments: React.FC = () => {
     setSelectedAppointmentForBilling(null);
     setServiceRows([createRow()]);
     setProductRows([]);
+    setTipRows([]);
     setTotalAmount('');
     setPaidAmount('');
     setPaymentStatus('');
@@ -1978,6 +2141,7 @@ const Appointments: React.FC = () => {
     setClientForm({ name: '', phone: '', email: '', gender: '', dob: '', anniversary_date: '', is_member: false });
     setInvalidServiceRowIds([]);
     setInvalidProductRowIds([]);
+    setInvalidTipRowIds([]);
     clearAppointmentQueryAndState();
   };
 
@@ -2010,12 +2174,17 @@ const Appointments: React.FC = () => {
     const invalidProductIds = productRowsToSubmit
       .filter((row) => !isProductRowComplete(row))
       .map((row) => row.id);
+    const tipRowsToSubmit = tipRows.filter((row) => !isTipRowBlank(row));
+    const invalidTipIds = tipRowsToSubmit
+      .filter((row) => !isTipRowComplete(row))
+      .map((row) => row.id);
 
     setInvalidServiceRowIds(invalidServiceIds);
     setInvalidProductRowIds(invalidProductIds);
+    setInvalidTipRowIds(invalidTipIds);
 
-    if (invalidServiceIds.length || invalidProductIds.length) {
-      showToast('warning', 'Complete the highlighted service or product rows before submitting');
+    if (invalidServiceIds.length || invalidProductIds.length || invalidTipIds.length) {
+      showToast('warning', 'Complete the highlighted service, product, or tip rows before submitting');
       return;
     }
 
@@ -2069,6 +2238,11 @@ const Appointments: React.FC = () => {
         staff_id: row.staff_id,
         price: Number(row.price || 0),
         quantity: Math.max(1, Number(row.quantity || 1)),
+      })),
+      tips: tipRowsToSubmit.map((row) => ({
+        tip_id: row.tip_id,
+        staff_id: row.staff_id,
+        amount: Number(row.amount),
       })),
       payment_type: paymentMethod,
       payment_status: paymentStatus,
@@ -2630,6 +2804,84 @@ const Appointments: React.FC = () => {
                 </section>
 
                 <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-bold text-[var(--color-text-primary)] text-base">Tips</h2>
+                      <p className="text-sm text-[var(--color-text-secondary)]">
+                        Assign optional staff tips (excluded from service revenue and incentives).
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={<Plus className="h-4 w-4" />}
+                      onClick={() => setTipRows((rows) => [...rows, createTipRow()])}
+                    >
+                      Add Tip
+                    </Button>
+                  </div>
+                  <div className="space-y-2.5">
+                    {tipRows.length === 0 ? (
+                      <p className="rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-3.5 text-sm text-[var(--color-text-secondary)]">
+                        No tips added yet.
+                      </p>
+                    ) : (
+                      tipRows.map((row) => {
+                        const isInvalid = invalidTipRowIds.includes(row.id);
+                        return (
+                          <div
+                            key={row.id}
+                            className={`grid gap-3 rounded-2xl border p-3.5 md:grid-cols-[1fr_180px_44px] ${
+                              isInvalid
+                                ? 'border-red-300 bg-red-50/40'
+                                : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60'
+                            }`}
+                          >
+                            <Select
+                              aria-label="Tip staff"
+                              value={row.staff_id}
+                              onChange={(event) => updateTipRow(row.id, 'staff_id', event.target.value)}
+                              options={staffOptions}
+                              placeholder="Select Staff"
+                            />
+                            <Input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              aria-label="Tip amount"
+                              placeholder="Tip Amount (₹)"
+                              value={row.amount}
+                              onChange={(event) => updateTipRow(row.id, 'amount', event.target.value)}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="!px-2 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              title="Remove tip"
+                              onClick={() => removeTipRow(row.id)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                            {isInvalid && (
+                              <p className="text-xs font-medium text-red-600 md:col-span-3">
+                                Select a staff member and enter a tip amount greater than 0, or remove this row.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                    <div className="flex items-center justify-between pt-1 text-xs font-semibold text-[var(--color-text-secondary)]">
+                      <span>Total Tips</span>
+                      <span className="text-sm font-bold text-[var(--color-text-primary)]">
+                        ₹{summaryBreakdown.tipsTotal.toFixed(2).replace(/\.00$/, '')}
+                      </span>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
                   <div className="mb-4 flex items-center justify-between">
                     <div>
                       <h2 className="font-bold text-[var(--color-text-primary)] text-base">Products</h2>
@@ -2710,6 +2962,84 @@ const Appointments: React.FC = () => {
                         );
                       })
                     )}
+                  </div>
+                </section>
+
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-bold text-[var(--color-text-primary)] text-base">Tips</h2>
+                      <p className="text-sm text-[var(--color-text-secondary)]">
+                        Assign optional staff tips (excluded from service revenue and incentives).
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={<Plus className="h-4 w-4" />}
+                      onClick={() => setTipRows((rows) => [...rows, createTipRow()])}
+                    >
+                      Add Tip
+                    </Button>
+                  </div>
+                  <div className="space-y-2.5">
+                    {tipRows.length === 0 ? (
+                      <p className="rounded-2xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/50 p-3.5 text-sm text-[var(--color-text-secondary)]">
+                        No tips added yet.
+                      </p>
+                    ) : (
+                      tipRows.map((row) => {
+                        const isInvalid = invalidTipRowIds.includes(row.id);
+                        return (
+                          <div
+                            key={row.id}
+                            className={`grid gap-3 rounded-2xl border p-3.5 md:grid-cols-[1fr_180px_44px] ${
+                              isInvalid
+                                ? 'border-red-300 bg-red-50/40'
+                                : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60'
+                            }`}
+                          >
+                            <Select
+                              aria-label="Tip staff"
+                              value={row.staff_id}
+                              onChange={(event) => updateTipRow(row.id, 'staff_id', event.target.value)}
+                              options={staffOptions}
+                              placeholder="Select Staff"
+                            />
+                            <Input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              aria-label="Tip amount"
+                              placeholder="Tip Amount (₹)"
+                              value={row.amount}
+                              onChange={(event) => updateTipRow(row.id, 'amount', event.target.value)}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="!px-2 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              title="Remove tip"
+                              onClick={() => removeTipRow(row.id)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                            {isInvalid && (
+                              <p className="text-xs font-medium text-red-600 md:col-span-3">
+                                Select a staff member and enter a tip amount greater than 0, or remove this row.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                    <div className="flex items-center justify-between pt-1 text-xs font-semibold text-[var(--color-text-secondary)]">
+                      <span>Total Tips</span>
+                      <span className="text-sm font-bold text-[var(--color-text-primary)]">
+                        ₹{summaryBreakdown.tipsTotal.toFixed(2).replace(/\.00$/, '')}
+                      </span>
+                    </div>
                   </div>
                 </section>
 
@@ -2911,17 +3241,49 @@ const Appointments: React.FC = () => {
                           </div>
                         );
                       })}
+                      {tipRows.map((row) => {
+                        const tipAmt = Number(row.amount || 0);
+                        if (!row.staff_id || !Number.isFinite(tipAmt) || tipAmt <= 0) return null;
+                        const staffMember = staff.find((m) => m.id === row.staff_id);
+                        const staffLabel = staffMember?.name || row._prefillStaffName || 'Staff';
+                        return (
+                          <div key={row.id} className="flex items-center justify-between gap-3 text-xs text-amber-800">
+                            <span>Tip – {staffLabel}</span>
+                            <span className="font-semibold">₹{tipAmt}</span>
+                          </div>
+                        );
+                      })}
                     </div>
 
-                    {summaryBreakdown.membershipDiscount > 0 && (
+                    {(summaryBreakdown.membershipDiscount > 0 || summaryBreakdown.tipsTotal > 0) && (
                       <div className="mt-3 pt-3 border-t border-[var(--color-border-soft)] space-y-1.5 text-xs">
-                        <div className="flex justify-between text-[var(--color-text-secondary)]">
-                          <span>Normal Subtotal</span>
-                          <span>₹{summaryBreakdown.originalSubtotal}</span>
-                        </div>
-                        <div className="flex justify-between font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
-                          <span>Membership Discount</span>
-                          <span>-₹{summaryBreakdown.membershipDiscount}</span>
+                        {summaryBreakdown.servicesSubtotal > 0 && (
+                          <div className="flex justify-between text-[var(--color-text-secondary)]">
+                            <span>Services</span>
+                            <span>₹{summaryBreakdown.servicesSubtotal}</span>
+                          </div>
+                        )}
+                        {summaryBreakdown.productsSubtotal > 0 && (
+                          <div className="flex justify-between text-[var(--color-text-secondary)]">
+                            <span>Products</span>
+                            <span>₹{summaryBreakdown.productsSubtotal}</span>
+                          </div>
+                        )}
+                        {summaryBreakdown.membershipDiscount > 0 && (
+                          <div className="flex justify-between font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                            <span>Membership Discount</span>
+                            <span>-₹{summaryBreakdown.membershipDiscount}</span>
+                          </div>
+                        )}
+                        {summaryBreakdown.tipsTotal > 0 && (
+                          <div className="flex justify-between font-semibold text-amber-800">
+                            <span>Tips</span>
+                            <span>₹{summaryBreakdown.tipsTotal}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between pt-1 border-t border-[var(--color-border-soft)] font-bold text-[var(--color-text-primary)]">
+                          <span>Grand Total</span>
+                          <span>₹{calculatedTotal}</span>
                         </div>
                       </div>
                     )}

@@ -102,6 +102,14 @@ class DashboardService:
         return f"{round(amount, 2):,.2f}"
 
     @staticmethod
+    def _invoice_net_revenue(inv: Invoice) -> float:
+        return max(
+            float(getattr(inv, "total_amount", 0.0) or 0.0)
+            - float(getattr(inv, "tip_amount", 0.0) or 0.0),
+            0.0,
+        )
+
+    @staticmethod
     def _format_time(dt: datetime) -> str:
         aware = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
         return aware.astimezone(timezone.utc).strftime("%I:%M %p").lstrip("0")
@@ -314,13 +322,13 @@ class DashboardService:
         all_invoices = await Invoice.find(invoice_query).to_list()
 
         today_revenue = sum(
-            inv.total_amount
+            self._invoice_net_revenue(inv)
             for inv in all_invoices
             if inv.created_at
             and today_start <= self._ensure_utc(inv.created_at) < today_end
         )
         monthly_revenue = sum(
-            inv.total_amount
+            self._invoice_net_revenue(inv)
             for inv in all_invoices
             if inv.created_at
             and month_start <= self._ensure_utc(inv.created_at) < month_end
@@ -588,13 +596,13 @@ class DashboardService:
         )
 
         today_revenue = sum(
-            inv.total_amount
+            max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
             for inv in invoices
             if inv.created_at
             and today_start <= self._ensure_utc(inv.created_at) < today_end
         )
         monthly_revenue = sum(
-            inv.total_amount
+            max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
             for inv in invoices
             if inv.created_at
             and month_start <= self._ensure_utc(inv.created_at) < month_end
@@ -811,7 +819,7 @@ class DashboardService:
                 }
             ).to_list()
             today_revenue = sum(
-                inv.total_amount
+                max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
                 for inv in invoices
                 if inv.created_at
                 and today_start <= self._ensure_utc(inv.created_at) < today_end
@@ -1146,7 +1154,7 @@ class DashboardService:
             day = today - timedelta(days=offset)
             start, end = self._day_range(day)
             total = sum(
-                inv.total_amount
+                self._invoice_net_revenue(inv)
                 for inv in invoices
                 if inv.created_at
                 and start <= self._ensure_utc(inv.created_at) < end
@@ -1286,7 +1294,7 @@ class DashboardService:
             created = self._ensure_utc(invoice.created_at)
             if not (start <= created < end):
                 continue
-            totals[invoice.tenant_id] += invoice.total_amount
+            totals[invoice.tenant_id] += self._invoice_net_revenue(invoice)
         ranked = sorted(totals.items(), key=lambda pair: pair[1], reverse=True)
         return [
             PerformanceItem(

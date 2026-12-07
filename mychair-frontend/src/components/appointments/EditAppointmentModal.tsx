@@ -39,6 +39,13 @@ export type ProductRow = {
   quantity: string;
 };
 
+export type TipRow = {
+  id: string;
+  tip_id?: string;
+  staff_id: string;
+  amount: string;
+};
+
 export const paymentMethodOptions = [
   { value: 'CASH', label: 'Cash' },
   { value: 'UPI', label: 'UPI' },
@@ -77,6 +84,23 @@ export function createProductRow(staffId: string = ''): ProductRow {
     price: '',
     quantity: '1',
   };
+}
+
+export function createTipRow(staffId: string = ''): TipRow {
+  return {
+    id: crypto.randomUUID(),
+    staff_id: staffId,
+    amount: '',
+  };
+}
+
+export function isTipRowBlank(row: TipRow): boolean {
+  return !row.staff_id && row.amount.trim() === '';
+}
+
+export function isTipRowComplete(row: TipRow): boolean {
+  const amt = Number(row.amount);
+  return Boolean(row.staff_id && row.amount.trim() !== '' && Number.isFinite(amt) && amt > 0);
 }
 
 export function hasValidPrice(value: string): boolean {
@@ -172,6 +196,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
   const [serviceRows, setServiceRows] = useState<ServiceRow[]>([]);
   const [productRows, setProductRows] = useState<ProductRow[]>([]);
+  const [tipRows, setTipRows] = useState<TipRow[]>([]);
   const [startDateTime, setStartDateTime] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('CASH');
   const [paymentStatus, setPaymentStatus] = useState('PAID');
@@ -180,6 +205,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [notes, setNotes] = useState('');
   const [invalidServiceRowIds, setInvalidServiceRowIds] = useState<string[]>([]);
   const [invalidProductRowIds, setInvalidProductRowIds] = useState<string[]>([]);
+  const [invalidTipRowIds, setInvalidTipRowIds] = useState<string[]>([]);
   const prevCalculatedTotalRef = useRef<number | null>(null);
 
   // Initialize modal state on open or appointment change
@@ -272,9 +298,22 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         : [];
     setProductRows(initialProductRows);
 
+    const initialTipRows: TipRow[] =
+      appointment.tips && appointment.tips.length > 0
+        ? appointment.tips.map((t) => ({
+            id: crypto.randomUUID(),
+            tip_id: t.tip_id || undefined,
+            staff_id: t.staff_id || '',
+            amount: String(Number(t.amount || 0)),
+          }))
+        : [];
+    setTipRows(initialTipRows);
+    setInvalidTipRowIds([]);
+
     const initialCalcTotal =
       initialServiceRows.reduce((sum, row) => sum + Number(row.price || 0), 0) +
-      initialProductRows.reduce((sum, row) => sum + productLineTotal(row.price, row.quantity), 0);
+      initialProductRows.reduce((sum, row) => sum + productLineTotal(row.price, row.quantity), 0) +
+      initialTipRows.reduce((sum, row) => sum + Math.max(0, Number(row.amount || 0)), 0);
     prevCalculatedTotalRef.current = initialCalcTotal;
     setTotalAmount(
       appointment.total_price != null ? String(appointment.total_price) : String(initialCalcTotal)
@@ -340,11 +379,21 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     );
   }, [products]);
 
+  const tipsTotal = useMemo(
+    () =>
+      tipRows.reduce((sum, row) => {
+        const amt = Number(row.amount || 0);
+        return amt > 0 && Number.isFinite(amt) ? sum + amt : sum;
+      }, 0),
+    [tipRows]
+  );
+
   const calculatedTotal = useMemo(
     () =>
       serviceRows.reduce((sum, row) => sum + Number(row.price || 0), 0) +
-      productRows.reduce((sum, row) => sum + productLineTotal(row.price, row.quantity), 0),
-    [productRows, serviceRows]
+      productRows.reduce((sum, row) => sum + productLineTotal(row.price, row.quantity), 0) +
+      tipsTotal,
+    [productRows, serviceRows, tipsTotal]
   );
 
   useEffect(() => {
@@ -428,6 +477,18 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     setInvalidProductRowIds((ids) => ids.filter((id) => id !== rowId));
   };
 
+  const updateTipRow = (rowId: string, field: keyof TipRow, value: string) => {
+    setInvalidTipRowIds((ids) => ids.filter((id) => id !== rowId));
+    setTipRows((rows) =>
+      rows.map((row) => (row.id === rowId ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const removeTipRow = (rowId: string) => {
+    setTipRows((rows) => rows.filter((row) => row.id !== rowId));
+    setInvalidTipRowIds((ids) => ids.filter((id) => id !== rowId));
+  };
+
   const handleSubmit = async () => {
     if (!appointment) return;
 
@@ -439,12 +500,17 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     const invalidProductIds = productRowsToSubmit
       .filter((row) => !isProductRowComplete(row))
       .map((row) => row.id);
+    const tipRowsToSubmit = tipRows.filter((row) => !isTipRowBlank(row));
+    const invalidTipIds = tipRowsToSubmit
+      .filter((row) => !isTipRowComplete(row))
+      .map((row) => row.id);
 
     setInvalidServiceRowIds(invalidServiceIds);
     setInvalidProductRowIds(invalidProductIds);
+    setInvalidTipRowIds(invalidTipIds);
 
-    if (invalidServiceIds.length > 0 || invalidProductIds.length > 0) {
-      showToast('warning', 'Please ensure all highlighted service or product items have a selection, assigned staff, and valid price.');
+    if (invalidServiceIds.length > 0 || invalidProductIds.length > 0 || invalidTipIds.length > 0) {
+      showToast('warning', 'Please complete or remove highlighted service, product, or tip rows.');
       return;
     }
 
@@ -488,6 +554,11 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         staff_id: row.staff_id,
         price: Number(row.price || 0),
         quantity: Math.max(1, Number(row.quantity || 1)),
+      })),
+      tips: tipRowsToSubmit.map((row) => ({
+        tip_id: row.tip_id,
+        staff_id: row.staff_id,
+        amount: Number(row.amount),
       })),
       payment_type: paymentMethod,
       payment_status: paymentStatus,
@@ -685,6 +756,77 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
           </div>
         </div>
 
+        {/* Tips */}
+        <div className="rounded-xl border border-gray-100 bg-gray-50/50 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-gray-800">Tips</h3>
+              <p className="text-[11px] text-gray-500">Optional staff gratuity</p>
+            </div>
+            <div className="flex items-center gap-3">
+              {tipsTotal > 0 && (
+                <span className="text-xs font-semibold text-amber-800">
+                  Total Tips: ₹{tipsTotal}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                icon={<Plus className="h-3.5 w-3.5" />}
+                onClick={() => setTipRows((rows) => [...rows, createTipRow()])}
+              >
+                Add Tip
+              </Button>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {tipRows.length === 0 ? (
+              <p className="text-xs text-gray-400">No tips added.</p>
+            ) : (
+              tipRows.map((row) => {
+                const isInvalid = invalidTipRowIds.includes(row.id);
+                return (
+                  <div
+                    key={row.id}
+                    className={cn(
+                      'grid gap-2 rounded-lg border bg-white p-2 md:grid-cols-[1fr_140px_36px]',
+                      isInvalid ? 'border-red-300 bg-red-50/40' : 'border-gray-200'
+                    )}
+                  >
+                    <Select
+                      value={row.staff_id}
+                      onChange={(event: React.ChangeEvent<HTMLSelectElement>) =>
+                        updateTipRow(row.id, 'staff_id', event.target.value)
+                      }
+                      options={staffOptions}
+                      placeholder="Select staff"
+                    />
+                    <Input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      placeholder="Tip ₹"
+                      value={row.amount}
+                      onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                        updateTipRow(row.id, 'amount', event.target.value)
+                      }
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="!px-1.5 text-red-500 hover:text-red-700"
+                      onClick={() => removeTipRow(row.id)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
         {/* Payment & Amount Details */}
         <div className="grid gap-3 md:grid-cols-2">
           <div>
@@ -720,7 +862,10 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
               value={totalAmount}
               onChange={(event: React.ChangeEvent<HTMLInputElement>) => setTotalAmount(event.target.value)}
             />
-            <p className="mt-1 text-xs text-gray-500">Calculated: ₹{calculatedTotal}</p>
+            <p className="mt-1 text-xs text-gray-500">
+              Calculated: ₹{calculatedTotal}
+              {tipsTotal > 0 ? ` (incl. ₹${tipsTotal} tips)` : ''}
+            </p>
           </div>
           {paymentStatus === 'PARTIALLY_PAID' && (
             <div>

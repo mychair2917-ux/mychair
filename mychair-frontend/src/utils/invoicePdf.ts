@@ -157,6 +157,18 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
 
   y = panelTop + panelHeight + 8;
 
+  const tipItems = (detail.tips && detail.tips.length > 0 ? detail.tips : bill.tips) || [];
+  const tipRows = tipItems.map((t) => ({
+    name: `Tip - ${t.staff_name || 'Staff'}`,
+    quantity: 1,
+    unit_price: Number(t.amount || 0),
+    discount: 0,
+    tax_amount: 0,
+    line_total: Number(t.amount || 0),
+    type: 'Tip',
+    staff_name: t.staff_name || '-',
+  }));
+
   const rowSource =
     detail.services || detail.products
       ? [
@@ -170,20 +182,24 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
             type: 'Product',
             staff_name: p.staff_name,
           })),
+          ...tipRows,
         ]
-      : (bill.items || []).map((item) => ({
-          name: item.name,
-          quantity: item.quantity,
-          unit_price: item.unit_price,
-          discount: item.discount,
-          tax_amount: ((item.unit_price * item.quantity - item.discount) * item.tax_rate) / 100,
-          line_total:
-            item.unit_price * item.quantity -
-            item.discount +
-            ((item.unit_price * item.quantity - item.discount) * item.tax_rate) / 100,
-          type: item.item_type === 'SERVICE' ? 'Service' : 'Product',
-          staff_name: item.staff_name,
-        }));
+      : [
+          ...(bill.items || []).map((item) => ({
+            name: item.name,
+            quantity: item.quantity,
+            unit_price: item.unit_price,
+            discount: item.discount,
+            tax_amount: ((item.unit_price * item.quantity - item.discount) * item.tax_rate) / 100,
+            line_total:
+              item.unit_price * item.quantity -
+              item.discount +
+              ((item.unit_price * item.quantity - item.discount) * item.tax_rate) / 100,
+            type: item.item_type === 'SERVICE' ? 'Service' : 'Product',
+            staff_name: item.staff_name,
+          })),
+          ...tipRows,
+        ];
 
   const showStaff = hasStaffColumn(rowSource);
 
@@ -313,6 +329,14 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
   addSummary('Subtotal', formatCurrencyPdf(bill.subtotal));
   addSummary('Discount', formatCurrencyPdf(bill.discount_amount));
   addSummary('Tax', formatCurrencyPdf(bill.tax_amount));
+  const totalTipsAmount = Number(detail.tip_amount ?? bill.tip_amount ?? bill.total_tips ?? 0);
+  if (tipItems.length > 0) {
+    tipItems.forEach((tip) => {
+      addSummary(`Tip - ${tip.staff_name || 'Staff'}`, formatCurrencyPdf(Number(tip.amount || 0)));
+    });
+  } else if (totalTipsAmount > 0) {
+    addSummary('Tips', formatCurrencyPdf(totalTipsAmount));
+  }
 
   doc.setDrawColor(...RULE);
   doc.setLineWidth(0.3);

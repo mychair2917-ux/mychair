@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pydantic import Field, BaseModel
 from app.models.base import BaseTenantDocument
+from app.models.tip import TipLineItem
 from app.utils.timezone import now_utc
 
 class InvoiceItem(BaseModel):
@@ -107,10 +108,12 @@ class Invoice(BaseTenantDocument):
     notes: Optional[str] = Field(default=None)
 
     items: List[InvoiceItem] = Field(default_factory=list)
+    tips: List[TipLineItem] = Field(default_factory=list)
 
     subtotal: float = Field(default=0.0)
     tax_amount: float = Field(default=0.0)
     discount_amount: float = Field(default=0.0)
+    tip_amount: float = Field(default=0.0, ge=0.0)
     total_amount: float = Field(default=0.0)
     paid_amount: float = Field(default=0.0)
     remaining_amount: float = Field(default=0.0)

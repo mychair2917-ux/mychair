@@ -1,5 +1,6 @@
 from typing import List, Optional
 from pydantic import BaseModel, Field, model_validator
+from app.schemas.tip import TipEntryInput
 
 class InvoiceItemPayload(BaseModel):
     item_type: str = Field(..., description="SERVICE or PRODUCT")
@@ -16,6 +17,7 @@ class InvoiceCreate(BaseModel):
     customer_id: str
     appointment_id: Optional[str] = None
     items: List[InvoiceItemPayload] = Field(..., min_items=1)
+    tips: List[TipEntryInput] = Field(default_factory=list)
     send_whatsapp: bool = Field(default=False, description="Send outbound WhatsApp message upon billing completion")
     send_bill_pdf: bool = Field(default=False, description="Attach generated invoice PDF to outbound WhatsApp message")
 
@@ -24,6 +26,15 @@ class InvoiceCreate(BaseModel):
         if not self.send_whatsapp:
             self.send_bill_pdf = False
         return self
+
+
+class InvoiceUpdate(BaseModel):
+    items: Optional[List[InvoiceItemPayload]] = None
+    tips: Optional[List[TipEntryInput]] = None
+
+
+class InvoiceCancelRequest(BaseModel):
+    reason: Optional[str] = None
 
 
 class PaymentCreate(BaseModel):

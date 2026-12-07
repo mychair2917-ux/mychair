@@ -242,6 +242,16 @@ def _format_appointment_item(
         "payment_type": appointment.payment_type,
         "payment_status": appointment.payment_status,
         "paid_amount": appointment.paid_amount,
+        "tip_amount": round(float(getattr(appointment, "tip_amount", 0.0) or 0.0), 2),
+        "tips": [
+            {
+                "tip_id": getattr(t, "tip_id", None),
+                "staff_id": t.staff_id,
+                "staff_name": t.staff_name,
+                "amount": round(float(t.amount or 0.0), 2),
+            }
+            for t in (getattr(appointment, "tips", None) or [])
+        ],
         "whatsapp_status": whatsapp_status,
         "services": [
             {
@@ -942,6 +952,7 @@ async def create_frontdesk_booking(
         start_datetime=payload.start_datetime,
         services=[item.model_dump() for item in payload.services],
         products=[item.model_dump() for item in payload.products],
+        tips=[item.model_dump() for item in payload.tips],
         payment_type=payload.payment_type,
         payment_status=payload.payment_status,
         paid_amount=payload.paid_amount,
@@ -1317,6 +1328,7 @@ async def update_frontdesk_booking(
     prev_payment_status = existing_appt.payment_status
     prev_payment_type = existing_appt.payment_type
     prev_notes = existing_appt.notes or ""
+    prev_tip_amount = float(getattr(existing_appt, "tip_amount", 0.0) or 0.0)
     prev_services = [
         s.model_dump() if hasattr(s, "model_dump") else (dict(s) if isinstance(s, dict) else vars(s))
         for s in (existing_appt.services or [])
@@ -1333,6 +1345,7 @@ async def update_frontdesk_booking(
         start_datetime=payload.start_datetime,
         services=[item.model_dump() for item in payload.services],
         products=[item.model_dump() for item in payload.products],
+        tips=[item.model_dump() for item in payload.tips],
         payment_type=payload.payment_type,
         payment_status=payload.payment_status,
         paid_amount=payload.paid_amount,
@@ -1397,6 +1410,9 @@ async def update_frontdesk_booking(
             changed_fields.append(f"Payment method: {prev_payment_type} → {appt.payment_type}")
         if prev_notes != (appt.notes or ""):
             changed_fields.append("Notes updated")
+        new_tip_amount = float(getattr(appt, "tip_amount", 0.0) or 0.0)
+        if abs(prev_tip_amount - new_tip_amount) > 0.01:
+            changed_fields.append(f"Tips: ₹{prev_tip_amount:g} → ₹{new_tip_amount:g}")
 
         if not changed_fields:
             changed_fields.append("Bill details updated")

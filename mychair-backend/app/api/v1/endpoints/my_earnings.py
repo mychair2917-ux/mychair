@@ -8,6 +8,7 @@ from app.auth.rbac_config import ROLE_SALON_OWNER, normalize_role
 from app.models.user import User
 from app.services.my_earnings import MyEarningsService
 from app.services.salon_earnings import SalonEarningsService
+from app.services.tip import tip_service
 from app.utils.api_response import success_response
 
 router = APIRouter(dependencies=[Depends(require_feature_unlocked("my_earnings"))])
@@ -273,4 +274,74 @@ async def list_salon_earnings_transactions(
     return success_response(
         "Salon earnings transactions fetched successfully",
         data=data.model_dump(mode="json"),
+    )
+
+
+@router.get("/tips")
+async def get_my_tips_report(
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    year: Optional[int] = Query(default=None, ge=2000, le=3000),
+    period: Optional[str] = Query(default="monthly"),
+    start_date: Optional[str] = Query(default=None, alias="startDate"),
+    end_date: Optional[str] = Query(default=None, alias="endDate"),
+    employee_id: Optional[str] = Query(default=None, alias="employeeId"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+):
+    """Staff-level personal tip summary, ledger, payout history, and adjustments."""
+    target_user = await _resolve_target_user(current_user, employee_id)
+    tenant_id = my_earnings_service._resolve_tenant_id(target_user)
+    salon_id = str(getattr(target_user, "branch_id", None) or "").strip() or tenant_id
+    staff_id = str(target_user.id)
+
+    summary = await tip_service.get_summary(
+        tenant_id=tenant_id,
+        salon_id=salon_id,
+        staff_id=staff_id,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+    )
+    ledger = await tip_service.list_ledger(
+        tenant_id=tenant_id,
+        salon_id=salon_id,
+        staff_id=staff_id,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+        page=page,
+        limit=limit,
+    )
+    payouts = await tip_service.list_payouts(
+        tenant_id=tenant_id,
+        salon_id=salon_id,
+        staff_id=staff_id,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        month=month,
+        year=year,
+        page=1,
+        limit=50,
+    )
+    adjustments = await tip_service.list_adjustments(
+        tenant_id=tenant_id,
+        salon_id=salon_id,
+        staff_id=staff_id,
+        page=1,
+        limit=50,
+    )
+    return success_response(
+        "My tips report fetched successfully",
+        data={
+            "summary": summary,
+            "ledger": ledger,
+            "payouts": payouts,
+            "adjustments": adjustments,
+        },
     )

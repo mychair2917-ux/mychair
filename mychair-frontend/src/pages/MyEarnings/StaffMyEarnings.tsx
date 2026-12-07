@@ -19,6 +19,7 @@ import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGu
 import {
   useGetMyEarningsSummaryQuery,
   useGetMyIncentiveBreakdownQuery,
+  useGetMyTipsReportQuery,
   useGetMyWalletQuery,
   useLazyGetMySalarySlipQuery,
   useListMyDailyEarningsQuery,
@@ -36,7 +37,7 @@ import { useListEmployeesQuery } from '../../redux/slices/employees/employeesApi
 import { normalizeRole, isSuperAdmin } from '../../config/rbac';
 import { ROLES } from '../../constants';
 
-type EarningsTab = 'dashboard' | 'daily' | 'wallet' | 'salary-history' | 'breakdown';
+type EarningsTab = 'dashboard' | 'daily' | 'wallet' | 'salary-history' | 'breakdown' | 'tips';
 type PeriodFilter = NonNullable<MyEarningsQueryParams['period']>;
 
 const MONTH_OPTIONS = [
@@ -67,6 +68,7 @@ const tabs: Array<{ id: EarningsTab; label: string }> = [
   { id: 'wallet', label: 'Wallet' },
   { id: 'salary-history', label: 'Salary History' },
   { id: 'breakdown', label: 'Breakdown' },
+  { id: 'tips', label: 'Tips' },
 ];
 
 const yearOptions = (): { value: string; label: string }[] => {
@@ -231,6 +233,9 @@ const StaffMyEarnings: React.FC = () => {
     ...params,
     limit: 8,
   });
+  const { data: tipsRes, isLoading: tipsLoading } = useGetMyTipsReportQuery(params, {
+    skip: tab !== 'tips',
+  });
   const [fetchSalarySlip] = useLazyGetMySalarySlipQuery();
 
   const summary = summaryRes?.data;
@@ -239,6 +244,7 @@ const StaffMyEarnings: React.FC = () => {
   const history = historyRes?.data;
   const breakdown = breakdownRes?.data;
   const activityRows = activityRes?.data ?? [];
+  const tipsReport = tipsRes?.data;
 
   const growthChartOption = useMemo(
     () => ({
@@ -1251,6 +1257,139 @@ const StaffMyEarnings: React.FC = () => {
                 </div>
               </SectionCard>
             </div>
+          </div>
+        )}
+
+        {tab === 'tips' && (
+          <div className="space-y-5">
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <MetricCard
+                label="Tips Recorded"
+                value={formatCurrency(tipsReport?.summary.total_tips_earned ?? 0)}
+                helper={`${tipsReport?.summary.transaction_count ?? 0} client tips`}
+                icon={HandCoins}
+                tone="bg-amber-50 text-amber-700"
+              />
+              <MetricCard
+                label="Tips Collected"
+                value={formatCurrency(tipsReport?.summary.total_tips_collected ?? 0)}
+                helper="Collected from paid invoices"
+                icon={Wallet}
+                tone="bg-emerald-50 text-emerald-700"
+              />
+              <MetricCard
+                label="Tips Paid Out"
+                value={formatCurrency(tipsReport?.summary.total_tips_paid ?? 0)}
+                helper="Received from salon"
+                icon={CreditCard}
+                tone="bg-teal-50 text-teal-700"
+              />
+              <MetricCard
+                label="Pending Tip Payout"
+                value={formatCurrency(tipsReport?.summary.net_pending_payout ?? 0)}
+                helper={
+                  (tipsReport?.summary.total_recovery_due ?? 0) > 0
+                    ? `After -${formatCurrency(tipsReport?.summary.total_recovery_due ?? 0)} recovery`
+                    : 'Separated from service commissions'
+                }
+                icon={TrendingUp}
+                tone="bg-sky-50 text-sky-700"
+              />
+            </div>
+
+            <SectionCard>
+              <h3 className="text-lg font-bold text-[var(--color-text-primary)]">Tip Ledger</h3>
+              <p className="text-sm text-[var(--color-text-secondary)]">
+                Each tip entry linked to its invoice and payout status.
+              </p>
+              <div className="mt-4 overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="bg-[var(--color-surface-bg)] text-xs font-bold uppercase tracking-wide text-gray-500">
+                    <tr>
+                      <th className="px-3 py-2.5 text-left">Invoice</th>
+                      <th className="px-3 py-2.5 text-left">Client</th>
+                      <th className="px-3 py-2.5 text-left">Date</th>
+                      <th className="px-3 py-2.5 text-right">Tip Amount</th>
+                      <th className="px-3 py-2.5 text-right">Collected</th>
+                      <th className="px-3 py-2.5 text-right">Paid</th>
+                      <th className="px-3 py-2.5 text-right">Pending</th>
+                      <th className="px-3 py-2.5 text-left">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-border-soft)]">
+                    {tipsLoading ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-8 text-center text-gray-400">
+                          Loading your tip ledger...
+                        </td>
+                      </tr>
+                    ) : !(tipsReport?.ledger.items.length) ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-8 text-center text-gray-500">
+                          No tips recorded for this period.
+                        </td>
+                      </tr>
+                    ) : (
+                      tipsReport.ledger.items.map((row) => (
+                        <tr key={row.id}>
+                          <td className="px-3 py-2.5 font-mono text-xs font-semibold">
+                            {row.invoice_number || row.invoice_id.slice(-8)}
+                          </td>
+                          <td className="px-3 py-2.5 text-gray-800">{row.client_name || 'Walk-in'}</td>
+                          <td className="px-3 py-2.5 text-xs text-gray-500">
+                            {row.invoice_date ? formatDateDMY(row.invoice_date) : '-'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold">
+                            {formatCurrency(row.tip_amount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right text-gray-700">
+                            {formatCurrency(row.collected_amount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right text-emerald-700 font-medium">
+                            {formatCurrency(row.paid_out_amount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right text-amber-700 font-semibold">
+                            {formatCurrency(row.remaining_payable)}
+                          </td>
+                          <td className="px-3 py-2.5 text-xs font-medium text-gray-600">
+                            {row.collection_status} / {row.payout_status}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </SectionCard>
+
+            {(tipsReport?.payouts.items.length ?? 0) > 0 && (
+              <SectionCard>
+                <h3 className="text-lg font-bold text-[var(--color-text-primary)]">
+                  Received Tip Payouts
+                </h3>
+                <div className="mt-3 space-y-2">
+                  {tipsReport?.payouts.items.map((payout) => (
+                    <div
+                      key={payout.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--color-border-soft)] p-3 text-sm"
+                    >
+                      <div>
+                        <p className="font-semibold text-gray-900">
+                          {payout.payout_reference || `TP-${payout.id.slice(-6).toUpperCase()}`} · {payout.payment_method}
+                        </p>
+                        <p className="text-xs text-gray-500">
+                          {formatDateDMY(payout.payment_date)}
+                          {payout.transaction_reference ? ` · Ref: ${payout.transaction_reference}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-bold text-emerald-700">
+                        +{formatCurrency(payout.payout_amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </SectionCard>
+            )}
           </div>
         )}
       </div>

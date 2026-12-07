@@ -1,10 +1,14 @@
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional, Dict, Any
+from beanie.exceptions import CollectionWasNotInitialized
 from app.models.billing import Invoice, InvoiceItem, Payment, build_payment_history_note
+from app.models.tip import TipLineItem
 from app.repositories.billing import InvoiceRepository, PaymentRepository
 from app.core.exceptions import ResourceNotFoundException, ImmutableResourceException
 from app.core import tenant_context
 from app.services.inventory import InventoryService
+from app.services.tip import tip_service
 from app.utils.timezone import now_utc
 
 class BillingService:
@@ -256,6 +260,8 @@ class BillingService:
         total_amount: float,
         paid_amount: float,
         notes: Optional[str] = None,
+        tips: Optional[List[Dict[str, Any]]] = None,
+        bill_id: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
         deduct_inventory: bool = True,
@@ -286,8 +292,11 @@ class BillingService:
                     total_amount=total_amount,
                     paid_amount=paid_amount,
                     notes=notes,
+                    tips=tips,
+                    bill_id=bill_id,
                     send_whatsapp=send_whatsapp,
                     send_bill_pdf=send_bill_pdf,
+                    session=session,
                 )
 
         invoice_number = await self._generate_invoice_number(salon_id)
@@ -351,7 +360,17 @@ class BillingService:
                 )
             )
 
-        computed_total = round((subtotal - discount_amount) + tax_amount, 2)
+        tip_amount = tip_service.compute_tips_total(tips or [])
+        tip_snapshots = [
+            TipLineItem(
+                tip_id=t.get("tip_id"),
+                staff_id=t["staff_id"],
+                staff_name=t.get("staff_name") or "Staff",
+                amount=float(t["amount"]),
+            )
+            for t in (tips or [])
+        ]
+        computed_total = round((subtotal - discount_amount) + tax_amount + tip_amount, 2)
         effective_total = float(total_amount) if total_amount is not None else computed_total
         effective_paid = float(paid_amount) if paid_amount is not None else effective_total
         remaining = max(0.0, effective_total - effective_paid)
@@ -371,9 +390,11 @@ class BillingService:
             payment_method=payment_method,
             notes=notes,
             items=invoice_items,
+            tips=tip_snapshots,
             subtotal=round(subtotal, 2),
             tax_amount=round(tax_amount, 2),
             discount_amount=round(discount_amount, 2),
+            tip_amount=round(tip_amount, 2),
             total_amount=round(effective_total, 2),
             paid_amount=round(effective_paid, 2),
             remaining_amount=round(remaining, 2),
@@ -381,6 +402,28 @@ class BillingService:
         )
         sk: Dict[str, Any] = {"session": session} if session is not None else {}
         await invoice.insert(**sk)
+
+        # Sync persistent StaffTip ledger records when tips are provided
+        if tips:
+            try:
+                synced_snapshots = await tip_service.sync_invoice_tips(
+                    invoice=invoice,
+                    tips_payload=tips,
+                    customer_id=customer_id,
+                    customer_name=customer_name,
+                    customer_phone=customer_phone,
+                    appointment_id=appointment_id,
+                    bill_id=bill_id,
+                    actor_id=tenant_context.get_user_id(),
+                    session=session,
+                )
+                invoice.tips = synced_snapshots
+                invoice.tip_amount = tip_service.compute_tips_total(
+                    [t.model_dump() for t in synced_snapshots]
+                )
+                await invoice.save(**sk)
+            except CollectionWasNotInitialized:
+                pass
 
         # Record initial paid amount in the payment ledger (partial or full).
         if effective_paid > 0:
@@ -444,7 +487,8 @@ class BillingService:
         salon_id: str,
         customer_id: str,
         appointment_id: Optional[str],
-        items_payload: List[Dict[str, Any]]
+        items_payload: List[Dict[str, Any]],
+        tips_payload: Optional[List[Dict[str, Any]]] = None,
     ) -> Invoice:
         """
         Creates an invoice in DRAFT state.
@@ -480,7 +524,28 @@ class BillingService:
                 )
             )
             
-        total_amount = subtotal + tax_amount
+        validated_tips: List[Dict[str, Any]] = []
+        if tips_payload:
+            try:
+                validated_tips = await tip_service.validate_tip_entries(
+                    salon_id=salon_id,
+                    tenant_id=tenant_context.get_tenant_id() or salon_id,
+                    tips_payload=tips_payload,
+                )
+            except CollectionWasNotInitialized:
+                validated_tips = tips_payload
+
+        tip_amount = tip_service.compute_tips_total(validated_tips)
+        tip_snapshots = [
+            TipLineItem(
+                tip_id=t.get("tip_id"),
+                staff_id=t["staff_id"],
+                staff_name=t.get("staff_name") or "Staff",
+                amount=float(t["amount"]),
+            )
+            for t in validated_tips
+        ]
+        total_amount = round(subtotal + tax_amount + tip_amount, 2)
         
         # Generate elegant timestamped unique invoice number
         timestamp = datetime.now().strftime("%y%m%d%H%M%S")
@@ -493,14 +558,192 @@ class BillingService:
             "invoice_number": invoice_number,
             "status": "DRAFT",
             "items": invoice_items,
-            "subtotal": subtotal,
-            "tax_amount": tax_amount,
-            "discount_amount": discount_amount,
+            "tips": tip_snapshots,
+            "subtotal": round(subtotal, 2),
+            "tax_amount": round(tax_amount, 2),
+            "discount_amount": round(discount_amount, 2),
+            "tip_amount": round(tip_amount, 2),
             "total_amount": total_amount,
-            "paid_amount": 0.0
+            "paid_amount": 0.0,
+            "remaining_amount": total_amount,
         }
         
-        return await self.invoice_repo.create(invoice_data)
+        invoice = await self.invoice_repo.create(invoice_data)
+        if validated_tips:
+            try:
+                synced = await tip_service.sync_invoice_tips(
+                    invoice=invoice,
+                    tips_payload=validated_tips,
+                    customer_id=customer_id,
+                    customer_name=getattr(invoice, "customer_name", None),
+                    customer_phone=getattr(invoice, "customer_phone", None),
+                    appointment_id=appointment_id,
+                    actor_id=tenant_context.get_user_id(),
+                )
+                invoice.tips = synced
+                invoice.tip_amount = tip_service.compute_tips_total(
+                    [t.model_dump() for t in synced]
+                )
+                await invoice.save()
+            except CollectionWasNotInitialized:
+                pass
+        return invoice
+
+    async def update_draft_invoice(
+        self,
+        invoice_id: str,
+        items_payload: Optional[List[Dict[str, Any]]] = None,
+        tips_payload: Optional[List[Dict[str, Any]]] = None,
+    ) -> Invoice:
+        """Updates items and/or tips on a DRAFT invoice before finalization."""
+        invoice = await self.invoice_repo.get(invoice_id)
+        if invoice.status != "DRAFT":
+            raise ImmutableResourceException("Only DRAFT invoices can be edited directly.")
+
+        if items_payload is not None:
+            invoice_items: List[InvoiceItem] = []
+            subtotal = 0.0
+            tax_amount = 0.0
+            discount_amount = 0.0
+            for item in items_payload:
+                qty = item.get("quantity", 1)
+                unit_price = item.get("unit_price", 0.0)
+                disc = item.get("discount", 0.0)
+                tax_rate = item.get("tax_rate", 0.0)
+                line_subtotal = (unit_price * qty) - disc
+                line_tax = line_subtotal * (tax_rate / 100.0)
+                subtotal += line_subtotal
+                tax_amount += line_tax
+                discount_amount += disc
+                invoice_items.append(
+                    InvoiceItem(
+                        item_type=item.get("item_type", "SERVICE"),
+                        item_id=item.get("item_id"),
+                        name=item.get("name"),
+                        quantity=qty,
+                        unit_price=unit_price,
+                        tax_rate=tax_rate,
+                        discount=disc,
+                    )
+                )
+            invoice.items = invoice_items
+            invoice.subtotal = round(subtotal, 2)
+            invoice.tax_amount = round(tax_amount, 2)
+            invoice.discount_amount = round(discount_amount, 2)
+
+        if tips_payload is not None:
+            try:
+                synced = await tip_service.sync_invoice_tips(
+                    invoice=invoice,
+                    tips_payload=tips_payload,
+                    customer_id=invoice.customer_id,
+                    customer_name=invoice.customer_name,
+                    customer_phone=invoice.customer_phone,
+                    appointment_id=invoice.appointment_id,
+                    actor_id=tenant_context.get_user_id(),
+                )
+                invoice.tips = synced
+                invoice.tip_amount = tip_service.compute_tips_total(
+                    [t.model_dump() for t in synced]
+                )
+            except CollectionWasNotInitialized:
+                invoice.tips = [
+                    TipLineItem(
+                        tip_id=t.get("tip_id"),
+                        staff_id=t["staff_id"],
+                        staff_name=t.get("staff_name") or "Staff",
+                        amount=float(t["amount"]),
+                    )
+                    for t in tips_payload
+                ]
+                invoice.tip_amount = tip_service.compute_tips_total(tips_payload)
+
+        invoice.total_amount = round(
+            float(invoice.subtotal or 0.0)
+            + float(invoice.tax_amount or 0.0)
+            + float(getattr(invoice, "tip_amount", 0.0) or 0.0),
+            2,
+        )
+        invoice.remaining_amount = round(
+            max(float(invoice.total_amount) - float(invoice.paid_amount or 0.0), 0.0), 2
+        )
+        await invoice.save()
+        return invoice
+
+    async def cancel_invoice(
+        self,
+        invoice_id: str,
+        reason: Optional[str] = None,
+        actor_id: Optional[str] = None,
+    ) -> Invoice:
+        """Voids/cancels an invoice and reconciles tips (creating recovery if paid out)."""
+        invoice = await self.invoice_repo.get(invoice_id)
+        if invoice.status == "VOIDED":
+            return invoice
+
+        invoice.status = "VOIDED"
+        if reason:
+            invoice.notes = f"{invoice.notes} | Cancelled: {reason}".strip(" |") if invoice.notes else f"Cancelled: {reason}"
+        await invoice.save()
+
+        if invoice.appointment_id:
+            try:
+                from app.models.appointment import Appointment
+                from beanie import PydanticObjectId
+                appt = await Appointment.find_one(
+                    {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
+                )
+                if appt and (appt.status or "").upper() != "CANCELLED":
+                    appt.add_status("CANCELLED", changed_by=actor_id or tenant_context.get_user_id(), reason=reason)
+                    await appt.save()
+            except Exception:
+                pass
+
+        try:
+            await tip_service.reconcile_invoice_tip_collections(
+                invoice=invoice,
+                appointment_status="CANCELLED",
+                actor_id=actor_id or tenant_context.get_user_id(),
+                reason=reason or "Invoice cancelled",
+            )
+        except CollectionWasNotInitialized:
+            pass
+
+        return invoice
+
+    async def delete_invoice(
+        self,
+        invoice_id: str,
+        actor_id: Optional[str] = None,
+    ) -> Invoice:
+        """Soft-deletes an invoice only if it is DRAFT or unpaid with no paid-out tips."""
+        invoice = await self.invoice_repo.get(invoice_id)
+        if float(invoice.paid_amount or 0.0) > 0.01 and invoice.status != "DRAFT":
+            raise ImmutableResourceException(
+                "Paid or partially paid invoices cannot be deleted; cancel or refund instead."
+            )
+        try:
+            from app.models.tip import StaffTip
+            tips = await StaffTip.find({"invoice_id": str(invoice.id), "is_deleted": False}).to_list()
+            if any(float(t.paid_out_amount or 0.0) > 0.005 for t in tips):
+                raise ImmutableResourceException(
+                    "Cannot delete invoice with already paid-out staff tips; cancel the invoice instead."
+                )
+            for t in tips:
+                t.is_deleted = True
+                t.deleted_at = now_utc()
+                t.is_cancelled = True
+                t.collection_status = "CANCELLED"
+                t.payout_status = "CANCELLED"
+                await t.save()
+        except CollectionWasNotInitialized:
+            pass
+
+        invoice.is_deleted = True
+        invoice.deleted_at = now_utc()
+        invoice.status = "VOIDED"
+        await invoice.save()
+        return invoice
 
     async def finalize_invoice(self, invoice_id: str) -> Invoice:
         """
@@ -512,7 +755,18 @@ class BillingService:
             raise ImmutableResourceException("Only DRAFT invoices can be finalized.")
             
         invoice.finalize()
+        if invoice.remaining_amount <= 0 and float(invoice.total_amount or 0.0) > float(invoice.paid_amount or 0.0):
+            invoice.remaining_amount = round(float(invoice.total_amount) - float(invoice.paid_amount or 0.0), 2)
         await invoice.save()
+
+        try:
+            await tip_service.reconcile_invoice_tip_collections(
+                invoice=invoice,
+                actor_id=tenant_context.get_user_id(),
+                reason="Invoice finalized",
+            )
+        except CollectionWasNotInitialized:
+            pass
 
         # Decoupled WhatsApp notification trigger on draft invoice finalization
         await self._dispatch_billing_whatsapp(
@@ -582,6 +836,40 @@ class BillingService:
             invoice.status = "PAID"
         await invoice.save()
 
+        if invoice.appointment_id:
+            try:
+                from app.models.appointment import Appointment
+                from app.models.bill import Bill
+                from beanie import PydanticObjectId
+                appt = await Appointment.find_one(
+                    {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
+                )
+                if appt:
+                    appt.paid_amount = new_paid
+                    appt.payment_status = new_payment_status
+                    appt.payment_type = normalized_method
+                    await appt.save()
+                bill = await Bill.find_one(
+                    {"appointment_id": invoice.appointment_id, "is_deleted": False}
+                )
+                if bill:
+                    bill.paid_amount = new_paid
+                    bill.remaining_amount = new_remaining
+                    bill.payment_status = new_payment_status
+                    bill.payment_method = normalized_method
+                    await bill.save()
+            except Exception:
+                pass
+
+        try:
+            await tip_service.reconcile_invoice_tip_collections(
+                invoice=invoice,
+                actor_id=tenant_context.get_user_id(),
+                reason=f"Payment of Rs. {float(amount):.2f} recorded via {normalized_method}",
+            )
+        except CollectionWasNotInitialized:
+            pass
+
         return payment
 
     async def record_refund(self, payment_id: str, amount: float, reason: Optional[str] = None) -> Payment:
@@ -616,6 +904,39 @@ class BillingService:
         if invoice.status == "PAID" and invoice.paid_amount < invoice.total_amount:
             invoice.status = "FINALIZED"
         await invoice.save()
+
+        if invoice.appointment_id:
+            try:
+                from app.models.appointment import Appointment
+                from app.models.bill import Bill
+                from beanie import PydanticObjectId
+                appt = await Appointment.find_one(
+                    {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
+                )
+                if appt:
+                    appt.paid_amount = invoice.paid_amount
+                    appt.payment_status = invoice.payment_status
+                    await appt.save()
+                bill = await Bill.find_one(
+                    {"appointment_id": invoice.appointment_id, "is_deleted": False}
+                )
+                if bill:
+                    bill.paid_amount = invoice.paid_amount
+                    bill.remaining_amount = invoice.remaining_amount
+                    bill.payment_status = invoice.payment_status
+                    await bill.save()
+            except Exception:
+                pass
+
+        try:
+            await tip_service.reconcile_invoice_tip_collections(
+                invoice=invoice,
+                actor_id=tenant_context.get_user_id(),
+                reason=reason or f"Refund of Rs. {float(amount):.2f} processed",
+                is_refund=True,
+            )
+        except CollectionWasNotInitialized:
+            pass
 
         return payment
 
@@ -670,11 +991,17 @@ class BillingService:
 
         if len(editable_payments) == 0:
             if target_editable_total > 0.01:
+                raw_tenant_id = getattr(invoice, "tenant_id", None)
+                safe_tenant_id = (
+                    raw_tenant_id
+                    if isinstance(raw_tenant_id, str) and raw_tenant_id
+                    else (tenant_context.get_tenant_id() or salon_id)
+                )
                 inst_num = len(existing_payments) + 1
                 payment = Payment(
                     invoice_id=str(invoice.id),
                     salon_id=salon_id,
-                    tenant_id=getattr(invoice, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
+                    tenant_id=safe_tenant_id,
                     amount=target_editable_total,
                     payment_method=normalized_method,
                     status="SUCCESSFUL",
@@ -732,11 +1059,17 @@ class BillingService:
                 pmt.is_deleted = True
                 await pmt.save(**sk)
         elif delta > 0.01:
+            raw_tenant_id = getattr(invoice, "tenant_id", None)
+            safe_tenant_id = (
+                raw_tenant_id
+                if isinstance(raw_tenant_id, str) and raw_tenant_id
+                else (tenant_context.get_tenant_id() or salon_id)
+            )
             inst_num = len(existing_payments) + 1
             payment = Payment(
                 invoice_id=str(invoice.id),
                 salon_id=salon_id,
-                tenant_id=getattr(invoice, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
+                tenant_id=safe_tenant_id,
                 amount=delta,
                 payment_method=normalized_method,
                 status="SUCCESSFUL",
@@ -783,6 +1116,8 @@ class BillingService:
         total_amount: float,
         paid_amount: float,
         notes: Optional[str] = None,
+        tips: Optional[List[Dict[str, Any]]] = None,
+        bill_id: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
         session: Any = None,
@@ -812,6 +1147,8 @@ class BillingService:
                 total_amount=total_amount,
                 paid_amount=paid_amount,
                 notes=notes,
+                tips=tips,
+                bill_id=bill_id,
                 send_whatsapp=send_whatsapp,
                 send_bill_pdf=send_bill_pdf,
                 deduct_inventory=False,
@@ -879,10 +1216,15 @@ class BillingService:
                 )
             )
 
+        effective_tip_amount = (
+            tip_service.compute_tips_total(tips)
+            if tips is not None
+            else float(getattr(invoice, "tip_amount", 0.0) or 0.0)
+        )
         computed_total = (
             float(total_amount)
             if total_amount is not None and float(total_amount) >= 0
-            else round((subtotal - discount_amount) + tax_amount, 2)
+            else round((subtotal - discount_amount) + tax_amount + effective_tip_amount, 2)
         )
         if payment_status == "PAID":
             effective_paid = computed_total
@@ -898,6 +1240,17 @@ class BillingService:
         invoice.subtotal = round(subtotal, 2)
         invoice.tax_amount = round(tax_amount, 2)
         invoice.discount_amount = round(discount_amount, 2)
+        if tips is not None:
+            invoice.tip_amount = round(effective_tip_amount, 2)
+            invoice.tips = [
+                TipLineItem(
+                    tip_id=t.get("tip_id"),
+                    staff_id=t["staff_id"],
+                    staff_name=t.get("staff_name") or "Staff",
+                    amount=float(t["amount"]),
+                )
+                for t in tips
+            ]
         invoice.total_amount = round(computed_total, 2)
         invoice.paid_amount = round(effective_paid, 2)
         invoice.remaining_amount = round(remaining, 2)
@@ -924,6 +1277,34 @@ class BillingService:
             remaining=invoice.remaining_amount,
             session=session,
         )
+
+        try:
+            if tips is not None:
+                synced_snapshots = await tip_service.sync_invoice_tips(
+                    invoice=invoice,
+                    tips_payload=tips,
+                    customer_id=customer_id,
+                    customer_name=customer_name,
+                    customer_phone=customer_phone,
+                    appointment_id=appointment_id,
+                    bill_id=bill_id,
+                    actor_id=tenant_context.get_user_id(),
+                    session=session,
+                )
+                invoice.tips = synced_snapshots
+                invoice.tip_amount = tip_service.compute_tips_total(
+                    [t.model_dump() for t in synced_snapshots]
+                )
+                await invoice.save(**sk)
+            else:
+                await tip_service.reconcile_invoice_tip_collections(
+                    invoice=invoice,
+                    actor_id=tenant_context.get_user_id(),
+                    reason="Invoice updated",
+                    session=session,
+                )
+        except CollectionWasNotInitialized:
+            pass
 
         # Decoupled WhatsApp notification trigger on updated/finalized appointment invoice
         await self._dispatch_billing_whatsapp(

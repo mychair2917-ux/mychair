@@ -8,6 +8,7 @@ import {
   EarningsSummary,
   IncentiveBreakdown,
   MyEarningsQueryParams,
+  MyTipsReportResponse,
   SalaryHistoryResponse,
   SalonEarningsQueryParams,
   SalonEarningsReport,
@@ -101,6 +102,17 @@ export const myEarningsApi = baseApi.injectEndpoints({
       }),
       providesTags: ['MyEarnings'],
     }),
+    getMyTipsReport: builder.query<
+      ApiResponse<MyTipsReportResponse>,
+      (MyEarningsQueryParams & { page?: number; limit?: number }) | void
+    >({
+      query: (params) => ({
+        url: API_PATHS.MY_EARNINGS.TIPS,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['MyEarnings', 'Tips', 'TipPayouts'],
+    }),
   }),
 });
 
@@ -114,4 +126,5 @@ export const {
   useListMyRecentActivityQuery,
   useGetSalonEarningsReportQuery,
   useListSalonEarningsTransactionsQuery,
+  useGetMyTipsReportQuery,
 } = myEarningsApi;

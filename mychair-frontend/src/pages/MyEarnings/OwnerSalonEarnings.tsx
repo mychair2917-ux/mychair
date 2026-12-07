@@ -22,7 +22,7 @@ import {
   useGetSalonEarningsReportQuery,
   useListSalonEarningsTransactionsQuery,
 } from '../../redux/slices/myEarnings/myEarningsApi';
-import { useLazyGetBillDetailQuery } from '../../redux/slices/billing/billingApi';
+import { useGetTipsSummaryQuery, useLazyGetBillDetailQuery } from '../../redux/slices/billing/billingApi';
 import type { SalonEarningsQueryParams } from '../../redux/slices/myEarnings/Types';
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
@@ -196,6 +196,24 @@ const OwnerSalonEarnings: React.FC = () => {
   );
 
   const [fetchBillDetail] = useLazyGetBillDetailQuery();
+
+  const mappedTipPeriod =
+    period === 'daily'
+      ? 'today'
+      : period === 'weekly'
+        ? 'this_week'
+        : period === 'monthly'
+          ? 'this_month'
+          : 'custom';
+  const { data: tipsSummaryRes } = useGetTipsSummaryQuery({
+    staff_id: staffId || undefined,
+    period: mappedTipPeriod,
+    startDate: period === 'custom' ? startDate || undefined : undefined,
+    endDate: period === 'custom' ? endDate || undefined : undefined,
+    month: period === 'monthly' ? month : undefined,
+    year: period === 'monthly' ? year : undefined,
+  });
+  const tipsSummary = tipsSummaryRes?.data;
 
   const report = reportRes?.data;
   const summary = report?.summary;
@@ -630,6 +648,48 @@ const OwnerSalonEarnings: React.FC = () => {
               </div>
             </div>
           </SectionCard>
+
+          {tipsSummary && (tipsSummary.total_tips_earned > 0 || tipsSummary.total_tips_collected > 0) && (
+            <SectionCard className="border-amber-200/80 bg-gradient-to-r from-amber-50/50 via-white to-white">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-2">
+                  <HandCoins className="h-5 w-5 text-amber-600" />
+                  <h3 className="text-base font-bold text-[var(--color-text-primary)]">
+                    Staff Tips Overview
+                  </h3>
+                </div>
+                <span className="inline-flex items-center rounded-full bg-amber-100/80 px-3 py-1 text-xs font-semibold text-amber-800">
+                  Pass-Through Staff Gratuity (Excluded from Salon Revenue & Commissions)
+                </span>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-gray-100 bg-white p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-gray-500">Tips Collected</p>
+                  <p className="mt-1 text-lg font-bold text-gray-900">
+                    {formatCurrency(tipsSummary.total_tips_collected)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-emerald-700">Paid Out to Staff</p>
+                  <p className="mt-1 text-lg font-bold text-emerald-700">
+                    {formatCurrency(tipsSummary.total_tips_paid)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-amber-100 bg-amber-50/40 p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-amber-700">Pending Staff Payouts</p>
+                  <p className="mt-1 text-lg font-bold text-amber-700">
+                    {formatCurrency(tipsSummary.net_pending_payout)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-gray-100 bg-white p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-gray-500">Refunded / Recovery</p>
+                  <p className="mt-1 text-lg font-bold text-rose-700">
+                    {formatCurrency(tipsSummary.total_refunded + tipsSummary.total_recovery_due)}
+                  </p>
+                </div>
+              </div>
+            </SectionCard>
+          )}
 
           {comparison?.has_previous_data && (
             <SectionCard>
