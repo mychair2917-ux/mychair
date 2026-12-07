@@ -16,13 +16,25 @@ export interface EarningsSummary {
   today_incentives: number;
   service_incentive_today: number;
   product_incentive_today: number;
+  today_services_count: number;
+  today_service_value: number;
+  today_product_value: number;
+  today_service_earnings: number;
   month_earnings_to_date: number;
   month_incentives_to_date: number;
+  month_services_count: number;
+  month_service_value: number;
+  month_product_value: number;
+  month_service_earnings: number;
   pending_payout: number;
   estimated_month_end_earnings: number;
   wallet_balance: number;
   total_service_incentive: number;
   total_product_incentive: number;
+  service_incentive_percent: number;
+  product_incentive_percent: number;
+  incentive_base: boolean;
+  timezone: string;
   daily_average_earnings: number;
   completed_appointments_count: number;
   incentive_entries_count: number;
@@ -117,13 +129,33 @@ export interface EarningsActivityItem {
   date: string;
   item_type: 'SERVICE' | 'PRODUCT';
   item_name: string;
+  quantity?: number;
+  client_name?: string | null;
   reference_label?: string | null;
+  invoice_id?: string | null;
   appointment_id?: string | null;
   gross_amount: number;
   net_amount: number;
+  commission_rate_pct?: number;
   incentive_amount: number;
   refund_amount: number;
+  payment_status?: string;
+  earning_status?: string;
   note?: string | null;
+}
+
+export interface EarningsTransactionsResponse {
+  items: EarningsActivityItem[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+  today_services_count: number;
+  today_service_value: number;
+  today_earnings: number;
+  period_services_count: number;
+  period_service_value: number;
+  period_earnings: number;
 }
 
 export interface IncentiveBreakdown {

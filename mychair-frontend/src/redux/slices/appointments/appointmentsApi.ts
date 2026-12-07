@@ -42,7 +42,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body,
       }),
-      invalidatesTags: ['Appointments'],
+      invalidatesTags: ['Appointments', 'Dashboard', 'MyEarnings', 'Bills'],
     }),
     getTodayAppointments: builder.query<ApiResponse<AppointmentListItem[]>, TodayAppointmentsParams>({
       query: (params) => ({
@@ -124,7 +124,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body,
       }),
-      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard', 'Tips'],
+      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard', 'Tips', 'MyEarnings'],
     }),
     updateFrontDeskAppointment: builder.mutation<
       ApiResponse<AppointmentListItem>,
@@ -144,6 +144,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         'CustomerAnalytics',
         'Customers',
         'Tips',
+        'MyEarnings',
       ],
     }),
     updateAppointmentPayment: builder.mutation<
@@ -155,7 +156,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.PUT,
         body,
       }),
-      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard', 'Tips'],
+      invalidatesTags: ['Appointments', 'Bills', 'Inventory', 'Dashboard', 'Tips', 'MyEarnings'],
     }),
     listAppointments: builder.query<ApiResponse<PaginatedAppointmentData>, AppointmentListParams>({
       query: (params) => {
@@ -199,7 +200,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         url: `/api/v1/appointments/${id}`,
         method: HTTP_METHODS.DELETE,
       }),
-      invalidatesTags: ['Appointments'],
+      invalidatesTags: ['Appointments', 'Dashboard', 'MyEarnings', 'Bills'],
     }),
     getAppointmentDetail: builder.query<ApiResponse<AppointmentListItem>, string>({
       query: (id) => ({

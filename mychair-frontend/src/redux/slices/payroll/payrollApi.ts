@@ -32,7 +32,7 @@ export const payrollApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.PATCH,
         body,
       }),
-      invalidatesTags: ['SalaryStructure'],
+      invalidatesTags: ['SalaryStructure', 'MyEarnings', 'Dashboard'],
     }),
     listMonthlyPayroll: builder.query<ApiResponse<PayrollItem[]>, MonthlyPayrollParams>({
       query: ({ month, year }) => ({
@@ -55,14 +55,14 @@ export const payrollApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body,
       }),
-      invalidatesTags: ['Payroll', 'PayrollHistory'],
+      invalidatesTags: ['Payroll', 'PayrollHistory', 'MyEarnings', 'Dashboard'],
     }),
     markPayrollPaid: builder.mutation<ApiResponse<PayrollItem>, string>({
       query: (id) => ({
         url: API_PATHS.PAYROLL.PAY(id),
         method: HTTP_METHODS.PATCH,
       }),
-      invalidatesTags: ['Payroll', 'PayrollHistory'],
+      invalidatesTags: ['Payroll', 'PayrollHistory', 'MyEarnings', 'Dashboard'],
     }),
     getPayrollBreakdown: builder.query<ApiResponse<PayrollBreakdown>, string>({
       query: (id) => ({

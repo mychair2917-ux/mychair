@@ -26,33 +26,61 @@ def _require_salon_owner(current_user: User) -> User:
 
 
 async def _resolve_target_user(current_user: User, employee_id: Optional[str]) -> User:
-    if not employee_id:
+    if not employee_id or str(employee_id) == str(current_user.id):
         return current_user
     from app.models.user import User as UserModel
     from beanie import PydanticObjectId
+    from app.auth.module_permission_registry import (
+        can_access_permission,
+        default_permissions_for_role,
+    )
     from app.auth.rbac_config import (
+        Module,
         ROLE_SUPER_ADMIN,
         ROLE_SALON_OWNER,
         ROLE_SALON_ADMIN,
         ROLE_SALON_MANAGER,
+        employee_list_roles_visible,
         normalize_role,
     )
+    from app.services.permission_service import PermissionService
+
     try:
-        target_user = await UserModel.get(PydanticObjectId(employee_id))
+        target_user = await UserModel.find_one(
+            {"_id": PydanticObjectId(employee_id), "is_deleted": False}
+        )
     except Exception:
         target_user = None
     if not target_user:
         raise HTTPException(status_code=404, detail="Employee not found")
 
     actor_role = normalize_role(current_user.role)
+    target_role = normalize_role(target_user.role)
     is_authorized = False
     if actor_role == ROLE_SUPER_ADMIN:
         is_authorized = True
-    elif actor_role in (ROLE_SALON_OWNER, ROLE_SALON_ADMIN, ROLE_SALON_MANAGER):
+    elif actor_role == ROLE_SALON_OWNER:
         if target_user.tenant_id == current_user.tenant_id:
             is_authorized = True
-    elif str(target_user.id) == str(current_user.id):
-        is_authorized = True
+    elif actor_role == ROLE_SALON_ADMIN:
+        if (
+            target_user.tenant_id == current_user.tenant_id
+            and target_role != ROLE_SALON_OWNER
+        ):
+            is_authorized = True
+    elif actor_role == ROLE_SALON_MANAGER:
+        visible_roles = employee_list_roles_visible(ROLE_SALON_MANAGER)
+        same_tenant = target_user.tenant_id == current_user.tenant_id
+        actor_branch = str(getattr(current_user, "branch_id", None) or "").strip()
+        target_branch = str(getattr(target_user, "branch_id", None) or "").strip()
+        same_branch = not (actor_branch and target_branch and actor_branch != target_branch)
+        try:
+            merged = await PermissionService().get_merged_permissions(current_user)
+        except Exception:
+            merged = default_permissions_for_role(actor_role)
+        has_emp_perm = can_access_permission(actor_role, Module.EMPLOYEES.value, merged)
+        if same_tenant and same_branch and target_role in visible_roles and has_emp_perm:
+            is_authorized = True
 
     if not is_authorized:
         raise HTTPException(status_code=403, detail="Not authorized to view this employee's earnings")
@@ -202,6 +230,39 @@ async def list_my_recent_activity(
     return success_response(
         "My recent earnings activity fetched successfully",
         data=[row.model_dump(mode="json") for row in rows],
+    )
+
+
+@router.get("/transactions")
+async def list_my_earnings_transactions(
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    year: Optional[int] = Query(default=None, ge=2000, le=3000),
+    period: Optional[str] = Query(default="monthly"),
+    start_date: Optional[str] = Query(default=None, alias="startDate"),
+    end_date: Optional[str] = Query(default=None, alias="endDate"),
+    item_type: Optional[str] = Query(default=None, alias="itemType"),
+    earning_status: Optional[str] = Query(default=None, alias="earningStatus"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    employee_id: Optional[str] = Query(default=None, alias="employeeId"),
+    current_user: User = Depends(get_current_user),
+):
+    target_user = await _resolve_target_user(current_user, employee_id)
+    data = await my_earnings_service.list_transactions(
+        target_user,
+        month=month,
+        year=year,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        item_type=item_type,
+        earning_status=earning_status,
+        page=page,
+        limit=limit,
+    )
+    return success_response(
+        "My earnings transactions fetched successfully",
+        data=data.model_dump(mode="json"),
     )
 
 

@@ -130,7 +130,11 @@ class Invoice(BaseTenantDocument):
             "import_batch_id",
             "status",
             "payment_status",
+            "finalized_at",
+            "created_at",
             "is_deleted",
+            [("tenant_id", 1), ("is_deleted", 1), ("status", 1), ("finalized_at", -1)],
+            [("tenant_id", 1), ("items.staff_id", 1), ("is_deleted", 1)],
         ]
 
     def finalize(self) -> None:

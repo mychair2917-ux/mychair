@@ -93,6 +93,67 @@ class DashboardPaymentSummary(BaseModel):
     timezone: str = "Asia/Kolkata"
 
 
+class DashboardServiceEarningItem(BaseModel):
+    id: str
+    date: str
+    service_name: str
+    item_type: str = "SERVICE"
+    client_name: Optional[str] = None
+    appointment_id: Optional[str] = None
+    invoice_id: Optional[str] = None
+    invoice_number: Optional[str] = None
+    service_value: float = 0.0
+    commission_rate_pct: float = 0.0
+    commission_earned: float = 0.0
+    earning_status: str = "EARNED"
+
+
+class PersonalEarningsOverview(BaseModel):
+    today_services_count: int = 0
+    today_service_value: float = 0.0
+    today_product_value: float = 0.0
+    today_earnings: float = 0.0
+    today_service_earnings: float = 0.0
+    today_product_earnings: float = 0.0
+    month_services_count: int = 0
+    month_service_value: float = 0.0
+    month_product_value: float = 0.0
+    month_earnings: float = 0.0
+    month_service_earnings: float = 0.0
+    month_product_earnings: float = 0.0
+    service_incentive_percent: float = 0.0
+    product_incentive_percent: float = 0.0
+    incentive_base: bool = False
+    timezone: str = "Asia/Kolkata"
+    recent_services: List[DashboardServiceEarningItem] = Field(default_factory=list)
+
+
+class StaffPerformanceSummaryItem(BaseModel):
+    staff_id: str
+    staff_name: str
+    role: str = "employee"
+    today_services_count: int = 0
+    today_service_value: float = 0.0
+    today_earnings: float = 0.0
+    month_services_count: int = 0
+    month_service_value: float = 0.0
+    month_earnings: float = 0.0
+    service_incentive_percent: float = 0.0
+    incentive_base: bool = False
+
+
+class TeamPerformanceOverview(BaseModel):
+    today_services_count: int = 0
+    today_service_value: float = 0.0
+    today_staff_earnings: float = 0.0
+    month_services_count: int = 0
+    month_service_value: float = 0.0
+    month_staff_earnings: float = 0.0
+    can_inspect_staff: bool = True
+    timezone: str = "Asia/Kolkata"
+    staff_breakdown: List[StaffPerformanceSummaryItem] = Field(default_factory=list)
+
+
 class DashboardResponse(BaseModel):
     role_view: DashboardRoleView
     subtitle: str
@@ -110,3 +171,5 @@ class DashboardResponse(BaseModel):
     staff_attendance: Optional[StaffAttendanceStatus] = None
     performance: Optional[StaffPerformanceMetrics] = None
     payment_summary: Optional[DashboardPaymentSummary] = None
+    personal_earnings: Optional[PersonalEarningsOverview] = None
+    team_performance: Optional[TeamPerformanceOverview] = None

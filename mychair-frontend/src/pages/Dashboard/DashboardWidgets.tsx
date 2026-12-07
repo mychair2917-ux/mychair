@@ -2,12 +2,15 @@ import React, { useMemo } from 'react';
 import ReactECharts from 'echarts-for-react';
 import {
   AlertCircle,
+  ArrowUpRight,
   Banknote,
   Bell,
   Calendar as CalendarIcon,
   Clock,
+  HandCoins,
   IndianRupee,
   QrCode,
+  Scissors,
   Star,
   TrendingUp,
   Users,
@@ -24,6 +27,8 @@ import type {
   DashboardQuickAction,
   PaymentMethodTotals,
   PerformanceItem,
+  PersonalEarningsOverview,
+  TeamPerformanceOverview,
   TrendPoint,
 } from '../../redux/slices/dashboard/Types';
 import { formatKpiValue } from './dashboardActions';
@@ -55,7 +60,14 @@ const KPI_ICONS: Record<string, React.ElementType> = {
   staff_attendance: Users,
   pending_services: Clock,
   pending_leave_requests: Clock,
-  incentives_earned: TrendingUp,
+  incentives_earned: HandCoins,
+  completed_services: Scissors,
+  today_service_value: Scissors,
+  today_earnings: Wallet,
+  my_service_value: Scissors,
+  my_earnings: Wallet,
+  team_service_value: Users,
+  team_staff_earnings: HandCoins,
   attendance_status: Clock,
   unread_notifications: Bell,
   business_alerts: AlertCircle,
@@ -612,6 +624,427 @@ export const PaymentCollectionSection: React.FC<{
     </SectionCard>
   );
 };
+
+const EARNING_STATUS_MAP: Record<string, { label: string; className: string }> = {
+  EARNED: { label: 'Earned', className: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  SETTLED: { label: 'Settled', className: 'bg-teal-50 text-teal-700 ring-teal-200' },
+  PARTIALLY_PAID: { label: 'Partially Paid', className: 'bg-blue-50 text-blue-700 ring-blue-200' },
+  PARTIALLY_REFUNDED: { label: 'Partial Refund', className: 'bg-amber-50 text-amber-700 ring-amber-200' },
+  REFUNDED: { label: 'Refunded', className: 'bg-red-50 text-red-700 ring-red-200' },
+  CANCELLED: { label: 'Cancelled', className: 'bg-gray-100 text-gray-600 ring-gray-200' },
+  PENDING_PAYMENT: { label: 'Pending Payment', className: 'bg-amber-50 text-amber-700 ring-amber-200' },
+  NO_COMMISSION: { label: 'No Commission', className: 'bg-gray-100 text-gray-600 ring-gray-200' },
+};
+
+export const EarningStatusBadge: React.FC<{ status?: string }> = ({ status }) => {
+  const meta = EARNING_STATUS_MAP[(status || 'EARNED').toUpperCase()] ?? {
+    label: status || 'Earned',
+    className: 'bg-gray-100 text-gray-700 ring-gray-200',
+  };
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1',
+        meta.className
+      )}
+    >
+      {meta.label}
+    </span>
+  );
+};
+
+export const PersonalEarningsSection: React.FC<{
+  overview: PersonalEarningsOverview;
+  onOpenMyEarnings?: () => void;
+}> = ({ overview, onOpenMyEarnings }) => (
+  <SectionCard className="space-y-5">
+    <div className="flex flex-col justify-between gap-3 border-b border-[var(--color-border-soft)] pb-4 sm:flex-row sm:items-center">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-brand-gold)]/15 text-[var(--color-brand-gold-dark)]">
+          <Wallet className="h-5 w-5" />
+        </div>
+        <div>
+          <SectionHeading>My Work Performance &amp; Earnings</SectionHeading>
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            Service value performed vs. your actual commission earnings
+            {overview.incentive_base && overview.service_incentive_percent > 0
+              ? ` · Service rate: ${overview.service_incentive_percent}%`
+              : ''}
+          </p>
+        </div>
+      </div>
+      {onOpenMyEarnings && (
+        <button
+          type="button"
+          onClick={onOpenMyEarnings}
+          className="inline-flex w-fit items-center gap-1.5 rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] px-3.5 py-2 text-xs font-semibold text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-brand-gold-light)] hover:bg-white hover:text-[var(--color-brand-gold-dark)]"
+        >
+          View My Earnings
+          <ArrowUpRight className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+            Today
+          </span>
+          <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+            {overview.today_services_count} service{overview.today_services_count === 1 ? '' : 's'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+            <p className="text-xs font-medium text-[var(--color-text-secondary)]">Total Service Value</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+              {formatCurrency(overview.today_service_value)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+            <p className="text-xs font-medium text-emerald-800">My Earnings</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+              {formatCurrency(overview.today_earnings)}
+            </p>
+          </div>
+        </div>
+        {overview.today_product_value > 0 && (
+          <p className="text-[11px] text-[var(--color-text-secondary)]">
+            Includes product sales of {formatCurrency(overview.today_product_value)} (commission:{' '}
+            {formatCurrency(overview.today_product_earnings)})
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+            This Month
+          </span>
+          <span className="rounded-full bg-purple-50 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700">
+            {overview.month_services_count} service{overview.month_services_count === 1 ? '' : 's'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+            <p className="text-xs font-medium text-[var(--color-text-secondary)]">Total Service Value</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+              {formatCurrency(overview.month_service_value)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+            <p className="text-xs font-medium text-emerald-800">My Earnings</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+              {formatCurrency(overview.month_earnings)}
+            </p>
+          </div>
+        </div>
+        {overview.month_product_value > 0 && (
+          <p className="text-[11px] text-[var(--color-text-secondary)]">
+            Includes product sales of {formatCurrency(overview.month_product_value)} (commission:{' '}
+            {formatCurrency(overview.month_product_earnings)})
+          </p>
+        )}
+      </div>
+    </div>
+
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+          Recent Completed Services Breakdown
+        </h3>
+      </div>
+
+      {overview.recent_services.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/60 px-4 py-4 text-center text-xs text-[var(--color-text-secondary)]">
+          No completed billed services recorded for this month yet.
+        </div>
+      ) : (
+        <>
+          <div className="block md:hidden space-y-2.5">
+            {overview.recent_services.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3.5 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[var(--color-text-primary)]">
+                      {item.service_name}
+                    </p>
+                    <p className="text-xs text-[var(--color-text-secondary)]">
+                      {item.client_name || 'Client'} · {item.invoice_number || item.appointment_id || 'Bill'}
+                    </p>
+                  </div>
+                  <EarningStatusBadge status={item.earning_status} />
+                </div>
+                <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] pt-2 text-xs">
+                  <span className="text-[var(--color-text-secondary)]">{formatDateDMY(item.date)}</span>
+                  <div className="flex items-center gap-3 tabular-nums">
+                    <span>
+                      Value: <strong>{formatCurrency(item.service_value)}</strong>
+                    </span>
+                    <span className="font-bold text-emerald-700">
+                      Earned: {formatCurrency(item.commission_earned)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-hidden rounded-xl border border-[var(--color-border-soft)]">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-[var(--color-border-soft)] text-sm">
+                <thead className="bg-[var(--color-surface-bg)] text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left">Service</th>
+                    <th className="px-4 py-2.5 text-left">Client / Reference</th>
+                    <th className="px-4 py-2.5 text-left">Date</th>
+                    <th className="px-4 py-2.5 text-right">Service Value</th>
+                    <th className="px-4 py-2.5 text-right">My Earnings</th>
+                    <th className="px-4 py-2.5 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-border-soft)] bg-white">
+                  {overview.recent_services.map((item) => (
+                    <tr key={item.id} className="hover:bg-[var(--color-surface-bg)]/50">
+                      <td className="px-4 py-2.5 font-semibold text-[var(--color-text-primary)]">
+                        {item.service_name}
+                      </td>
+                      <td className="px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                        {item.client_name || 'Walk-in'} ·{' '}
+                        <span className="font-mono">{item.invoice_number || item.appointment_id || '-'}</span>
+                      </td>
+                      <td className="px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                        {formatDateDMY(item.date)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-[var(--color-text-primary)]">
+                        {formatCurrency(item.service_value)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold tabular-nums text-emerald-700">
+                        {formatCurrency(item.commission_earned)}
+                        {item.commission_rate_pct > 0 ? (
+                          <span className="ml-1 text-[11px] font-normal text-gray-500">
+                            ({item.commission_rate_pct}%)
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-2.5 text-center">
+                        <EarningStatusBadge status={item.earning_status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  </SectionCard>
+);
+
+export const TeamPerformanceSection: React.FC<{
+  team: TeamPerformanceOverview;
+  onInspectStaff?: (staffId: string) => void;
+}> = ({ team, onInspectStaff }) => (
+  <SectionCard className="space-y-5">
+    <div className="flex flex-col justify-between gap-2 border-b border-[var(--color-border-soft)] pb-4 sm:flex-row sm:items-center">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-purple-50 text-purple-700">
+          <Users className="h-5 w-5" />
+        </div>
+        <div>
+          <SectionHeading>Staff Performance &amp; Earnings</SectionHeading>
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            Overall team service value and commission earnings for today and this month
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+            Today (All Staff)
+          </span>
+          <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+            {team.today_services_count} service{team.today_services_count === 1 ? '' : 's'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+            <p className="text-xs font-medium text-[var(--color-text-secondary)]">Staff Service Value</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+              {formatCurrency(team.today_service_value)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+            <p className="text-xs font-medium text-emerald-800">Staff Earnings</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+              {formatCurrency(team.today_staff_earnings)}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+            This Month (All Staff)
+          </span>
+          <span className="rounded-full bg-purple-50 px-2.5 py-0.5 text-[11px] font-semibold text-purple-700">
+            {team.month_services_count} service{team.month_services_count === 1 ? '' : 's'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+            <p className="text-xs font-medium text-[var(--color-text-secondary)]">Staff Service Value</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+              {formatCurrency(team.month_service_value)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+            <p className="text-xs font-medium text-emerald-800">Staff Earnings</p>
+            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+              {formatCurrency(team.month_staff_earnings)}
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div className="space-y-3">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+        Staff-wise Performance Breakdown
+      </h3>
+      {team.staff_breakdown.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-bg)]/60 px-4 py-4 text-center text-xs text-[var(--color-text-secondary)]">
+          No staff members found in your branch.
+        </div>
+      ) : (
+        <>
+          <div className="block md:hidden space-y-2.5">
+            {team.staff_breakdown.map((staff) => (
+              <div
+                key={staff.staff_id}
+                className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold text-[var(--color-text-primary)]">{staff.staff_name}</p>
+                    <p className="text-[11px] text-[var(--color-text-secondary)]">
+                      {staff.incentive_base && staff.service_incentive_percent > 0
+                        ? `Commission: ${staff.service_incentive_percent}%`
+                        : 'Commission not configured'}
+                    </p>
+                  </div>
+                  {team.can_inspect_staff && onInspectStaff && (
+                    <button
+                      type="button"
+                      onClick={() => onInspectStaff(staff.staff_id)}
+                      className="rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--color-brand-gold-dark)]"
+                    >
+                      Inspect
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="rounded-lg bg-[var(--color-surface-bg)] p-2">
+                    <p className="text-[10px] uppercase font-semibold text-gray-500">
+                      Today ({staff.today_services_count} svc)
+                    </p>
+                    <p className="mt-0.5 font-semibold text-gray-900">
+                      Val: {formatCurrency(staff.today_service_value)}
+                    </p>
+                    <p className="font-bold text-emerald-700">
+                      Earn: {formatCurrency(staff.today_earnings)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-[var(--color-surface-bg)] p-2">
+                    <p className="text-[10px] uppercase font-semibold text-gray-500">
+                      Month ({staff.month_services_count} svc)
+                    </p>
+                    <p className="mt-0.5 font-semibold text-gray-900">
+                      Val: {formatCurrency(staff.month_service_value)}
+                    </p>
+                    <p className="font-bold text-emerald-700">
+                      Earn: {formatCurrency(staff.month_earnings)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-hidden rounded-xl border border-[var(--color-border-soft)]">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-[var(--color-border-soft)] text-sm">
+                <thead className="bg-[var(--color-surface-bg)] text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left">Staff Member</th>
+                    <th className="px-4 py-2.5 text-right">Today Svcs</th>
+                    <th className="px-4 py-2.5 text-right">Today Value</th>
+                    <th className="px-4 py-2.5 text-right">Today Earnings</th>
+                    <th className="px-4 py-2.5 text-right">Month Svcs</th>
+                    <th className="px-4 py-2.5 text-right">Month Value</th>
+                    <th className="px-4 py-2.5 text-right">Month Earnings</th>
+                    {team.can_inspect_staff && <th className="px-4 py-2.5 text-right">Action</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-border-soft)] bg-white">
+                  {team.staff_breakdown.map((staff) => (
+                    <tr key={staff.staff_id} className="hover:bg-[var(--color-surface-bg)]/50">
+                      <td className="px-4 py-2.5">
+                        <p className="font-semibold text-[var(--color-text-primary)]">{staff.staff_name}</p>
+                        <p className="text-[11px] text-[var(--color-text-secondary)]">
+                          {staff.incentive_base && staff.service_incentive_percent > 0
+                            ? `${staff.service_incentive_percent}% service commission`
+                            : '0% commission'}
+                        </p>
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{staff.today_services_count}</td>
+                      <td className="px-4 py-2.5 text-right font-medium tabular-nums">
+                        {formatCurrency(staff.today_service_value)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold tabular-nums text-emerald-700">
+                        {formatCurrency(staff.today_earnings)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{staff.month_services_count}</td>
+                      <td className="px-4 py-2.5 text-right font-medium tabular-nums">
+                        {formatCurrency(staff.month_service_value)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold tabular-nums text-emerald-700">
+                        {formatCurrency(staff.month_earnings)}
+                      </td>
+                      {team.can_inspect_staff && (
+                        <td className="px-4 py-2.5 text-right">
+                          {onInspectStaff && (
+                            <button
+                              type="button"
+                              onClick={() => onInspectStaff(staff.staff_id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--color-brand-gold-dark)] transition-colors hover:bg-white"
+                            >
+                              Inspect
+                              <ArrowUpRight className="h-3 w-3" />
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  </SectionCard>
+);
 
 export const DashboardSkeleton: React.FC = () => (
   <div className="animate-pulse space-y-6 md:space-y-8">

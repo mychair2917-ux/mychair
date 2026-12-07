@@ -87,6 +87,67 @@ export interface DashboardPaymentSummary {
   timezone: string;
 }
 
+export interface DashboardServiceEarningItem {
+  id: string;
+  date: string;
+  service_name: string;
+  item_type: 'SERVICE' | 'PRODUCT' | string;
+  client_name?: string | null;
+  appointment_id?: string | null;
+  invoice_id?: string | null;
+  invoice_number?: string | null;
+  service_value: number;
+  commission_rate_pct: number;
+  commission_earned: number;
+  earning_status: string;
+}
+
+export interface PersonalEarningsOverview {
+  today_services_count: number;
+  today_service_value: number;
+  today_product_value: number;
+  today_earnings: number;
+  today_service_earnings: number;
+  today_product_earnings: number;
+  month_services_count: number;
+  month_service_value: number;
+  month_product_value: number;
+  month_earnings: number;
+  month_service_earnings: number;
+  month_product_earnings: number;
+  service_incentive_percent: number;
+  product_incentive_percent: number;
+  incentive_base: boolean;
+  timezone: string;
+  recent_services: DashboardServiceEarningItem[];
+}
+
+export interface StaffPerformanceSummaryItem {
+  staff_id: string;
+  staff_name: string;
+  role: string;
+  today_services_count: number;
+  today_service_value: number;
+  today_earnings: number;
+  month_services_count: number;
+  month_service_value: number;
+  month_earnings: number;
+  service_incentive_percent: number;
+  incentive_base: boolean;
+}
+
+export interface TeamPerformanceOverview {
+  today_services_count: number;
+  today_service_value: number;
+  today_staff_earnings: number;
+  month_services_count: number;
+  month_service_value: number;
+  month_staff_earnings: number;
+  can_inspect_staff: boolean;
+  timezone: string;
+  staff_breakdown: StaffPerformanceSummaryItem[];
+}
+
 export interface DashboardData {
   role_view: DashboardRoleView;
   subtitle: string;
@@ -104,6 +165,8 @@ export interface DashboardData {
   staff_attendance?: StaffAttendanceStatus | null;
   performance?: StaffPerformanceMetrics | null;
   payment_summary?: DashboardPaymentSummary | null;
+  personal_earnings?: PersonalEarningsOverview | null;
+  team_performance?: TeamPerformanceOverview | null;
 }
 
 export interface DashboardQueryParams {

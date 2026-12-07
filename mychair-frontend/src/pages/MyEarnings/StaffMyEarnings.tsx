@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   BarChart3,
@@ -7,6 +8,7 @@ import {
   CreditCard,
   Download,
   HandCoins,
+  Scissors,
   Sparkles,
   Target,
   TrendingUp,
@@ -23,6 +25,7 @@ import {
   useGetMyWalletQuery,
   useLazyGetMySalarySlipQuery,
   useListMyDailyEarningsQuery,
+  useListMyEarningsTransactionsQuery,
   useListMyRecentActivityQuery,
   useListMySalaryHistoryQuery,
 } from '../../redux/slices/myEarnings/myEarningsApi';
@@ -36,8 +39,16 @@ import { formatDateDMY } from '../../utils/utilities';
 import { useListEmployeesQuery } from '../../redux/slices/employees/employeesApi';
 import { normalizeRole, isSuperAdmin } from '../../config/rbac';
 import { ROLES } from '../../constants';
+import { EarningStatusBadge } from '../Dashboard/DashboardWidgets';
 
-type EarningsTab = 'dashboard' | 'daily' | 'wallet' | 'salary-history' | 'breakdown' | 'tips';
+type EarningsTab =
+  | 'dashboard'
+  | 'transactions'
+  | 'daily'
+  | 'wallet'
+  | 'salary-history'
+  | 'breakdown'
+  | 'tips';
 type PeriodFilter = NonNullable<MyEarningsQueryParams['period']>;
 
 const MONTH_OPTIONS = [
@@ -64,11 +75,30 @@ const PERIOD_OPTIONS = [
 
 const tabs: Array<{ id: EarningsTab; label: string }> = [
   { id: 'dashboard', label: 'Dashboard' },
+  { id: 'transactions', label: 'Transaction History' },
   { id: 'daily', label: 'Daily Earnings' },
   { id: 'wallet', label: 'Wallet' },
   { id: 'salary-history', label: 'Salary History' },
   { id: 'breakdown', label: 'Breakdown' },
   { id: 'tips', label: 'Tips' },
+];
+
+const TX_ITEM_TYPE_OPTIONS = [
+  { value: '', label: 'All Types' },
+  { value: 'SERVICE', label: 'Services' },
+  { value: 'PRODUCT', label: 'Products' },
+];
+
+const TX_STATUS_OPTIONS = [
+  { value: '', label: 'All Statuses' },
+  { value: 'EARNED', label: 'Earned' },
+  { value: 'SETTLED', label: 'Settled' },
+  { value: 'PARTIALLY_PAID', label: 'Partially Paid' },
+  { value: 'PARTIALLY_REFUNDED', label: 'Partial Refund' },
+  { value: 'REFUNDED', label: 'Refunded' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+  { value: 'PENDING_PAYMENT', label: 'Pending Payment' },
+  { value: 'NO_COMMISSION', label: 'No Commission' },
 ];
 
 const yearOptions = (): { value: string; label: string }[] => {
@@ -160,6 +190,8 @@ const filterLabel = (period: PeriodFilter): string => {
 
 const StaffMyEarnings: React.FC = () => {
   const user = useAppSelector((state) => state.auth.user);
+  const [searchParams] = useSearchParams();
+  const initialEmployeeId = searchParams.get('employeeId') || '';
   const now = new Date();
 
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -169,8 +201,10 @@ const StaffMyEarnings: React.FC = () => {
   const [endDate, setEndDate] = useState('');
   const [tab, setTab] = useState<EarningsTab>('dashboard');
   const [historyPage, setHistoryPage] = useState(1);
+  const [txPage, setTxPage] = useState(1);
+  const [txItemType, setTxItemType] = useState('');
+  const [txStatus, setTxStatus] = useState('');
   const [activeSlipId, setActiveSlipId] = useState<string | null>(null);
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('');
 
   const isPrivilegedRole = useMemo(() => {
     const norm = normalizeRole(user?.role);
@@ -181,6 +215,18 @@ const StaffMyEarnings: React.FC = () => {
       norm === ROLES.SALON_MANAGER
     );
   }, [user]);
+
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
+    isPrivilegedRole ? initialEmployeeId : ''
+  );
+
+  useEffect(() => {
+    setSelectedEmployeeId(isPrivilegedRole ? initialEmployeeId : '');
+  }, [initialEmployeeId, isPrivilegedRole]);
+
+  useEffect(() => {
+    setTxPage(1);
+  }, [month, year, period, startDate, endDate, selectedEmployeeId, txItemType, txStatus]);
 
   const { canRender: canFetchEmployees } = useFeatureLockAccess('employees');
   const { data: employeesRes } = useListEmployeesQuery(undefined, {
@@ -233,6 +279,16 @@ const StaffMyEarnings: React.FC = () => {
     ...params,
     limit: 8,
   });
+  const { data: txRes, isLoading: txLoading } = useListMyEarningsTransactionsQuery(
+    {
+      ...params,
+      itemType: txItemType || undefined,
+      earningStatus: txStatus || undefined,
+      page: txPage,
+      limit: 15,
+    },
+    { skip: tab !== 'transactions' }
+  );
   const { data: tipsRes, isLoading: tipsLoading } = useGetMyTipsReportQuery(params, {
     skip: tab !== 'tips',
   });
@@ -244,6 +300,7 @@ const StaffMyEarnings: React.FC = () => {
   const history = historyRes?.data;
   const breakdown = breakdownRes?.data;
   const activityRows = activityRes?.data ?? [];
+  const transactionsData = txRes?.data;
   const tipsReport = tipsRes?.data;
 
   const growthChartOption = useMemo(
@@ -410,32 +467,104 @@ const StaffMyEarnings: React.FC = () => {
 
         {tab === 'dashboard' && (
           <div className="space-y-5">
+            <div className="grid gap-4 lg:grid-cols-2">
+              <SectionCard className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+                      <CalendarDays className="h-4 w-4" />
+                    </div>
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+                      Today
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700">
+                    {summary?.today_services_count ?? 0} service
+                    {(summary?.today_services_count ?? 0) === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-3.5">
+                    <p className="text-xs font-medium text-[var(--color-text-secondary)]">
+                      Total Service Value
+                    </p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+                      {formatCurrency(summary?.today_service_value ?? 0)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
+                    <p className="text-xs font-medium text-emerald-800">My Earnings</p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-emerald-700">
+                      {formatCurrency(summary?.today_earnings ?? 0)}
+                    </p>
+                  </div>
+                </div>
+              </SectionCard>
+
+              <SectionCard className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-purple-50 text-purple-700">
+                      <Scissors className="h-4 w-4" />
+                    </div>
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-[var(--color-text-secondary)]">
+                      {period === 'monthly' ? `${monthName} ${year}` : `Selected (${filterLabel(period)})`}
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-purple-50 px-2.5 py-0.5 text-xs font-semibold text-purple-700">
+                    {summary?.month_services_count ?? 0} service
+                    {(summary?.month_services_count ?? 0) === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-3.5">
+                    <p className="text-xs font-medium text-[var(--color-text-secondary)]">
+                      Total Service Value
+                    </p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+                      {formatCurrency(summary?.month_service_value ?? 0)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
+                    <p className="text-xs font-medium text-emerald-800">My Earnings</p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-emerald-700">
+                      {formatCurrency(summary?.month_earnings_to_date ?? 0)}
+                    </p>
+                  </div>
+                </div>
+              </SectionCard>
+            </div>
+
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
               <MetricCard
                 label="Today's Earnings"
                 value={formatCurrency(summary?.today_earnings ?? 0)}
-                helper="Today's service & product incentives"
+                helper="Today's service & product commission"
                 icon={CalendarDays}
                 tone="bg-blue-50 text-blue-700"
               />
               <MetricCard
                 label="Current Earnings"
                 value={formatCurrency(summary?.month_earnings_to_date ?? 0)}
-                helper={`Incentives earned ${filterLabel(period)}`}
+                helper={`Commission earned ${filterLabel(period)}`}
                 icon={TrendingUp}
                 tone="bg-emerald-50 text-emerald-700"
               />
               <MetricCard
-                label="Service Incentives"
+                label="Service Commissions"
                 value={formatCurrency(summary?.total_service_incentive ?? 0)}
-                helper="Incentive % of completed service sales"
+                helper={
+                  summary?.incentive_base && (summary?.service_incentive_percent ?? 0) > 0
+                    ? `${summary.service_incentive_percent}% on ${formatCurrency(summary.month_service_value)}`
+                    : 'Commission % of service value'
+                }
                 icon={HandCoins}
                 tone="bg-emerald-50 text-emerald-700"
               />
               <MetricCard
-                label="Product Incentives"
+                label="Product Commissions"
                 value={formatCurrency(summary?.total_product_incentive ?? 0)}
-                helper="Incentive % of product sales"
+                helper={`On ${formatCurrency(summary?.month_product_value ?? 0)} product sales`}
                 icon={BarChart3}
                 tone="bg-violet-50 text-violet-700"
               />
@@ -637,7 +766,7 @@ const StaffMyEarnings: React.FC = () => {
                       >
                         <div className="flex items-start justify-between gap-4">
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span
                                 className={cn(
                                   'rounded-full px-2 py-1 text-[10px] font-semibold uppercase tracking-wide',
@@ -648,6 +777,7 @@ const StaffMyEarnings: React.FC = () => {
                               >
                                 {item.item_type === 'SERVICE' ? 'Service' : 'Product'}
                               </span>
+                              <EarningStatusBadge status={item.earning_status} />
                               <span className="text-xs text-gray-500">
                                 {formatDateDMY(item.date)}
                               </span>
@@ -656,16 +786,17 @@ const StaffMyEarnings: React.FC = () => {
                               {item.item_name}
                             </p>
                             <p className="text-xs text-gray-500">
+                              {item.client_name ? `${item.client_name} · ` : ''}
                               {item.reference_label || item.appointment_id || 'Direct billing'} ·{' '}
                               {item.note || 'Auto-calculated'}
                             </p>
                           </div>
-                          <div className="text-right">
+                          <div className="text-right tabular-nums">
                             <p className="font-bold text-emerald-700">
                               {formatCurrency(item.incentive_amount)}
                             </p>
                             <p className="text-xs text-gray-500">
-                              Sales {formatCurrency(item.net_amount)}
+                              Service Value {formatCurrency(item.net_amount)}
                             </p>
                           </div>
                         </div>
@@ -681,6 +812,203 @@ const StaffMyEarnings: React.FC = () => {
                 ? 'Refreshing your earnings numbers...'
                 : 'Incentives are calculated as your incentive % of real service/product sales after completion or payment. Cancelled appointments do not count, and refunds reduce earnings automatically.'}
             </div>
+          </div>
+        )}
+
+        {tab === 'transactions' && (
+          <div className="space-y-4 sm:space-y-5">
+            <SectionCard className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm">
+                <div>
+                  <span className="text-gray-500">Period Services:</span>{' '}
+                  <strong className="text-[var(--color-text-primary)]">
+                    {transactionsData?.period_services_count ?? summary?.month_services_count ?? 0}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-gray-500">Service Value:</span>{' '}
+                  <strong className="text-[var(--color-text-primary)]">
+                    {formatCurrency(
+                      transactionsData?.period_service_value ?? summary?.month_service_value ?? 0
+                    )}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-gray-500">My Earnings:</span>{' '}
+                  <strong className="text-emerald-700">
+                    {formatCurrency(
+                      transactionsData?.period_earnings ?? summary?.month_earnings_to_date ?? 0
+                    )}
+                  </strong>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:w-80">
+                <Select
+                  value={txItemType}
+                  onChange={(e) => setTxItemType(e.target.value)}
+                  options={TX_ITEM_TYPE_OPTIONS}
+                />
+                <Select
+                  value={txStatus}
+                  onChange={(e) => setTxStatus(e.target.value)}
+                  options={TX_STATUS_OPTIONS}
+                />
+              </div>
+            </SectionCard>
+
+            <TableShell>
+              <div className="block md:hidden divide-y divide-[var(--color-border-soft)]">
+                {txLoading ? (
+                  Array.from({ length: 4 }).map((_, idx) => (
+                    <div key={idx} className="p-4 space-y-2 animate-pulse">
+                      <div className="h-5 w-32 bg-[var(--color-surface-bg)] rounded" />
+                      <div className="h-10 bg-[var(--color-surface-bg)] rounded-xl" />
+                    </div>
+                  ))
+                ) : !(transactionsData?.items.length) ? (
+                  <div className="p-6">
+                    <EmptyState
+                      title="No transactions found"
+                      description="Completed service and product entries for this period will appear here."
+                    />
+                  </div>
+                ) : (
+                  transactionsData.items.map((item) => (
+                    <div key={item.id} className="p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-[var(--color-text-primary)]">
+                            {item.item_name}
+                          </p>
+                          <p className="text-xs text-gray-500">
+                            {formatDateDMY(item.date)} · {item.client_name || 'Walk-in'}
+                          </p>
+                          <p className="text-[11px] font-mono text-gray-500">
+                            {item.reference_label || item.appointment_id || '-'}
+                          </p>
+                        </div>
+                        <EarningStatusBadge status={item.earning_status} />
+                      </div>
+                      <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] pt-2 text-xs">
+                        <span>
+                          Service Value: <strong>{formatCurrency(item.net_amount)}</strong>
+                        </span>
+                        <span className="font-bold text-emerald-700">
+                          Earned: {formatCurrency(item.incentive_amount)}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="bg-[var(--color-surface-bg)] text-xs uppercase tracking-wide text-gray-500">
+                    <tr>
+                      <th className="whitespace-nowrap px-4 py-3 text-left font-bold">Date</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-left font-bold">Service / Item</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-left font-bold">Client</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-left font-bold">Bill / Appt Ref</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Service Value</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Commission Earned</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-center font-bold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-border-soft)]">
+                    {txLoading ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-sm text-gray-500">
+                          Loading transactions...
+                        </td>
+                      </tr>
+                    ) : !(transactionsData?.items.length) ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10">
+                          <EmptyState
+                            title="No transactions found"
+                            description="Completed service and product entries for this period will appear here."
+                          />
+                        </td>
+                      </tr>
+                    ) : (
+                      transactionsData.items.map((item) => (
+                        <tr key={item.id} className="transition hover:bg-[var(--color-surface-bg)]/70">
+                          <td className="whitespace-nowrap px-4 py-3.5 text-xs text-gray-600">
+                            {formatDateDMY(item.date)}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase',
+                                  item.item_type === 'SERVICE'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-violet-50 text-violet-700'
+                                )}
+                              >
+                                {item.item_type === 'SERVICE' ? 'Service' : 'Product'}
+                              </span>
+                              <span className="font-semibold text-[var(--color-text-primary)]">
+                                {item.item_name}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5 text-xs text-gray-600">
+                            {item.client_name || 'Walk-in'}
+                          </td>
+                          <td className="px-4 py-3.5 font-mono text-xs text-gray-600">
+                            {item.reference_label || item.appointment_id || '-'}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right font-semibold tabular-nums">
+                            {formatCurrency(item.net_amount)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right font-bold tabular-nums text-emerald-700">
+                            {formatCurrency(item.incentive_amount)}
+                            {(item.commission_rate_pct ?? 0) > 0 ? (
+                              <span className="ml-1 text-[11px] font-normal text-gray-500">
+                                ({item.commission_rate_pct}%)
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-center">
+                            <EarningStatusBadge status={item.earning_status} />
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </TableShell>
+
+            {(transactionsData?.pages ?? 1) > 1 && (
+              <SectionCard className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-gray-500">
+                  Showing page <span className="font-medium">{transactionsData?.page}</span> of{' '}
+                  <span className="font-medium">{transactionsData?.pages}</span> ({transactionsData?.total}{' '}
+                  entries)
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={txPage <= 1}
+                    onClick={() => setTxPage((prev) => Math.max(1, prev - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={txPage >= (transactionsData?.pages ?? 1)}
+                    onClick={() => setTxPage((prev) => prev + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </SectionCard>
+            )}
           </div>
         )}
 
@@ -743,11 +1071,11 @@ const StaffMyEarnings: React.FC = () => {
                 <thead className="bg-[var(--color-surface-bg)] text-xs uppercase tracking-wide text-gray-500">
                   <tr>
                     <th className="whitespace-nowrap px-4 py-3 text-left font-bold">Date</th>
-                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Service</th>
-                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Product</th>
-                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Service Incentive</th>
-                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Product Incentive</th>
-                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Incentive Total</th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Service Value</th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Product Value</th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Service Commission</th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">Product Commission</th>
+                    <th className="whitespace-nowrap px-4 py-3 text-right font-bold">My Earnings</th>
                     <th className="whitespace-nowrap px-4 py-3 text-left font-bold">Appointments</th>
                   </tr>
                 </thead>

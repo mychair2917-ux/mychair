@@ -100,20 +100,22 @@ class IncentiveCalculationService:
         paid_amount: float,
         payment_status: str,
         total_refunded: float = 0.0,
+        gross_paid: Optional[float] = None,
     ) -> tuple[float, float, float]:
         if total_amount <= 0:
             return 0.0, 0.0, 0.0
 
         p_status = (payment_status or "").upper()
-        if p_status == "PAID" or paid_amount >= total_amount:
+        effective_gross_paid = gross_paid if gross_paid is not None else paid_amount
+        if gross_paid is None and (p_status == "PAID" or paid_amount >= total_amount):
             collected_ratio = 1.0
-        elif p_status in {"PENDING", "UNPAID"} and paid_amount <= 0:
+        elif p_status in {"PENDING", "UNPAID"} and effective_gross_paid <= 0 and paid_amount <= 0:
             collected_ratio = 0.0
         else:
-            collected_ratio = min(max(paid_amount / total_amount, 0.0), 1.0)
+            collected_ratio = min(max(effective_gross_paid / total_amount, 0.0), 1.0)
 
         refund_ratio = min(max(total_refunded / total_amount, 0.0), 1.0) if total_refunded > 0 else 0.0
-        net_collection_ratio = max(collected_ratio - refund_ratio, 0.0)
+        net_collection_ratio = max(round(collected_ratio - refund_ratio, 6), 0.0)
         return collected_ratio, refund_ratio, net_collection_ratio
 
     @classmethod
@@ -130,13 +132,36 @@ class IncentiveCalculationService:
         paid_amount = float(invoice.paid_amount or 0.0)
 
         total_refunded = 0.0
+        gross_paid: Optional[float] = None
         if payments:
-            total_refunded = sum(max(float(p.refunded_amount or 0.0), 0.0) for p in payments)
+            active_payments = [
+                p
+                for p in payments
+                if not getattr(p, "is_deleted", False)
+                and (getattr(p, "status", "") or "").upper()
+                not in {"FAILED", "CANCELLED", "VOIDED", "REVERSED"}
+            ]
+            if active_payments:
+                total_refunded = sum(
+                    max(float(getattr(p, "refunded_amount", 0.0) or 0.0), 0.0)
+                    for p in active_payments
+                )
+                gross_from_payments = sum(
+                    max(float(getattr(p, "amount", 0.0) or 0.0), 0.0)
+                    for p in active_payments
+                )
+                # Guard against test mocks that omit numeric payment.amount
+                if gross_from_payments > 0:
+                    gross_paid = gross_from_payments
 
         eligible = cls.is_invoice_eligible(invoice_status, payment_status, paid_amount, appointment_status)
 
         collected_ratio, refund_ratio, net_collection_ratio = cls.calculate_ratios(
-            total_amount, paid_amount, payment_status, total_refunded
+            total_amount,
+            paid_amount,
+            payment_status,
+            total_refunded,
+            gross_paid=gross_paid,
         )
 
         lines: List[LineIncentiveBreakdown] = []
@@ -181,22 +206,49 @@ class IncentiveCalculationService:
                 lines=lines,
             )
 
-        # Proportional allocation of bill-level discount across lines
+        # Proportional allocation of unallocated bill-level discount across lines.
+        # Note: billing.py stores sum(item.discount) in invoice.discount_amount;
+        # subtracting total_line_discounts prevents double-subtracting line discounts.
         total_items_gross = sum(
             max(float(it.unit_price or 0.0) * max(int(it.quantity or 1), 1), 0.0)
             for it in invoice.items
         )
-        bill_discount = float(invoice.discount_amount or 0.0)
+        total_line_discounts = sum(
+            max(float(it.discount or 0.0), 0.0)
+            for it in invoice.items
+        )
+        raw_bill_discount = max(float(invoice.discount_amount or 0.0), 0.0)
+        unallocated_bill_discount = max(
+            round(raw_bill_discount - total_line_discounts, 2),
+            0.0,
+        )
 
-        for item in invoice.items:
+        # Precompute proportional bill discount allocations with rounding residual on last positive-gross item
+        allocations: List[float] = [0.0] * len(invoice.items)
+        if unallocated_bill_discount > 0 and total_items_gross > 0:
+            positive_indices = [
+                idx
+                for idx, it in enumerate(invoice.items)
+                if max(float(it.unit_price or 0.0) * max(int(it.quantity or 1), 1), 0.0) > 0
+            ]
+            allocated_sum = 0.0
+            for pos_i, idx in enumerate(positive_indices):
+                it = invoice.items[idx]
+                item_gross = round(float(it.unit_price or 0.0) * max(int(it.quantity or 1), 1), 2)
+                if pos_i == len(positive_indices) - 1:
+                    allocations[idx] = max(round(unallocated_bill_discount - allocated_sum, 2), 0.0)
+                else:
+                    share = round(unallocated_bill_discount * (item_gross / total_items_gross), 2)
+                    allocations[idx] = share
+                    allocated_sum = round(allocated_sum + share, 2)
+
+        for idx, item in enumerate(invoice.items):
             qty = max(int(item.quantity or 1), 1)
             u_price = float(item.unit_price or 0.0)
             gross = round(u_price * qty, 2)
             svc_disc = float(item.discount or 0.0)
 
-            allocated_bill_disc = 0.0
-            if bill_discount > 0 and total_items_gross > 0:
-                allocated_bill_disc = round(bill_discount * (gross / total_items_gross), 2)
+            allocated_bill_disc = allocations[idx]
 
             total_disc = round(svc_disc + allocated_bill_disc, 2)
             subtotal = round(max(gross - total_disc, 0.0), 2)

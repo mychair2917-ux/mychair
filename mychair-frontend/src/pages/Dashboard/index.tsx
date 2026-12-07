@@ -13,8 +13,10 @@ import {
   OperationsPanel,
   PaymentCollectionSection,
   PerformanceList,
+  PersonalEarningsSection,
   QuickActionsBar,
   StaffPerformancePanel,
+  TeamPerformanceSection,
   TrendCharts,
 } from './DashboardWidgets';
 
@@ -22,7 +24,7 @@ const Dashboard: React.FC = () => {
   const user = useAppSelector((state) => state.auth.user);
   const orgId = useAppSelector((state) => state.auth.orgId);
   const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
-  const { handleAction, navigateToLeave } = useDashboardActions();
+  const { handleAction, navigateToLeave, navigateToMyEarnings } = useDashboardActions();
   const displayName = useMemo(() => {
     const name = getUserDisplayName(user);
     if (name && name !== 'User') return name;
@@ -162,6 +164,24 @@ const Dashboard: React.FC = () => {
           {dashboard.payment_summary && (
             <section aria-label="Payment collection tracking">
               <PaymentCollectionSection summary={dashboard.payment_summary} />
+            </section>
+          )}
+
+          {dashboard.personal_earnings && (
+            <section aria-label="Personal work performance and earnings">
+              <PersonalEarningsSection
+                overview={dashboard.personal_earnings}
+                onOpenMyEarnings={() => navigateToMyEarnings()}
+              />
+            </section>
+          )}
+
+          {dashboard.team_performance && (
+            <section aria-label="Staff performance and earnings">
+              <TeamPerformanceSection
+                team={dashboard.team_performance}
+                onInspectStaff={(staffId) => navigateToMyEarnings(staffId)}
+              />
             </section>
           )}
 

@@ -67,14 +67,14 @@ class PayrollService:
         return user_display_name(user)
 
     @staticmethod
-    def _month_range(month: int, year: int) -> Tuple[datetime, datetime]:
-        """Return [start, end) UTC datetimes bounding the given month."""
-        start = datetime(year, month, 1, tzinfo=timezone.utc)
+    def _month_range(month: int, year: int, tz: Any = timezone.utc) -> Tuple[datetime, datetime]:
+        """Return [start, end) UTC datetimes bounding the given calendar month in `tz`."""
+        local_start = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
         if month == 12:
-            end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+            local_end = datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=tz)
         else:
-            end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
-        return start, end
+            local_end = datetime(year, month + 1, 1, 0, 0, 0, tzinfo=tz)
+        return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     async def _list_employee_users(
         self, salon_id: str, active_only: bool = False
@@ -233,13 +233,19 @@ class PayrollService:
         using the unified IncentiveCalculationService.
         Returns: ({ staff_id: {"service": float, "product": float} }, eligible_invoice_count, cancelled_app_count)
         """
-        start, end = self._month_range(month, year)
+        from app.services.payment_summary import resolve_salon_timezone
+
+        salon_tz = await resolve_salon_timezone(salon_id)
+        start, end = self._month_range(month, year, salon_tz)
         invoices = await Invoice.find(
             {
                 "tenant_id": salon_id,
                 "is_deleted": False,
                 "status": {"$ne": "VOIDED"},
-                "created_at": {"$gte": start, "$lt": end},
+                "$or": [
+                    {"finalized_at": {"$gte": start, "$lt": end}},
+                    {"finalized_at": None, "created_at": {"$gte": start, "$lt": end}},
+                ],
             }
         ).to_list()
 

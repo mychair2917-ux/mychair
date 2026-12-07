@@ -5,6 +5,7 @@ from collections import defaultdict
 from beanie import PydanticObjectId
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from app.auth.module_permission_registry import (
     BILLING_BILLS,
@@ -18,6 +19,7 @@ from app.auth.rbac_config import (
     ROLE_SALON_OWNER,
     ROLE_SUPER_ADMIN,
     Module,
+    employee_list_roles_visible,
     normalize_role,
 )
 from app.constants.leave_options import LEAVE_STATUS_PENDING
@@ -42,17 +44,21 @@ from app.schemas.dashboard import (
     DashboardQuickAction,
     DashboardResponse,
     DashboardRoleView,
+    DashboardServiceEarningItem,
     PerformanceItem,
+    PersonalEarningsOverview,
     StaffAttendanceStatus,
     StaffPerformanceMetrics,
+    StaffPerformanceSummaryItem,
+    TeamPerformanceOverview,
     TrendPoint,
 )
 from app.services.attendance import AttendanceService
 from app.services.inventory import InventoryService
 from app.services.my_earnings import MyEarningsService
-from app.services.payment_summary import compute_salon_payment_summary
+from app.services.payment_summary import compute_salon_payment_summary, resolve_salon_timezone
 from app.services.subscription_service import SubscriptionService
-from app.utils.timezone import now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc
 
 PAID_STATUSES = {"PAID", "PARTIALLY_PAID"}
 ACTIVE_APPOINTMENT_STATUSES = {
@@ -84,18 +90,20 @@ class DashboardService:
         return "staff"
 
     @staticmethod
-    def _day_range(day: datetime) -> Tuple[datetime, datetime]:
-        start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        return start, start + timedelta(days=1)
+    def _day_range(day: datetime, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+        local = day.astimezone(tz)
+        local_start = datetime(local.year, local.month, local.day, 0, 0, 0, tzinfo=tz)
+        local_end = local_start + timedelta(days=1)
+        return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _month_range(month: int, year: int) -> Tuple[datetime, datetime]:
-        start = datetime(year, month, 1, tzinfo=timezone.utc)
+    def _month_range(month: int, year: int, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+        local_start = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
         if month == 12:
-            end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+            local_end = datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=tz)
         else:
-            end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
-        return start, end
+            local_end = datetime(year, month + 1, 1, 0, 0, 0, tzinfo=tz)
+        return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
     def _format_currency(amount: float) -> str:
@@ -185,6 +193,117 @@ class DashboardService:
             return False
         return has_permission(normalized, "leave.approve") or self._can_access_module(
             normalized, Module.LEAVE, merged_permissions
+        )
+
+    def _can_view_personal_earnings(
+        self, role: str, merged_permissions: Dict[str, bool]
+    ) -> bool:
+        normalized = normalize_role(role) or role
+        if merged_permissions and Module.MY_EARNINGS.value in merged_permissions:
+            return bool(merged_permissions[Module.MY_EARNINGS.value])
+        return can_access_permission(normalized, Module.MY_EARNINGS.value, None)
+
+    def _can_view_team_performance(
+        self, role: str, merged_permissions: Dict[str, bool]
+    ) -> bool:
+        normalized = normalize_role(role) or role
+        if normalized == ROLE_EMPLOYEE:
+            return False
+        if normalized in {ROLE_SUPER_ADMIN, ROLE_SALON_OWNER, ROLE_SALON_ADMIN}:
+            return True
+        if normalized == ROLE_SALON_MANAGER:
+            if merged_permissions and Module.EMPLOYEES.value in merged_permissions:
+                return bool(merged_permissions[Module.EMPLOYEES.value])
+            return can_access_permission(normalized, Module.EMPLOYEES.value, None) or has_permission(
+                normalized, "staff.manage"
+            )
+        return False
+
+    async def _build_personal_earnings_overview(
+        self, user: User
+    ) -> Tuple[Any, PersonalEarningsOverview]:
+        earnings = await self._earnings_service.get_summary(user)
+        recent_items = await self._earnings_service.list_recent_activity(user, limit=10)
+        overview = PersonalEarningsOverview(
+            today_services_count=earnings.today_services_count,
+            today_service_value=earnings.today_service_value,
+            today_product_value=earnings.today_product_value,
+            today_earnings=earnings.today_earnings,
+            today_service_earnings=earnings.today_service_earnings,
+            today_product_earnings=earnings.product_incentive_today,
+            month_services_count=earnings.month_services_count,
+            month_service_value=earnings.month_service_value,
+            month_product_value=earnings.month_product_value,
+            month_earnings=earnings.month_earnings_to_date,
+            month_service_earnings=earnings.month_service_earnings,
+            month_product_earnings=earnings.total_product_incentive,
+            service_incentive_percent=earnings.service_incentive_percent,
+            product_incentive_percent=earnings.product_incentive_percent,
+            incentive_base=earnings.incentive_base,
+            timezone=earnings.timezone,
+            recent_services=[
+                DashboardServiceEarningItem(
+                    id=item.id,
+                    date=item.date.isoformat(),
+                    service_name=item.item_name,
+                    item_type=item.item_type,
+                    client_name=item.client_name,
+                    appointment_id=item.appointment_id,
+                    invoice_id=item.invoice_id,
+                    invoice_number=item.reference_label,
+                    service_value=item.net_amount,
+                    commission_rate_pct=item.commission_rate_pct,
+                    commission_earned=item.incentive_amount,
+                    earning_status=item.earning_status,
+                )
+                for item in recent_items
+            ],
+        )
+        return earnings, overview
+
+    async def _build_team_performance_overview(
+        self,
+        user: User,
+        tenant_id: str,
+        merged_permissions: Dict[str, bool],
+    ) -> Optional[TeamPerformanceOverview]:
+        if not self._can_view_team_performance(user.role, merged_permissions):
+            return None
+        visible_roles = employee_list_roles_visible(user.role)
+        if not visible_roles:
+            return None
+
+        staff_query: Dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "is_deleted": False,
+            "is_active": True,
+            "role": {"$in": list(visible_roles)},
+        }
+        if getattr(user, "branch_id", None):
+            staff_query["$or"] = [
+                {"branch_id": user.branch_id},
+                {"branch_id": None},
+                {"branch_id": ""},
+            ]
+        staff_users = await User.find(staff_query).to_list()
+        summary = await self._earnings_service.get_team_performance_summary(
+            tenant_id=tenant_id,
+            staff_users=staff_users,
+            branch_id=getattr(user, "branch_id", None),
+        )
+        can_inspect = self._can_view_personal_earnings(user.role, merged_permissions)
+        return TeamPerformanceOverview(
+            today_services_count=summary["today_services_count"],
+            today_service_value=summary["today_service_value"],
+            today_staff_earnings=summary["today_staff_earnings"],
+            month_services_count=summary["month_services_count"],
+            month_service_value=summary["month_service_value"],
+            month_staff_earnings=summary["month_staff_earnings"],
+            can_inspect_staff=can_inspect,
+            timezone=summary["timezone"],
+            staff_breakdown=[
+                StaffPerformanceSummaryItem(**row) for row in summary["staff_breakdown"]
+            ],
         )
 
     async def _count_pending_leave_requests(
@@ -508,9 +627,11 @@ class DashboardService:
         tenant_id: str,
         merged_permissions: Dict[str, bool],
     ) -> DashboardResponse:
+        salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
-        today_start, today_end = self._day_range(today)
-        month_start, month_end = self._month_range(today.month, today.year)
+        today_local = today.astimezone(salon_tz)
+        today_start, today_end = self._day_range(today, salon_tz)
+        month_start, month_end = self._month_range(today_local.month, today_local.year, salon_tz)
         base_query = {"tenant_id": tenant_id, "is_deleted": False}
 
         min_invoice_date = min(month_start, today_start - timedelta(days=6))
@@ -521,7 +642,10 @@ class DashboardService:
             {
                 **base_query,
                 "status": {"$ne": "VOIDED"},
-                "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date},
+                "$or": [
+                    {"finalized_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
+                    {"finalized_at": None, "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
+                ],
             }
         ).to_list()
 
@@ -539,13 +663,13 @@ class DashboardService:
             }
         ).count()
 
-        appointment_trend_coro = self._appointment_trend_tenant(tenant_id, today, days=7)
+        appointment_trend_coro = self._appointment_trend_tenant(tenant_id, today, days=7, tz=salon_tz)
 
         attendance_coro = (
             self._attendance_service.get_attendance_summary(
                 user,
-                date_from=today.strftime("%Y-%m-%d"),
-                date_to=today.strftime("%Y-%m-%d"),
+                date_from=today_local.strftime("%Y-%m-%d"),
+                date_to=today_local.strftime("%Y-%m-%d"),
                 salon_id=tenant_id,
             )
             if self._can_view_attendance(user.role, merged_permissions)
@@ -598,14 +722,14 @@ class DashboardService:
         today_revenue = sum(
             max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
             for inv in invoices
-            if inv.created_at
-            and today_start <= self._ensure_utc(inv.created_at) < today_end
+            if (inv.finalized_at or inv.created_at)
+            and today_start <= self._ensure_utc(inv.finalized_at or inv.created_at) < today_end
         )
         monthly_revenue = sum(
             max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
             for inv in invoices
-            if inv.created_at
-            and month_start <= self._ensure_utc(inv.created_at) < month_end
+            if (inv.finalized_at or inv.created_at)
+            and month_start <= self._ensure_utc(inv.finalized_at or inv.created_at) < month_end
         )
 
         appointments_today = len(appointments)
@@ -706,7 +830,7 @@ class DashboardService:
 
         upcoming, revenue_trend, top_staff, top_services = await asyncio.gather(
             self._upcoming_appointments(appointments),
-            self._revenue_trend(invoices, today, days=7),
+            self._revenue_trend(invoices, today, days=7, tz=salon_tz),
             self._top_staff(invoices, today_start, today_end),
             self._top_services(invoices, month_start, month_end),
         )
@@ -770,8 +894,10 @@ class DashboardService:
         tenant_id: str,
         merged_permissions: Dict[str, bool],
     ) -> DashboardResponse:
+        salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
-        today_start, today_end = self._day_range(today)
+        today_local = today.astimezone(salon_tz)
+        today_start, today_end = self._day_range(today, salon_tz)
         base_query = {"tenant_id": tenant_id, "is_deleted": False}
 
         appointments = await Appointment.find(
@@ -805,7 +931,52 @@ class DashboardService:
             ),
         ]
 
-        month_start, month_end = self._month_range(today.month, today.year)
+        personal_earnings: Optional[PersonalEarningsOverview] = None
+        if self._can_view_personal_earnings(user.role, merged_permissions):
+            mgr_summary, personal_earnings = await self._build_personal_earnings_overview(user)
+            kpis.extend(
+                [
+                    DashboardKpi(
+                        key="my_service_value",
+                        label="My Service Value (Today)",
+                        value=self._format_currency(mgr_summary.today_service_value),
+                        sub=f"{mgr_summary.today_services_count} service{'s' if mgr_summary.today_services_count != 1 else ''}",
+                        tone="blue",
+                    ),
+                    DashboardKpi(
+                        key="my_earnings",
+                        label="My Earnings (Today)",
+                        value=self._format_currency(mgr_summary.today_earnings),
+                        sub=f"Month: ₹{self._format_currency(mgr_summary.month_earnings_to_date)}",
+                        tone="emerald",
+                    ),
+                ]
+            )
+
+        team_performance = await self._build_team_performance_overview(
+            user, tenant_id, merged_permissions
+        )
+        if team_performance is not None:
+            kpis.extend(
+                [
+                    DashboardKpi(
+                        key="team_service_value",
+                        label="Staff Service Value (Today)",
+                        value=self._format_currency(team_performance.today_service_value),
+                        sub=f"{team_performance.today_services_count} services",
+                        tone="purple",
+                    ),
+                    DashboardKpi(
+                        key="team_staff_earnings",
+                        label="Staff Earnings (Today)",
+                        value=self._format_currency(team_performance.today_staff_earnings),
+                        sub=f"Month: ₹{self._format_currency(team_performance.month_staff_earnings)}",
+                        tone="emerald",
+                    ),
+                ]
+            )
+
+        month_start, month_end = self._month_range(today_local.month, today_local.year, salon_tz)
         min_invoice_date = min(month_start, today_start - timedelta(days=6))
         max_invoice_date = max(month_end, today_end)
 
@@ -815,14 +986,17 @@ class DashboardService:
                 {
                     **base_query,
                     "status": {"$ne": "VOIDED"},
-                    "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date},
+                    "$or": [
+                        {"finalized_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
+                        {"finalized_at": None, "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
+                    ],
                 }
             ).to_list()
             today_revenue = sum(
                 max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
                 for inv in invoices
-                if inv.created_at
-                and today_start <= self._ensure_utc(inv.created_at) < today_end
+                if (inv.finalized_at or inv.created_at)
+                and today_start <= self._ensure_utc(inv.finalized_at or inv.created_at) < today_end
             )
             kpis.append(
                 DashboardKpi(
@@ -837,8 +1011,8 @@ class DashboardService:
         if self._can_view_attendance(user.role, merged_permissions):
             summary = await self._attendance_service.get_attendance_summary(
                 user,
-                date_from=today.strftime("%Y-%m-%d"),
-                date_to=today.strftime("%Y-%m-%d"),
+                date_from=today_local.strftime("%Y-%m-%d"),
+                date_to=today_local.strftime("%Y-%m-%d"),
                 salon_id=tenant_id,
             )
             attendance_summary = AttendanceSnapshot(
@@ -873,7 +1047,7 @@ class DashboardService:
         top_services: List[PerformanceItem] = []
         top_staff: List[PerformanceItem] = []
         if invoices:
-            revenue_trend = await self._revenue_trend(invoices, today, days=7)
+            revenue_trend = await self._revenue_trend(invoices, today, days=7, tz=salon_tz)
             top_services = await self._top_services(invoices, month_start, month_end)
             top_staff = await self._top_staff(invoices, today_start, today_end)
 
@@ -896,14 +1070,14 @@ class DashboardService:
 
         return DashboardResponse(
             role_view="manager",
-            subtitle="Salon operations overview.",
+            subtitle="Salon operations, personal earnings, and team performance overview.",
             kpis=kpis,
             quick_actions=self._quick_actions_for_role(
                 user.role, merged_permissions, role_view="manager"
             ),
             revenue_trend=revenue_trend,
             appointment_trend=await self._appointment_trend_tenant(
-                tenant_id, today, days=7
+                tenant_id, today, days=7, tz=salon_tz
             ),
             upcoming_appointments=upcoming,
             top_staff=top_staff,
@@ -912,6 +1086,8 @@ class DashboardService:
             alerts=alerts,
             attendance_summary=attendance_summary,
             payment_summary=payment_summary,
+            personal_earnings=personal_earnings,
+            team_performance=team_performance,
         )
 
     async def _build_staff_dashboard(
@@ -920,26 +1096,29 @@ class DashboardService:
         tenant_id: str,
         merged_permissions: Dict[str, bool],
     ) -> DashboardResponse:
+        salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
-        today_start, today_end = self._day_range(today)
+        today_start, today_end = self._day_range(today, salon_tz)
         staff_id = str(user.id)
 
         appointments = await Appointment.find(
             {
                 "tenant_id": tenant_id,
-                "staff_id": staff_id,
                 "is_deleted": False,
                 "start_datetime": {"$gte": today_start, "$lt": today_end},
+                "$or": [
+                    {"staff_id": staff_id},
+                    {"services.staff_id": staff_id},
+                ],
             }
         ).to_list()
         appointments_today = len(appointments)
-        completed_today = sum(
-            1 for apt in appointments if apt.status in COMPLETED_APPOINTMENT_STATUSES
-        )
 
-        earnings = await self._earnings_service.get_summary(user)
-        assigned_clients = earnings.completed_appointments_count
-        incentives_earned = earnings.today_incentives
+        can_view_earnings = self._can_view_personal_earnings(user.role, merged_permissions)
+        earnings = None
+        personal_earnings: Optional[PersonalEarningsOverview] = None
+        if can_view_earnings:
+            earnings, personal_earnings = await self._build_personal_earnings_overview(user)
 
         attendance_status = await self._attendance_service.get_today_status(user)
         staff_attendance = StaffAttendanceStatus(
@@ -956,24 +1135,34 @@ class DashboardService:
                 value=str(appointments_today),
                 tone="blue",
             ),
-            DashboardKpi(
-                key="completed_services",
-                label="Completed Services",
-                value=str(completed_today),
-                tone="blue",
-            ),
-            DashboardKpi(
-                key="assigned_clients",
-                label="Assigned Clients",
-                value=str(assigned_clients),
-                tone="purple",
-            ),
-            DashboardKpi(
-                key="incentives_earned",
-                label="Incentives Earned",
-                value=self._format_currency(incentives_earned),
-                tone="emerald",
-            ),
+        ]
+        if earnings is not None:
+            kpis.extend(
+                [
+                    DashboardKpi(
+                        key="completed_services",
+                        label="Today's Completed Services",
+                        value=str(earnings.today_services_count),
+                        sub=f"{earnings.month_services_count} this month",
+                        tone="blue",
+                    ),
+                    DashboardKpi(
+                        key="today_service_value",
+                        label="Today's Service Value",
+                        value=self._format_currency(earnings.today_service_value),
+                        sub=f"Month: ₹{self._format_currency(earnings.month_service_value)}",
+                        tone="purple",
+                    ),
+                    DashboardKpi(
+                        key="today_earnings",
+                        label="Today's My Earnings",
+                        value=self._format_currency(earnings.today_earnings),
+                        sub=f"Month: ₹{self._format_currency(earnings.month_earnings_to_date)}",
+                        tone="emerald",
+                    ),
+                ]
+            )
+        kpis.append(
             DashboardKpi(
                 key="attendance_status",
                 label="Attendance Status",
@@ -984,20 +1173,20 @@ class DashboardService:
                     else None
                 ),
                 tone="gold",
-            ),
-        ]
+            )
+        )
 
         upcoming = await self._upcoming_appointments(
             appointments, staff_name=self._staff_name(user)
         )
         performance = StaffPerformanceMetrics(
-            monthly_services=earnings.completed_appointments_count,
-            target_progress_percent=earnings.target_progress_percent,
+            monthly_services=earnings.month_services_count if earnings else 0,
+            target_progress_percent=earnings.target_progress_percent if earnings else 0.0,
         )
 
         return DashboardResponse(
             role_view="staff",
-            subtitle="Your personal schedule and performance for today.",
+            subtitle="Your personal work performance, service value, and earnings.",
             kpis=kpis,
             quick_actions=self._quick_actions_for_role(
                 user.role, merged_permissions, role_view="staff"
@@ -1005,6 +1194,8 @@ class DashboardService:
             upcoming_appointments=upcoming,
             staff_attendance=staff_attendance,
             performance=performance,
+            personal_earnings=personal_earnings,
+            team_performance=None,
         )
 
     def _quick_actions_for_role(
@@ -1148,28 +1339,35 @@ class DashboardService:
         invoices: List[Invoice],
         today: datetime,
         days: int = 7,
+        tz: ZoneInfo = timezone.utc,
     ) -> List[TrendPoint]:
         points: List[TrendPoint] = []
+        today_local = today.astimezone(tz)
         for offset in range(days - 1, -1, -1):
             day = today - timedelta(days=offset)
-            start, end = self._day_range(day)
+            day_local = today_local - timedelta(days=offset)
+            start, end = self._day_range(day, tz)
             total = sum(
                 self._invoice_net_revenue(inv)
                 for inv in invoices
-                if inv.created_at
-                and start <= self._ensure_utc(inv.created_at) < end
+                if (inv.finalized_at or inv.created_at)
+                and start <= self._ensure_utc(inv.finalized_at or inv.created_at) < end
             )
             points.append(
-                TrendPoint(label=day.strftime("%d/%m"), value=round(total, 2))
+                TrendPoint(label=day_local.strftime("%d/%m"), value=round(total, 2))
             )
         return points
 
     async def _appointment_trend_tenant(
-        self, tenant_id: str, today: datetime, days: int = 7
+        self,
+        tenant_id: str,
+        today: datetime,
+        days: int = 7,
+        tz: ZoneInfo = timezone.utc,
     ) -> List[TrendPoint]:
         earliest_day = today - timedelta(days=days - 1)
-        overall_start, _ = self._day_range(earliest_day)
-        _, overall_end = self._day_range(today)
+        overall_start, _ = self._day_range(earliest_day, tz)
+        _, overall_end = self._day_range(today, tz)
 
         appointments = await Appointment.find(
             {
@@ -1180,15 +1378,17 @@ class DashboardService:
         ).to_list()
 
         points: List[TrendPoint] = []
+        today_local = today.astimezone(tz)
         for offset in range(days - 1, -1, -1):
             day = today - timedelta(days=offset)
-            start, end = self._day_range(day)
+            day_local = today_local - timedelta(days=offset)
+            start, end = self._day_range(day, tz)
             count = sum(
                 1
                 for apt in appointments
                 if apt.start_datetime and start <= self._ensure_utc(apt.start_datetime) < end
             )
-            points.append(TrendPoint(label=day.strftime("%d/%m"), value=float(count)))
+            points.append(TrendPoint(label=day_local.strftime("%d/%m"), value=float(count)))
         return points
 
     async def _appointment_trend_global(
@@ -1228,9 +1428,10 @@ class DashboardService:
             lambda: {"name": "Staff", "amount": 0.0}
         )
         for invoice in invoices:
-            if not invoice.created_at:
+            raw_dt = invoice.finalized_at or invoice.created_at
+            if not raw_dt:
                 continue
-            created = self._ensure_utc(invoice.created_at)
+            created = self._ensure_utc(raw_dt)
             if not (start <= created < end):
                 continue
             for item in invoice.items:
@@ -1258,9 +1459,10 @@ class DashboardService:
     ) -> List[PerformanceItem]:
         totals: Dict[str, float] = defaultdict(float)
         for invoice in invoices:
-            if not invoice.created_at:
+            raw_dt = invoice.finalized_at or invoice.created_at
+            if not raw_dt:
                 continue
-            created = self._ensure_utc(invoice.created_at)
+            created = self._ensure_utc(raw_dt)
             if not (start <= created < end):
                 continue
             for item in invoice.items:

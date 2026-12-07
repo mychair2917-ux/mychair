@@ -581,9 +581,9 @@ const BillsSection: React.FC<{
 
   const paymentStatusFilter =
     activeTab === 'paid' ? 'PAID'
-    : activeTab === 'pending' ? 'PENDING'
-    : activeTab === 'partially_paid' ? 'PARTIALLY_PAID'
-    : undefined;
+      : activeTab === 'pending' ? 'PENDING'
+        : activeTab === 'partially_paid' ? 'PARTIALLY_PAID'
+          : undefined;
 
   const { data, isLoading, isFetching, isError, refetch } = useListBillsQuery(
     {
@@ -1048,10 +1048,10 @@ const BillsSection: React.FC<{
                   totalPages <= 5
                     ? i + 1
                     : page <= 3
-                    ? i + 1
-                    : page >= totalPages - 2
-                    ? totalPages - 4 + i
-                    : page - 2 + i;
+                      ? i + 1
+                      : page >= totalPages - 2
+                        ? totalPages - 4 + i
+                        : page - 2 + i;
                 if (pn < 1 || pn > totalPages) return null;
                 return (
                   <button
@@ -1169,8 +1169,8 @@ const BillingFinance: React.FC = () => {
         return <ExpensesSection activeTab={activeTab} salonId={salonId} />;
       case 'tips':
         return <TipsManagementSection salonId={salonId} activeTab={activeTab} />;
-    
-     
+
+
       default:
         return null;
     }

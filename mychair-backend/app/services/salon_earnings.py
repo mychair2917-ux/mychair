@@ -3,7 +3,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
 
 from beanie import PydanticObjectId
 
@@ -11,6 +12,7 @@ from app.core import tenant_context
 from app.models.appointment import Appointment
 from app.models.billing import Invoice, Payment
 from app.models.inventory import ProductInventory
+from app.models.payroll import Payroll
 from app.models.user import User
 from app.schemas.salon_earnings import (
     EarningsTrendPoint,
@@ -126,36 +128,37 @@ class SalonEarningsService:
         return round(max(subtotal, 0.0) * max(tax_rate, 0.0) / 100.0, 2)
 
     @staticmethod
-    def _day_range(day: datetime) -> Tuple[datetime, datetime]:
-        start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        return start, start + timedelta(days=1)
+    def _day_range(day: datetime, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+        local = day.astimezone(tz)
+        local_start = datetime(local.year, local.month, local.day, 0, 0, 0, tzinfo=tz)
+        local_end = local_start + timedelta(days=1)
+        return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _month_range(month: int, year: int) -> Tuple[datetime, datetime]:
-        start = datetime(year, month, 1, tzinfo=timezone.utc)
+    def _month_range(month: int, year: int, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+        local_start = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
         if month == 12:
-            end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+            local_end = datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=tz)
         else:
-            end = datetime(year, month + 1, 1, tzinfo=timezone.utc)
-        return start, end
+            local_end = datetime(year, month + 1, 1, 0, 0, 0, tzinfo=tz)
+        return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _week_range(day: datetime) -> Tuple[datetime, datetime]:
-        start = day.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
-            days=day.weekday()
-        )
-        return start, start + timedelta(days=7)
+    def _week_range(day: datetime, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+        local = day.astimezone(tz)
+        local_day_start = datetime(local.year, local.month, local.day, 0, 0, 0, tzinfo=tz)
+        local_start = local_day_start - timedelta(days=local_day_start.weekday())
+        local_end = local_start + timedelta(days=7)
+        return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _parse_iso_date(value: Optional[str]) -> Optional[datetime]:
+    def _parse_iso_date(value: Optional[str], tz: ZoneInfo = timezone.utc) -> Optional[datetime]:
         if not value:
             return None
         parsed = datetime.fromisoformat(value)
-        return (
-            parsed.replace(tzinfo=timezone.utc)
-            if parsed.tzinfo is None
-            else parsed.astimezone(timezone.utc)
-        )
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=tz)
+        return parsed.astimezone(tz)
 
     def _resolve_range(
         self,
@@ -165,48 +168,52 @@ class SalonEarningsService:
         period: Optional[str],
         start_date: Optional[str],
         end_date: Optional[str],
+        tz: ZoneInfo = timezone.utc,
     ) -> Tuple[datetime, datetime, int, int, str]:
+        today_local = today.astimezone(tz)
         normalized_period = (period or "monthly").strip().lower()
-        active_month = month or today.month
-        active_year = year or today.year
+        active_month = month or today_local.month
+        active_year = year or today_local.year
 
         if normalized_period == "daily":
-            start, end = self._day_range(today)
-            return start, end, start.month, start.year, "daily"
+            start, end = self._day_range(today, tz)
+            return start, end, today_local.month, today_local.year, "daily"
 
         if normalized_period == "weekly":
-            start, end = self._week_range(today)
-            return start, end, start.month, start.year, "weekly"
+            start, end = self._week_range(today, tz)
+            local_start = start.astimezone(tz)
+            return start, end, local_start.month, local_start.year, "weekly"
 
         if normalized_period == "custom":
-            start = self._parse_iso_date(start_date)
-            end = self._parse_iso_date(end_date)
-            if not start and not end:
-                start, end = self._month_range(active_month, active_year)
-            else:
-                if not start:
-                    start = end
-                if not end:
-                    end = start
-                start = start.replace(hour=0, minute=0, second=0, microsecond=0)
-                end = end.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-                if start > end:
-                    start, end = end - timedelta(days=1), start + timedelta(days=1)
-            return start, end, start.month, start.year, "custom"
+            start_local = self._parse_iso_date(start_date, tz)
+            end_local = self._parse_iso_date(end_date, tz)
+            if not start_local and not end_local:
+                start, end = self._month_range(active_month, active_year, tz)
+                return start, end, active_month, active_year, "custom"
+            if not start_local:
+                start_local = end_local
+            if not end_local:
+                end_local = start_local
+            start_day = datetime(start_local.year, start_local.month, start_local.day, 0, 0, 0, tzinfo=tz)
+            end_day = datetime(end_local.year, end_local.month, end_local.day, 0, 0, 0, tzinfo=tz) + timedelta(days=1)
+            if start_day > end_day:
+                start_day, end_day = end_day - timedelta(days=1), start_day + timedelta(days=1)
+            return start_day.astimezone(timezone.utc), end_day.astimezone(timezone.utc), start_day.month, start_day.year, "custom"
 
-        start, end = self._month_range(active_month, active_year)
+        start, end = self._month_range(active_month, active_year, tz)
         return start, end, active_month, active_year, "monthly"
 
     def _previous_range(
-        self, start: datetime, end: datetime, range_label: str
+        self, start: datetime, end: datetime, range_label: str, tz: ZoneInfo = timezone.utc
     ) -> Tuple[datetime, datetime]:
         duration = end - start
         if range_label == "monthly":
+            start_local = start.astimezone(tz)
             prev_end = start
-            if start.month == 1:
-                prev_start = datetime(start.year - 1, 12, 1, tzinfo=timezone.utc)
+            if start_local.month == 1:
+                prev_start = datetime(start_local.year - 1, 12, 1, 0, 0, 0, tzinfo=tz).astimezone(timezone.utc)
             else:
-                prev_start = datetime(start.year, start.month - 1, 1, tzinfo=timezone.utc)
+                prev_start = datetime(start_local.year, start_local.month - 1, 1, 0, 0, 0, tzinfo=tz).astimezone(timezone.utc)
             return prev_start, prev_end
         return start - duration, start
 
@@ -305,11 +312,14 @@ class SalonEarningsService:
         query: Dict = {
             "tenant_id": tenant_id,
             "is_deleted": False,
-            "created_at": {"$gte": start, "$lt": end},
+            "$or": [
+                {"finalized_at": {"$gte": start, "$lt": end}},
+                {"finalized_at": None, "created_at": {"$gte": start, "$lt": end}},
+            ],
         }
         salon_id = self._resolve_salon_id(actor)
         if salon_id:
-            query["salon_id"] = salon_id
+            query["salon_id"] = {"$in": list({salon_id, tenant_id})}
         return await Invoice.find(query).sort("+created_at").to_list()
 
     def _passes_filters(
@@ -420,6 +430,31 @@ class SalonEarningsService:
             )
         return trend
 
+    async def _load_locked_payroll_configs(
+        self, tenant_id: str, month_years: Set[Tuple[int, int]]
+    ) -> Dict[Tuple[str, int, int], CanonicalStaffConfig]:
+        if not month_years:
+            return {}
+        or_clauses = [{"month": m, "year": y} for m, y in month_years]
+        payrolls = await Payroll.find(
+            {
+                "tenant_id": tenant_id,
+                "is_deleted": False,
+                "is_locked": True,
+                "$or": or_clauses,
+            }
+        ).to_list()
+        configs: Dict[Tuple[str, int, int], CanonicalStaffConfig] = {}
+        for pr in payrolls:
+            svc_pct = float(pr.service_incentive_percent or 0.0)
+            prod_pct = float(pr.product_incentive_percent or 0.0)
+            configs[(pr.employee_id, pr.month, pr.year)] = CanonicalStaffConfig(
+                incentive_base=(svc_pct > 0 or prod_pct > 0),
+                service_incentive_percent=svc_pct,
+                product_incentive_percent=prod_pct,
+            )
+        return configs
+
     async def _aggregate_period(
         self,
         actor: User,
@@ -430,6 +465,7 @@ class SalonEarningsService:
         product_id: Optional[str] = None,
         payment_method: Optional[str] = None,
         revenue_type: Optional[str] = None,
+        salon_tz: Optional[ZoneInfo] = None,
     ) -> _PeriodBundle:
         empty = _PeriodBundle(
             summary=SalonEarningsSummary(),
@@ -446,12 +482,31 @@ class SalonEarningsService:
         if not invoices:
             return empty
 
+        tenant_id = self._resolve_tenant_id(actor)
+        if salon_tz is None:
+            from app.services.payment_summary import resolve_salon_timezone
+
+            salon_tz = await resolve_salon_timezone(tenant_id)
+
         payment_map = await self._payment_map([str(inv.id) for inv in invoices])
         appointment_map = await self._appointment_map(
             [inv.appointment_id for inv in invoices if inv.appointment_id]
         )
-        tenant_id = self._resolve_tenant_id(actor)
         staff_configs = await self._load_staff_configs(tenant_id)
+        base_canonical_configs = {
+            uid: CanonicalStaffConfig(
+                incentive_base=cfg.incentive_base,
+                service_incentive_percent=cfg.service_pct * 100.0,
+                product_incentive_percent=cfg.product_pct * 100.0,
+            )
+            for uid, cfg in staff_configs.items()
+        }
+        month_years: Set[Tuple[int, int]] = set()
+        for inv in invoices:
+            raw_d = _ensure_utc(inv.finalized_at or inv.created_at) or start
+            local_d = raw_d.astimezone(salon_tz)
+            month_years.add((local_d.month, local_d.year))
+        locked_payroll_configs = await self._load_locked_payroll_configs(tenant_id, month_years)
         product_ids = {
             item.item_id
             for inv in invoices
@@ -483,6 +538,11 @@ class SalonEarningsService:
         total_product_incentives_accum = 0.0
 
         for invoice in invoices:
+            raw_date = invoice.finalized_at or invoice.created_at
+            ledger_date = _ensure_utc(raw_date) or start
+            if not (start <= ledger_date < end):
+                continue
+
             appointment = appointment_map.get(invoice.appointment_id or "")
             if not self._eligible_invoice(invoice, appointment):
                 continue
@@ -503,24 +563,21 @@ class SalonEarningsService:
                 continue
 
             payments = payment_map.get(str(invoice.id), [])
-            canonical_configs = {
-                uid: CanonicalStaffConfig(
-                    incentive_base=cfg.incentive_base,
-                    service_incentive_percent=cfg.service_pct * 100.0,
-                    product_incentive_percent=cfg.product_pct * 100.0,
-                )
-                for uid, cfg in staff_configs.items()
-            }
+            local_ledger = ledger_date.astimezone(salon_tz)
+            effective_configs = dict(base_canonical_configs)
+            for item in invoice.items:
+                if item.staff_id and (item.staff_id, local_ledger.month, local_ledger.year) in locked_payroll_configs:
+                    effective_configs[item.staff_id] = locked_payroll_configs[
+                        (item.staff_id, local_ledger.month, local_ledger.year)
+                    ]
             summary = IncentiveCalculationService.calculate_invoice_incentives(
                 invoice=invoice,
-                staff_configs=canonical_configs,
+                staff_configs=effective_configs,
                 appointment_status=appointment.status if appointment else None,
                 payments=payments,
             )
             refund_ratio = summary.refund_ratio
-            raw_date = invoice.finalized_at or invoice.created_at
-            ledger_date = _ensure_utc(raw_date) or start
-            day_key = ledger_date.strftime("%Y-%m-%d")
+            day_key = local_ledger.strftime("%Y-%m-%d")
             if day_key not in day_aggs:
                 day_aggs[day_key] = _DayAgg()
 
@@ -816,9 +873,13 @@ class SalonEarningsService:
         payment_method: Optional[str] = None,
         revenue_type: Optional[str] = None,
     ) -> SalonEarningsReport:
+        from app.services.payment_summary import resolve_salon_timezone
+
+        tenant_id = self._resolve_tenant_id(actor)
+        salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
         start, end, active_month, active_year, range_label = self._resolve_range(
-            today, month, year, period, start_date, end_date
+            today, month, year, period, start_date, end_date, tz=salon_tz
         )
 
         current = await self._aggregate_period(
@@ -830,9 +891,10 @@ class SalonEarningsService:
             product_id=product_id,
             payment_method=payment_method,
             revenue_type=revenue_type,
+            salon_tz=salon_tz,
         )
 
-        prev_start, prev_end = self._previous_range(start, end, range_label)
+        prev_start, prev_end = self._previous_range(start, end, range_label, tz=salon_tz)
         previous = await self._aggregate_period(
             actor,
             prev_start,
@@ -842,6 +904,7 @@ class SalonEarningsService:
             product_id=product_id,
             payment_method=payment_method,
             revenue_type=revenue_type,
+            salon_tz=salon_tz,
         )
 
         has_previous = (
@@ -902,9 +965,13 @@ class SalonEarningsService:
         page: int = 1,
         limit: int = 20,
     ) -> SalonTransactionsResponse:
+        from app.services.payment_summary import resolve_salon_timezone
+
+        tenant_id = self._resolve_tenant_id(actor)
+        salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
         start, end, _, _, range_label = self._resolve_range(
-            today, month, year, period, start_date, end_date
+            today, month, year, period, start_date, end_date, tz=salon_tz
         )
         bundle = await self._aggregate_period(
             actor,
@@ -915,6 +982,7 @@ class SalonEarningsService:
             product_id=product_id,
             payment_method=payment_method,
             revenue_type=revenue_type,
+            salon_tz=salon_tz,
         )
 
         rows: List[SalonTransactionRow] = []

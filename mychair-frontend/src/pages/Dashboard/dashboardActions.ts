@@ -6,6 +6,10 @@ import { isSuperAdmin } from '../../config/rbac';
 import { ROUTE_PATHS } from '../../constants';
 import { useAppSelector } from '../../redux/hooks';
 
+import { buildMyEarningsPath, formatKpiValue } from './dashboardHelpers';
+
+export { formatKpiValue };
+
 const ACTION_SEGMENTS: Record<string, string> = {
   create_salon: ROUTE_PATHS.ADMIN_INVITE,
   create_admin: ROUTE_PATHS.ADMIN_INVITE,
@@ -67,6 +71,28 @@ export function useDashboardActions() {
     navigate(`/orgs/${orgId}/${ROUTE_PATHS.LEAVE}`);
   }, [navigate, orgId, selectedSalonId, user?.role]);
 
+  const navigateToMyEarnings = useCallback(
+    (employeeId?: string) => {
+      if (isSuperAdmin(user?.role) && !selectedSalonId) {
+        showToast('warning', 'Select a salon from the header to view earnings.');
+        return;
+      }
+      const path = buildMyEarningsPath({
+        isSuperAdminRole: isSuperAdmin(user?.role),
+        orgId,
+        employeeId,
+        adminRoutePath: ROUTE_PATHS.ADMIN_MY_EARNINGS,
+        orgRoutePath: ROUTE_PATHS.MY_EARNINGS,
+      });
+      if (!path) {
+        showToast('warning', 'Salon context is missing. Please sign in again.');
+        return;
+      }
+      navigate(path);
+    },
+    [navigate, orgId, selectedSalonId, user?.role]
+  );
+
   const handleAction = useCallback(
     (actionKey: string) => {
       const isAdminRoute = isSuperAdmin(user?.role);
@@ -100,20 +126,5 @@ export function useDashboardActions() {
     [navigate, orgId, selectedSalonId, user?.role]
   );
 
-  return { handleAction, navigateToLeave };
-}
-
-export function formatKpiValue(key: string, value: string): string {
-  if (key.includes('revenue') || key.includes('incentive')) {
-    const numeric = Number(String(value).replace(/,/g, ''));
-    if (Number.isFinite(numeric)) {
-      return new Intl.NumberFormat('en-IN', {
-        style: 'currency',
-        currency: 'INR',
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }).format(numeric);
-    }
-  }
-  return value;
+  return { handleAction, navigateToLeave, navigateToMyEarnings };
 }

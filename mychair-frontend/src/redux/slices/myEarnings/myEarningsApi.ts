@@ -6,6 +6,7 @@ import {
   DailyEarningsRow,
   EarningsActivityItem,
   EarningsSummary,
+  EarningsTransactionsResponse,
   IncentiveBreakdown,
   MyEarningsQueryParams,
   MyTipsReportResponse,
@@ -83,6 +84,22 @@ export const myEarningsApi = baseApi.injectEndpoints({
       }),
       providesTags: ['MyEarnings'],
     }),
+    listMyEarningsTransactions: builder.query<
+      ApiResponse<EarningsTransactionsResponse>,
+      (MyEarningsQueryParams & {
+        itemType?: string;
+        earningStatus?: string;
+        page?: number;
+        limit?: number;
+      }) | void
+    >({
+      query: (params) => ({
+        url: API_PATHS.MY_EARNINGS.TRANSACTIONS,
+        method: HTTP_METHODS.GET,
+        params: params ?? undefined,
+      }),
+      providesTags: ['MyEarnings'],
+    }),
     getSalonEarningsReport: builder.query<ApiResponse<SalonEarningsReport>, SalonEarningsQueryParams | void>({
       query: (params) => ({
         url: API_PATHS.MY_EARNINGS.SALON_REPORT,
@@ -124,6 +141,7 @@ export const {
   useLazyGetMySalarySlipQuery,
   useGetMyIncentiveBreakdownQuery,
   useListMyRecentActivityQuery,
+  useListMyEarningsTransactionsQuery,
   useGetSalonEarningsReportQuery,
   useListSalonEarningsTransactionsQuery,
   useGetMyTipsReportQuery,

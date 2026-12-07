@@ -135,6 +135,7 @@ export const API_PATHS = {
     SALARY_SLIP: (id: string) => `/my-earnings/salary-history/${id}/slip`,
     BREAKDOWN: '/my-earnings/breakdown',
     ACTIVITY: '/my-earnings/activity',
+    TRANSACTIONS: '/my-earnings/transactions',
     SALON_REPORT: '/my-earnings/salon/report',
     SALON_TRANSACTIONS: '/my-earnings/salon/transactions',
     TIPS: '/my-earnings/tips',

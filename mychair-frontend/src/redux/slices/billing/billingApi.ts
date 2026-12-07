@@ -103,7 +103,7 @@ export const billingApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body: payload,
       }),
-      invalidatesTags: ['Bills', 'Appointments'],
+      invalidatesTags: ['Bills', 'Appointments', 'Dashboard', 'MyEarnings'],
     }),
     listBulkBatches: builder.query<
       ApiResponse<PaginatedBulkBatches>,

@@ -9,12 +9,18 @@ class EarningsActivityItem(BaseModel):
     date: datetime
     item_type: str
     item_name: str
+    quantity: int = 1
+    client_name: Optional[str] = None
     reference_label: Optional[str] = None
+    invoice_id: Optional[str] = None
     appointment_id: Optional[str] = None
     gross_amount: float = 0.0
     net_amount: float = 0.0
+    commission_rate_pct: float = 0.0
     incentive_amount: float = 0.0
     refund_amount: float = 0.0
+    payment_status: str = "PAID"
+    earning_status: str = "EARNED"
     note: Optional[str] = None
 
 
@@ -43,18 +49,44 @@ class EarningsSummary(BaseModel):
     today_incentives: float = 0.0
     service_incentive_today: float = 0.0
     product_incentive_today: float = 0.0
+    today_services_count: int = 0
+    today_service_value: float = 0.0
+    today_product_value: float = 0.0
+    today_service_earnings: float = 0.0
     month_earnings_to_date: float = 0.0
     month_incentives_to_date: float = 0.0
+    month_services_count: int = 0
+    month_service_value: float = 0.0
+    month_product_value: float = 0.0
+    month_service_earnings: float = 0.0
     pending_payout: float = 0.0
     estimated_month_end_earnings: float = 0.0
     wallet_balance: float = 0.0
     total_service_incentive: float = 0.0
     total_product_incentive: float = 0.0
+    service_incentive_percent: float = 0.0
+    product_incentive_percent: float = 0.0
+    incentive_base: bool = False
+    timezone: str = "Asia/Kolkata"
     daily_average_earnings: float = 0.0
     completed_appointments_count: int = 0
     incentive_entries_count: int = 0
     month_progress_percent: float = 0.0
     target_progress_percent: float = 0.0
+
+
+class EarningsTransactionsResponse(BaseModel):
+    items: List[EarningsActivityItem] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    limit: int = 20
+    pages: int = 1
+    today_services_count: int = 0
+    today_service_value: float = 0.0
+    today_earnings: float = 0.0
+    period_services_count: int = 0
+    period_service_value: float = 0.0
+    period_earnings: float = 0.0
 
 
 class DailyEarningsRow(BaseModel):
