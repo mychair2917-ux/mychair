@@ -20,6 +20,14 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import BulkBillingModal from '../../components/billing/BulkBillingModal';
 import InvoiceDetailModal from '../../components/billing/InvoiceDetailModal';
 import PaymentMethodBadge from '../../components/billing/PaymentMethodBadge';
+import {
+  EMPTY_SPLIT_AMOUNTS,
+  SplitAmountsState,
+  SplitPaymentSection,
+  roundCurrency,
+  splitAmountsFromBreakdown,
+  validateSplitPaymentAllocation,
+} from '../../components/billing/SplitPaymentSection';
 import { formatCurrency } from '../../utils/currency';
 import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import { EditAppointmentModal, canEditAppointment } from '../../components/appointments/EditAppointmentModal';
@@ -58,6 +66,7 @@ import {
   AppointmentServiceSnapshot,
   AppointmentStaffOption,
   CreateFrontDeskAppointmentRequest,
+  PaymentBreakdownItem,
   TodayAppointmentItem,
 } from '../../redux/slices/appointments/Types';
 import { getApiErrorMessage } from '../../utils/apiErrors';
@@ -118,6 +127,7 @@ const paymentMethodOptions = [
   { value: 'CASH', label: 'Cash' },
   { value: 'UPI', label: 'UPI' },
   { value: 'CARD', label: 'Card' },
+  { value: 'SPLIT', label: 'Split Payment' },
 ];
 
 const paymentStatusOptions = [
@@ -401,11 +411,15 @@ const PaymentUpdateModal: React.FC<{
     payment_status: 'PAID' | 'PARTIALLY_PAID';
     paid_amount?: number;
     payment_type?: string;
+    payments?: PaymentBreakdownItem[];
+    idempotency_key?: string;
   }) => Promise<void>;
 }> = ({ open, appointment, isLoading, onClose, onSubmit }) => {
   const [nextStatus, setNextStatus] = useState('PAID');
   const [paidAmount, setPaidAmount] = useState('');
   const [paymentType, setPaymentType] = useState('CASH');
+  const [splitAmounts, setSplitAmounts] = useState<SplitAmountsState>(EMPTY_SPLIT_AMOUNTS);
+  const [idempotencyKey, setIdempotencyKey] = useState('');
 
   useEffect(() => {
     if (!appointment || !open) return;
@@ -416,21 +430,64 @@ const PaymentUpdateModal: React.FC<{
         ? String(appointment.paid_amount || '')
         : ''
     );
-    setPaymentType(appointment.payment_type || 'CASH');
+    const existingMethod = (appointment.payment_type || '').trim().toUpperCase();
+    const isExistingSplit =
+      existingMethod === 'SPLIT' ||
+      Boolean(appointment.is_split_payment) ||
+      (appointment.payment_breakdown?.length ?? 0) > 1;
+    setPaymentType(isExistingSplit ? 'SPLIT' : existingMethod || 'CASH');
+    setSplitAmounts(EMPTY_SPLIT_AMOUNTS);
+    setIdempotencyKey(crypto.randomUUID());
   }, [appointment, open]);
 
   if (!appointment) return null;
 
   const total = Number(appointment.total_price || 0);
   const alreadyPaid = Number(appointment.paid_amount || 0);
+  const remainingToCollect = roundCurrency(Math.max(0, total - alreadyPaid));
+  const splitValidation =
+    paymentType === 'SPLIT'
+      ? validateSplitPaymentAllocation(splitAmounts, remainingToCollect, nextStatus)
+      : null;
+
   const remainingPreview =
-    nextStatus === 'PARTIALLY_PAID' && paidAmount
+    paymentType === 'SPLIT' && splitValidation
+      ? roundCurrency(Math.max(0, remainingToCollect - splitValidation.allocatedTotal))
+      : nextStatus === 'PARTIALLY_PAID' && paidAmount
       ? Math.max(0, total - Number(paidAmount))
       : nextStatus === 'PAID'
         ? 0
         : Math.max(0, total - alreadyPaid);
 
   const handleSubmit = async () => {
+    if (paymentType === 'SPLIT') {
+      if (!splitValidation || !splitValidation.valid) {
+        showToast('warning', splitValidation?.error || 'Enter a valid split payment breakdown');
+        return;
+      }
+      if (nextStatus === 'PARTIALLY_PAID') {
+        if (splitValidation.allocatedTotal >= remainingToCollect - 0.005) {
+          showToast('warning', 'For partial payment, collected amount must be less than remaining balance');
+          return;
+        }
+        await onSubmit({
+          payment_status: 'PARTIALLY_PAID',
+          paid_amount: roundCurrency(alreadyPaid + splitValidation.allocatedTotal),
+          payment_type: 'SPLIT',
+          payments: splitValidation.breakdown,
+          idempotency_key: idempotencyKey || undefined,
+        });
+        return;
+      }
+      await onSubmit({
+        payment_status: 'PAID',
+        payment_type: 'SPLIT',
+        payments: splitValidation.breakdown,
+        idempotency_key: idempotencyKey || undefined,
+      });
+      return;
+    }
+
     if (nextStatus === 'PARTIALLY_PAID') {
       const amount = Number(paidAmount);
       if (!paidAmount || !Number.isFinite(amount) || amount <= 0) {
@@ -449,12 +506,14 @@ const PaymentUpdateModal: React.FC<{
         payment_status: 'PARTIALLY_PAID',
         paid_amount: amount,
         payment_type: paymentType,
+        idempotency_key: idempotencyKey || undefined,
       });
       return;
     }
     await onSubmit({
       payment_status: 'PAID',
       payment_type: paymentType,
+      idempotency_key: idempotencyKey || undefined,
     });
   };
 
@@ -506,29 +565,48 @@ const PaymentUpdateModal: React.FC<{
             placeholder="Payment method"
           />
         </div>
-        {nextStatus === 'PARTIALLY_PAID' && (
-          <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50 p-3">
-            <label className="mb-1 block text-xs font-medium text-violet-700">
-              Paid amount <span className="text-red-500">*</span>
-            </label>
-            <Input
-              type="number"
-              min={alreadyPaid + 0.01}
-              max={total - 0.01}
-              placeholder="Enter total amount paid so far"
-              value={paidAmount}
-              onChange={(e) => setPaidAmount(e.target.value)}
+        {paymentType === 'SPLIT' ? (
+          <div className="space-y-2">
+            {alreadyPaid > 0 && (
+              <p className="text-xs text-gray-500">
+                Enter this payment&apos;s split breakdown for remaining balance of ₹{remainingToCollect.toFixed(2)}.
+              </p>
+            )}
+            <SplitPaymentSection
+              billTotal={remainingToCollect}
+              amounts={splitAmounts}
+              onChange={setSplitAmounts}
+              paymentStatus={nextStatus}
+              compact
             />
-            <div className="flex justify-between text-sm">
-              <span className="text-gray-600">Remaining</span>
-              <span className="font-semibold text-amber-700">₹{remainingPreview.toFixed(2)}</span>
-            </div>
           </div>
-        )}
-        {nextStatus === 'PAID' && (
-          <p className="text-sm text-emerald-700">
-            Marking as paid will set paid amount to the full total (₹{total}).
-          </p>
+        ) : (
+          <>
+            {nextStatus === 'PARTIALLY_PAID' && (
+              <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50 p-3">
+                <label className="mb-1 block text-xs font-medium text-violet-700">
+                  Paid amount <span className="text-red-500">*</span>
+                </label>
+                <Input
+                  type="number"
+                  min={alreadyPaid + 0.01}
+                  max={total - 0.01}
+                  placeholder="Enter total amount paid so far"
+                  value={paidAmount}
+                  onChange={(e) => setPaidAmount(e.target.value)}
+                />
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600">Remaining</span>
+                  <span className="font-semibold text-amber-700">₹{remainingPreview.toFixed(2)}</span>
+                </div>
+              </div>
+            )}
+            {nextStatus === 'PAID' && (
+              <p className="text-sm text-emerald-700">
+                Marking as paid will set paid amount to the full total (₹{total}).
+              </p>
+            )}
+          </>
         )}
       </ModalBody>
       <ModalFooter>
@@ -655,6 +733,8 @@ const AppointmentListTab: React.FC<{
     payment_status: 'PAID' | 'PARTIALLY_PAID';
     paid_amount?: number;
     payment_type?: string;
+    payments?: PaymentBreakdownItem[];
+    idempotency_key?: string;
   }) => {
     if (!updatingAppointment) return;
     try {
@@ -1141,6 +1221,7 @@ const Appointments: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState('');
   const [paymentStatus, setPaymentStatus] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
+  const [splitAmounts, setSplitAmounts] = useState<SplitAmountsState>(EMPTY_SPLIT_AMOUNTS);
   const [totalAmount, setTotalAmount] = useState('');
   const [startDateTime, setStartDateTime] = useState(defaultStart);
   const [notes, setNotes] = useState('');
@@ -1317,6 +1398,11 @@ const Appointments: React.FC = () => {
       setTotalAmount('');
       setPaidAmount('');
       setPaymentMethod(appt.payment_type || '');
+      setSplitAmounts(
+        appt.payment_type === 'SPLIT'
+          ? splitAmountsFromBreakdown(undefined, appt.payment_type, appt.paid_amount)
+          : EMPTY_SPLIT_AMOUNTS
+      );
       setPaymentStatus('');
 
       const defaultApptStaffId = findMatchingStaffId(
@@ -1449,6 +1535,7 @@ const Appointments: React.FC = () => {
     setTotalAmount('');
     setPaidAmount('');
     setPaymentMethod('');
+    setSplitAmounts(EMPTY_SPLIT_AMOUNTS);
     setPaymentStatus('');
     setStartDateTime(defaultStart);
     setNotes('');
@@ -1873,6 +1960,18 @@ const Appointments: React.FC = () => {
     if (!paymentMethod || !paymentStatus) return false;
 
     const finalTotal = Number(totalAmount || calculatedTotal);
+    if (paymentMethod === 'SPLIT') {
+      if (paymentStatus !== 'PENDING') {
+        const splitCheck = validateSplitPaymentAllocation(splitAmounts, finalTotal, paymentStatus);
+        if (!splitCheck.valid) return false;
+      }
+      if (paymentStatus === 'PARTIALLY_PAID') {
+        const splitCheck = validateSplitPaymentAllocation(splitAmounts, finalTotal, paymentStatus);
+        if (splitCheck.allocatedTotal <= 0 || splitCheck.allocatedTotal >= finalTotal) return false;
+      }
+      return true;
+    }
+
     if (paymentStatus === 'PARTIALLY_PAID') {
       const pa = Number(paidAmount);
       if (!paidAmount || pa <= 0 || pa >= finalTotal) return false;
@@ -1888,6 +1987,7 @@ const Appointments: React.FC = () => {
     paymentMethod,
     paymentStatus,
     paidAmount,
+    splitAmounts,
     totalAmount,
     calculatedTotal,
   ]);
@@ -2132,6 +2232,7 @@ const Appointments: React.FC = () => {
     setPaidAmount('');
     setPaymentStatus('');
     setPaymentMethod('');
+    setSplitAmounts(EMPTY_SPLIT_AMOUNTS);
     setStartDateTime(defaultStart);
     setNotes('');
     setSendWhatsApp(false);
@@ -2205,7 +2306,22 @@ const Appointments: React.FC = () => {
 
     const finalTotal = Number(totalAmount || calculatedTotal);
 
-    if (paymentStatus === 'PARTIALLY_PAID') {
+    let splitPayload: PaymentBreakdownItem[] | undefined;
+    let resolvedPaidAmount = paymentStatus === 'PARTIALLY_PAID' ? Number(paidAmount) : undefined;
+
+    if (paymentMethod === 'SPLIT' && paymentStatus !== 'PENDING') {
+      const splitValidation = validateSplitPaymentAllocation(splitAmounts, finalTotal, paymentStatus);
+      if (!splitValidation.valid) {
+        showToast('warning', splitValidation.error || 'Enter a valid split payment breakdown');
+        return;
+      }
+      if (paymentStatus === 'PARTIALLY_PAID' && splitValidation.allocatedTotal >= finalTotal) {
+        showToast('warning', 'Paid amount must be less than total for partially paid status');
+        return;
+      }
+      splitPayload = splitValidation.breakdown;
+      resolvedPaidAmount = splitValidation.allocatedTotal;
+    } else if (paymentStatus === 'PARTIALLY_PAID') {
       const pa = Number(paidAmount);
       if (!paidAmount || pa <= 0) {
         showToast('warning', 'Enter the paid amount for partially paid status');
@@ -2217,7 +2333,7 @@ const Appointments: React.FC = () => {
       }
     }
 
-    const payload = {
+    const payload: CreateFrontDeskAppointmentRequest = {
       salon_id: salonId,
       customer_id: selectedClient.id,
       appointment_id: selectedAppointmentForBilling?.id || undefined,
@@ -2246,7 +2362,9 @@ const Appointments: React.FC = () => {
       })),
       payment_type: paymentMethod,
       payment_status: paymentStatus,
-      paid_amount: paymentStatus === 'PARTIALLY_PAID' ? Number(paidAmount) : undefined,
+      paid_amount: resolvedPaidAmount,
+      payments: splitPayload,
+      idempotency_key: crypto.randomUUID(),
       total_amount: finalTotal,
       booking_source: selectedAppointmentForBilling ? 'APPOINTMENT' : 'WALK_IN',
       notes: notes.trim() || undefined,
@@ -3130,7 +3248,13 @@ const Appointments: React.FC = () => {
                     </label>
                     <Select
                       value={paymentMethod}
-                      onChange={(event) => setPaymentMethod(event.target.value)}
+                      onChange={(event) => {
+                        const nextMethod = event.target.value;
+                        setPaymentMethod(nextMethod);
+                        if (nextMethod !== 'SPLIT') {
+                          setSplitAmounts(EMPTY_SPLIT_AMOUNTS);
+                        }
+                      }}
                       options={paymentMethodOptions}
                       placeholder="Select payment method"
                     />
@@ -3160,7 +3284,28 @@ const Appointments: React.FC = () => {
                     />
                     <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Calculated: ₹{calculatedTotal}</p>
                   </div>
-                  {paymentStatus === 'PARTIALLY_PAID' && (
+                  {paymentMethod === 'SPLIT' && paymentStatus !== 'PENDING' && (
+                    <SplitPaymentSection
+                      billTotal={effectiveTotal}
+                      amounts={splitAmounts}
+                      onChange={(next) => {
+                        setSplitAmounts(next);
+                        const validation = validateSplitPaymentAllocation(
+                          next,
+                          effectiveTotal,
+                          paymentStatus || 'PAID'
+                        );
+                        if (paymentStatus === 'PARTIALLY_PAID') {
+                          setPaidAmount(
+                            validation.allocatedTotal > 0 ? String(validation.allocatedTotal) : ''
+                          );
+                        }
+                      }}
+                      paymentStatus={paymentStatus || 'PAID'}
+                      compact
+                    />
+                  )}
+                  {paymentMethod !== 'SPLIT' && paymentStatus === 'PARTIALLY_PAID' && (
                     <div className="rounded-2xl border border-violet-200 bg-violet-50/70 p-4 space-y-3">
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-violet-700">

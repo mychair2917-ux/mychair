@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 
 import '../../utils/echarts-init';
+import PaymentMethodBadge from '../../components/billing/PaymentMethodBadge';
 import { Button, Input, Select } from '../../components/common';
 import { showToast } from '../../components/common/Toast/toastService';
 import {
@@ -649,6 +650,53 @@ const OwnerSalonEarnings: React.FC = () => {
             </div>
           </SectionCard>
 
+          {summary?.payment_collections && (
+            <SectionCard className="border-gray-200/80 bg-white">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-2">
+                  <Wallet className="h-5 w-5 text-[var(--color-brand-gold-dark)]" />
+                  <h3 className="text-base font-bold text-[var(--color-text-primary)]">
+                    Payment Method Collections
+                  </h3>
+                </div>
+                <span className="inline-flex items-center rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-700">
+                  {summary.payment_collections.transaction_count} settled bills · Actual Cash, UPI &amp; Card receipts
+                </span>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/40 p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-emerald-700">Cash Collection</p>
+                  <p className="mt-1 text-lg font-bold text-emerald-900">
+                    {formatCurrency(summary.payment_collections.cash)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-indigo-700">UPI Collection</p>
+                  <p className="mt-1 text-lg font-bold text-indigo-900">
+                    {formatCurrency(summary.payment_collections.upi)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-sky-200/70 bg-sky-50/40 p-3.5 shadow-xs">
+                  <p className="text-xs font-medium text-sky-700">Card Collection</p>
+                  <p className="mt-1 text-lg font-bold text-sky-900">
+                    {formatCurrency(summary.payment_collections.card)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--color-brand-gold-light)]/70 bg-[var(--color-surface-muted)]/60 p-3.5 shadow-xs">
+                  <p className="text-xs font-semibold text-[var(--color-text-secondary)]">Total Collection</p>
+                  <p className="mt-1 text-lg font-bold text-[var(--color-text-primary)]">
+                    {formatCurrency(summary.payment_collections.total)}
+                  </p>
+                  {summary.payment_collections.other > 0 && (
+                    <p className="mt-0.5 text-[11px] text-gray-500">
+                      Incl. {formatCurrency(summary.payment_collections.other)} other
+                    </p>
+                  )}
+                </div>
+              </div>
+            </SectionCard>
+          )}
+
           {tipsSummary && (tipsSummary.total_tips_earned > 0 || tipsSummary.total_tips_collected > 0) && (
             <SectionCard className="border-amber-200/80 bg-gradient-to-r from-amber-50/50 via-white to-white">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1101,9 +1149,15 @@ const OwnerSalonEarnings: React.FC = () => {
                             {formatCurrency(row.final_amount)}
                           </td>
                           <td className="px-4 py-3">
-                            <div className="text-xs">
-                              <p>{row.payment_method || '—'}</p>
-                              <p className="text-gray-500">{row.payment_status}</p>
+                            <div className="flex flex-col gap-1 text-xs">
+                              <PaymentMethodBadge
+                                paymentMethod={row.payment_method}
+                                paymentMethods={row.payment_methods}
+                                paymentBreakdown={row.payment_breakdown}
+                                isSplitPayment={row.is_split_payment}
+                                refundedAmount={row.refund_amount}
+                              />
+                              <span className="text-[11px] text-gray-500">{row.payment_status}</span>
                             </div>
                           </td>
                           <td className="px-4 py-3">{formatCurrency(row.refund_amount)}</td>

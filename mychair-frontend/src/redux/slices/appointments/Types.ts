@@ -188,6 +188,8 @@ export interface CreateFrontDeskAppointmentRequest {
   payment_status: string;
   paid_amount?: number;
   total_amount: number;
+  payments?: PaymentBreakdownItem[];
+  idempotency_key?: string;
   booking_source: string;
   notes?: string;
   send_whatsapp?: boolean;
@@ -253,6 +255,8 @@ export interface UpdateAppointmentPaymentRequest {
   payment_status: 'PAID' | 'PARTIALLY_PAID';
   paid_amount?: number;
   payment_type?: string;
+  payments?: PaymentBreakdownItem[];
+  idempotency_key?: string;
 }
 
 export interface CreateAppointmentClientRequest {

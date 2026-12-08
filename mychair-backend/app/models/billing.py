@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pydantic import Field, BaseModel
+from pymongo import ASCENDING, IndexModel
 from app.models.base import BaseTenantDocument
 from app.models.tip import TipLineItem
 from app.utils.timezone import now_utc
@@ -30,6 +31,12 @@ class InvoiceItem(BaseModel):
     @property
     def total(self) -> float:
         return self.subtotal + self.tax_amount
+
+
+class PaymentBreakdownItem(BaseModel):
+    """Represents one payment method allocation in a single or split bill payment."""
+    method: str  # CASH, UPI, CARD, LOYALTY, OTHER
+    amount: float = Field(default=0.0, ge=0.0)
 
 
 class PaymentHistoryEntry(BaseModel):
@@ -82,6 +89,119 @@ def build_payment_history_note(
     return f"Installment {installment_number} — payment of Rs. {amount:.2f}"
 
 
+def resolve_target_payment_breakdown(
+    payment_method: Optional[str],
+    effective_paid: float,
+    payments: Optional[List[Dict[str, Any]]] = None,
+) -> tuple[Optional[str], List[PaymentBreakdownItem]]:
+    """
+    Resolve canonical (payment_method, payment_breakdown) for Bill/Invoice/Appointment.
+
+    - Split payments with >= 2 positive methods resolve to payment_method="SPLIT"
+      with individual method entries preserved in payment_breakdown.
+    - Single payments resolve to that method (e.g. "CASH") with 1 breakdown entry.
+    - Unpaid (effective_paid <= 0) returns empty breakdown.
+    """
+    paid_val = round(max(float(effective_paid or 0.0), 0.0), 2)
+    normalized_fallback = (payment_method or "").strip().upper() or None
+
+    if paid_val <= 0.005:
+        return normalized_fallback, []
+
+    if payments:
+        merged: Dict[str, float] = {}
+        for item in payments:
+            raw_m = item.get("method") if isinstance(item, dict) else getattr(item, "method", None)
+            raw_a = item.get("amount") if isinstance(item, dict) else getattr(item, "amount", 0.0)
+            m = (str(raw_m or "").strip().upper())
+            a = round(max(float(raw_a or 0.0), 0.0), 2)
+            if m and a > 0:
+                merged[m] = round(merged.get(m, 0.0) + a, 2)
+        if len(merged) > 1:
+            return "SPLIT", [
+                PaymentBreakdownItem(method=m, amount=a) for m, a in merged.items()
+            ]
+        if len(merged) == 1:
+            only_m, only_a = next(iter(merged.items()))
+            return only_m, [PaymentBreakdownItem(method=only_m, amount=only_a)]
+
+    single_m = normalized_fallback or "CASH"
+    return single_m, [PaymentBreakdownItem(method=single_m, amount=paid_val)]
+
+
+def build_payment_history_entries(
+    *,
+    status_before: str,
+    status_after: str,
+    total_amount: float,
+    effective_paid: float,
+    payment_method: Optional[str],
+    breakdown: List[PaymentBreakdownItem],
+    start_installment: int = 1,
+    paid_before: float = 0.0,
+) -> List[PaymentHistoryEntry]:
+    """Build PaymentHistoryEntry items for single or split checkout payments."""
+    paid_val = round(max(float(effective_paid or 0.0), 0.0), 2)
+    remaining_final = round(max(float(total_amount or 0.0) - paid_val, 0.0), 2)
+    timestamp = now_utc()
+
+    if paid_val <= 0.005 or len(breakdown) <= 1:
+        single_method = breakdown[0].method if breakdown else payment_method
+        delta_amt = round(max(paid_val - float(paid_before or 0.0), 0.0), 2) if paid_before > 0 else paid_val
+        note = build_payment_history_note(
+            status_before=status_before,
+            status_after=status_after,
+            installment_number=start_installment,
+            amount=delta_amt,
+            remaining_after=remaining_final,
+        )
+        return [
+            PaymentHistoryEntry(
+                installment_number=start_installment,
+                amount=delta_amt,
+                payment_method=single_method,
+                status_before=status_before,
+                status_after=status_after,
+                paid_amount_after=paid_val,
+                remaining_amount_after=remaining_final,
+                note=note,
+                paid_at=timestamp,
+            )
+        ]
+
+    entries: List[PaymentHistoryEntry] = []
+    running_paid = round(max(float(paid_before or 0.0), 0.0), 2)
+    prev_status = status_before
+    total_parts = len(breakdown)
+    for idx, item in enumerate(breakdown, start=1):
+        is_last = idx == total_parts
+        running_paid = round(running_paid + item.amount, 2)
+        if is_last:
+            running_paid = paid_val
+        rem_after = round(max(float(total_amount or 0.0) - running_paid, 0.0), 2)
+        step_status_after = status_after if is_last else ("PARTIALLY_PAID" if rem_after > 0.01 else status_after)
+        note_suffix = (
+            "; payment complete"
+            if is_last and step_status_after == "PAID"
+            else (f"; remaining Rs. {rem_after:.2f}" if is_last and rem_after > 0.01 else "")
+        )
+        entries.append(
+            PaymentHistoryEntry(
+                installment_number=start_installment + idx - 1,
+                amount=round(item.amount, 2),
+                payment_method=item.method,
+                status_before=prev_status,
+                status_after=step_status_after,
+                paid_amount_after=running_paid,
+                remaining_amount_after=rem_after,
+                note=f"Split payment ({idx}/{total_parts}) — {item.method} Rs. {item.amount:.2f}{note_suffix}",
+                paid_at=timestamp,
+            )
+        )
+        prev_status = step_status_after
+    return entries
+
+
 class Invoice(BaseTenantDocument):
     """
     Invoice Model representing a permanent finance record.
@@ -104,7 +224,8 @@ class Invoice(BaseTenantDocument):
 
     # Payment tracking
     payment_status: str = Field(default="PENDING", index=True)  # PAID, PENDING, PARTIALLY_PAID
-    payment_method: Optional[str] = Field(default=None)  # CASH, UPI, CARD
+    payment_method: Optional[str] = Field(default=None)  # CASH, UPI, CARD, SPLIT
+    payment_breakdown: List[PaymentBreakdownItem] = Field(default_factory=list)
     notes: Optional[str] = Field(default=None)
 
     items: List[InvoiceItem] = Field(default_factory=list)
@@ -165,6 +286,7 @@ class Payment(BaseTenantDocument):
     # Audit tracking for refunds
     refunded_amount: float = Field(default=0.0)
     refund_reason: Optional[str] = Field(default=None)
+    idempotency_key: Optional[str] = Field(default=None, index=True)
     payment_date: datetime = Field(default_factory=now_utc)
 
     class Settings:
@@ -175,4 +297,8 @@ class Payment(BaseTenantDocument):
             "payment_method",
             "status",
             "is_deleted",
+            IndexModel(
+                [("invoice_id", ASCENDING), ("idempotency_key", ASCENDING)],
+                name="idx_payments_invoice_idempotency_key",
+            ),
         ]

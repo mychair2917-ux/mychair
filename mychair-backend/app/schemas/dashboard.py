@@ -79,6 +79,7 @@ class StaffAttendanceStatus(BaseModel):
 class PaymentMethodTotals(BaseModel):
     cash: float = 0.0
     upi: float = 0.0
+    card: float = 0.0
     other: float = 0.0
     total: float = 0.0
     transaction_count: int = 0

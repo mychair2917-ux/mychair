@@ -65,3 +65,17 @@ class FeatureLockRateLimitException(SalonERPException):
             headers={"Retry-After": str(max(1, retry_after_seconds))},
         )
         self.retry_after_seconds = retry_after_seconds
+
+
+class IdempotencyConflictException(SalonERPException):
+    def __init__(
+        self,
+        detail: str = "Another request with this idempotency key is currently in progress. Please retry shortly.",
+        retry_after_seconds: int = 2,
+    ) -> None:
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail,
+            headers={"Retry-After": str(max(1, retry_after_seconds))},
+        )
+        self.retry_after_seconds = retry_after_seconds

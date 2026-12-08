@@ -7,6 +7,7 @@ import {
   Bell,
   Calendar as CalendarIcon,
   Clock,
+  CreditCard,
   HandCoins,
   IndianRupee,
   QrCode,
@@ -422,13 +423,14 @@ export const PaymentCollectionSection: React.FC<{
     periodBadge: string,
     totals: PaymentMethodTotals,
     periodWord: 'today' | 'this month',
-    cardLabels: { cash: string; upi: string; total: string }
+    cardLabels: { cash: string; upi: string; card: string; total: string }
   ) => {
     const shareText = (part: number, whole: number) => {
       if (whole <= 0) return `0% of ${periodWord}`;
       return `${Math.round((part / whole) * 100)}% of ${periodWord}`;
     };
 
+    const cardAmount = totals.card ?? 0;
     const cards = [
       {
         key: 'cash',
@@ -453,13 +455,24 @@ export const PaymentCollectionSection: React.FC<{
         badgeClass: 'bg-indigo-100 text-indigo-800',
       },
       {
+        key: 'card',
+        label: cardLabels.card,
+        amount: cardAmount,
+        helper: shareText(cardAmount, totals.total),
+        icon: CreditCard,
+        cardTint: 'border-sky-200/80 bg-sky-50/40',
+        iconTint: 'bg-sky-100 text-sky-700',
+        badgeText: 'Card',
+        badgeClass: 'bg-sky-100 text-sky-800',
+      },
+      {
         key: 'total',
         label: cardLabels.total,
         amount: totals.total,
         helper:
           totals.other > 0
-            ? `Includes ${formatCurrency(totals.other)} other (${totals.transaction_count} txns)`
-            : `${totals.transaction_count} payment${totals.transaction_count === 1 ? '' : 's'}`,
+            ? `Includes ${formatCurrency(totals.other)} other (${totals.transaction_count} bills)`
+            : `${totals.transaction_count} bill${totals.transaction_count === 1 ? '' : 's'}`,
         icon: Wallet,
         cardTint: 'border-[var(--color-brand-gold-light)]/60 bg-[var(--color-surface-muted)]/60',
         iconTint: 'bg-[var(--color-brand-gold)]/15 text-[var(--color-brand-gold-dark)]',
@@ -478,7 +491,7 @@ export const PaymentCollectionSection: React.FC<{
             {periodBadge}
           </span>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
           {cards.map((card) => {
             const Icon = card.icon;
             return (
@@ -540,11 +553,21 @@ export const PaymentCollectionSection: React.FC<{
       dotClass: 'bg-indigo-500',
     },
     {
-      label: 'Other',
-      today: today.other,
-      monthly: monthly.other,
+      label: 'Card',
+      today: today.card ?? 0,
+      monthly: monthly.card ?? 0,
       dotClass: 'bg-sky-500',
     },
+    ...((today.other ?? 0) > 0 || (monthly.other ?? 0) > 0
+      ? [
+          {
+            label: 'Other',
+            today: today.other ?? 0,
+            monthly: monthly.other ?? 0,
+            dotClass: 'bg-gray-400',
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -557,7 +580,7 @@ export const PaymentCollectionSection: React.FC<{
           <div>
             <SectionHeading>Payment Collection Tracking</SectionHeading>
             <p className="text-xs text-[var(--color-text-secondary)]">
-              Actual Cash, UPI & other payment receipts · {formattedToday} & {monthLabel}
+              Actual Cash, UPI, Card &amp; other payment receipts · {formattedToday} & {monthLabel}
             </p>
           </div>
         </div>
@@ -576,11 +599,13 @@ export const PaymentCollectionSection: React.FC<{
         {renderGroup("Today's Payment Summary", formattedToday, today, 'today', {
           cash: "Today's Cash Collection",
           upi: "Today's UPI Collection",
+          card: "Today's Card Collection",
           total: "Today's Total Collection",
         })}
         {renderGroup('Monthly Payment Summary', monthLabel, monthly, 'this month', {
           cash: 'Monthly Cash Collection',
           upi: 'Monthly UPI Collection',
+          card: 'Monthly Card Collection',
           total: 'Monthly Total Collection',
         })}
       </div>

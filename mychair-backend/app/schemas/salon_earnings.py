@@ -1,7 +1,9 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
+
+from app.schemas.dashboard import PaymentMethodTotals
 
 
 class PeriodComparison(BaseModel):
@@ -24,6 +26,7 @@ class SalonEarningsSummary(BaseModel):
     total_product_profit: float = 0.0
     net_salon_earnings: float = 0.0
     invoice_count: int = 0
+    payment_collections: PaymentMethodTotals = Field(default_factory=PaymentMethodTotals)
     comparison: PeriodComparison = Field(default_factory=PeriodComparison)
 
 
@@ -96,6 +99,9 @@ class SalonTransactionRow(BaseModel):
     tax: float = 0.0
     final_amount: float = 0.0
     payment_method: Optional[str] = None
+    payment_methods: List[str] = Field(default_factory=list)
+    payment_breakdown: List[Dict[str, Any]] = Field(default_factory=list)
+    is_split_payment: bool = False
     payment_status: str = "PENDING"
     refund_amount: float = 0.0
     staff_summary: str = ""

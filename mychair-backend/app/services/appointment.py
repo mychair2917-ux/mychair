@@ -5,7 +5,21 @@ from beanie import PydanticObjectId
 from beanie.exceptions import CollectionWasNotInitialized
 from app.models.appointment import Appointment, ProductSnapshot, ServiceSnapshot
 from app.models.bill import Bill
-from app.models.billing import Invoice, Payment, PaymentHistoryEntry, build_payment_history_note
+from app.models.billing import (
+    Invoice,
+    Payment,
+    PaymentBreakdownItem,
+    PaymentHistoryEntry,
+    build_payment_history_entries,
+    build_payment_history_note,
+    resolve_target_payment_breakdown,
+)
+from app.models.idempotency import (
+    acquire_idempotency_lock,
+    complete_idempotency_lock,
+    promote_idempotency_lock_on_replay,
+    release_idempotency_lock,
+)
 from app.models.tip import TipLineItem
 from app.models.product import Product
 from app.models.salon import Salon
@@ -23,6 +37,7 @@ from app.services.whatsapp import WhatsAppService
 from app.utils.user_name import user_display_name
 from app.core.exceptions import (
     BookingConflictException,
+    IdempotencyConflictException,
     ImmutableResourceException,
     ResourceNotFoundException,
 )
@@ -87,6 +102,17 @@ class AppointmentService:
             staff_name = user_display_name(staff)
         payments = payments or []
 
+        from app.services.payment_summary import resolve_payment_breakdown
+
+        payment_info = resolve_payment_breakdown(
+            payments,
+            payment_history=getattr(appointment, "payment_history", None),
+            payment_breakdown=getattr(appointment, "payment_breakdown", None),
+            fallback_method=(invoice.payment_method if invoice else None) or appointment.payment_type,
+            fallback_paid=float(invoice.paid_amount if invoice else appointment.paid_amount or 0.0),
+            payment_status=(invoice.payment_status if invoice else None) or appointment.payment_status,
+        )
+
         return {
             "id": str(appointment.id),
             "salon_id": appointment.salon_id,
@@ -102,6 +128,10 @@ class AppointmentService:
             "notes": appointment.notes,
             "booking_source": appointment.booking_source,
             "payment_type": appointment.payment_type,
+            "payment_methods": payment_info["payment_methods"],
+            "payment_breakdown": payment_info["payment_breakdown"],
+            "is_split_payment": payment_info["is_split_payment"],
+            "refunded_amount": payment_info["refunded_amount"],
             "payment_status": appointment.payment_status,
             "paid_amount": appointment.paid_amount,
             "tip_amount": round(float(getattr(appointment, "tip_amount", 0.0) or 0.0), 2),
@@ -430,6 +460,108 @@ class AppointmentService:
         # Trigger background notifications and tasks here (e.g. queue_reminder)
         return appointment
 
+    @staticmethod
+    def _validate_and_resolve_payment_allocation(
+        *,
+        payment_type: str,
+        payment_status: str,
+        paid_amount: Optional[float],
+        effective_total_amount: float,
+        payments: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[float, str, List[PaymentBreakdownItem], Optional[List[Dict[str, Any]]]]:
+        """
+        Independently validate payment allocations against server-computed bill total.
+        Returns (effective_paid, resolved_method, target_breakdown, normalized_payments).
+        """
+        norm_status = (payment_status or "PENDING").strip().upper()
+        norm_type = (payment_type or "CASH").strip().upper()
+
+        normalized_payments: Optional[List[Dict[str, Any]]] = None
+        if payments is not None:
+            merged: Dict[str, float] = {}
+            refs: Dict[str, Optional[str]] = {}
+            for item in payments:
+                raw_m = item.get("method") if isinstance(item, dict) else getattr(item, "method", None)
+                raw_a = item.get("amount") if isinstance(item, dict) else getattr(item, "amount", 0.0)
+                raw_r = item.get("transaction_reference") if isinstance(item, dict) else getattr(item, "transaction_reference", None)
+                m = (str(raw_m or "").strip().upper())
+                if m not in {"CASH", "UPI", "CARD"}:
+                    raise ImmutableResourceException(
+                        f"Invalid payment method '{raw_m}'. Allowed methods: CASH, UPI, CARD"
+                    )
+                try:
+                    a = float(Decimal(str(raw_a)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                except Exception as exc:
+                    raise ImmutableResourceException("Invalid payment amount") from exc
+                if a < 0:
+                    raise ImmutableResourceException("Payment amounts must be non-negative")
+                if a > 0:
+                    merged[m] = round(merged.get(m, 0.0) + a, 2)
+                    if raw_r and m not in refs:
+                        refs[m] = raw_r
+            normalized_payments = [
+                {"method": m, "amount": amt, "transaction_reference": refs.get(m)}
+                for m, amt in merged.items()
+                if amt > 0
+            ]
+
+        if norm_status == "PENDING":
+            if normalized_payments:
+                raise ImmutableResourceException(
+                    "Cannot allocate payment amounts when payment_status is PENDING"
+                )
+            return 0.0, norm_type, [], normalized_payments
+
+        if norm_type == "SPLIT" and (not normalized_payments or len(normalized_payments) < 2):
+            raise ImmutableResourceException(
+                "Split payment requires at least two payment methods with positive amounts"
+            )
+
+        if normalized_payments is not None:
+            if not normalized_payments:
+                raise ImmutableResourceException(
+                    "At least one payment method must have an amount greater than 0"
+                )
+            allocated_total = round(sum(p["amount"] for p in normalized_payments), 2)
+            if allocated_total > effective_total_amount + 0.01:
+                raise ImmutableResourceException(
+                    f"Total allocated payment (Rs. {allocated_total:.2f}) exceeds bill total (Rs. {effective_total_amount:.2f})"
+                )
+            if norm_status == "PAID":
+                if allocated_total < effective_total_amount - 0.01:
+                    raise ImmutableResourceException(
+                        f"Total allocated payment (Rs. {allocated_total:.2f}) is less than bill total (Rs. {effective_total_amount:.2f}) for PAID status"
+                    )
+                effective_paid = effective_total_amount
+            else:  # PARTIALLY_PAID
+                if allocated_total <= 0:
+                    raise ImmutableResourceException(
+                        "paid_amount must be greater than 0 for partial payment"
+                    )
+                if allocated_total >= effective_total_amount - 0.005:
+                    raise ImmutableResourceException(
+                        "paid_amount must be less than total_amount for PARTIALLY_PAID status"
+                    )
+                effective_paid = allocated_total
+        else:
+            if norm_status == "PAID":
+                effective_paid = effective_total_amount
+            else:  # PARTIALLY_PAID
+                effective_paid = float(paid_amount or 0.0)
+                if effective_paid <= 0:
+                    raise ImmutableResourceException(
+                        "paid_amount must be greater than 0 for partial payment"
+                    )
+                if effective_paid >= effective_total_amount:
+                    raise ImmutableResourceException(
+                        "paid_amount must be less than total_amount for PARTIALLY_PAID status"
+                    )
+
+        resolved_method, target_breakdown = resolve_target_payment_breakdown(
+            norm_type, effective_paid, normalized_payments
+        )
+        return effective_paid, resolved_method or norm_type, target_breakdown, normalized_payments
+
     async def create_frontdesk_appointment(
         self,
         salon_id: str,
@@ -445,6 +577,8 @@ class AppointmentService:
         booking_source: str = "WALK_IN",
         appointment_id: Optional[str] = None,
         tips: Optional[List[dict]] = None,
+        payments: Optional[List[dict]] = None,
+        idempotency_key: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
     ) -> Appointment:
@@ -452,6 +586,68 @@ class AppointmentService:
         Creates a receptionist/POS appointment with per-service staff assignments.
         This keeps the flow fast for walk-ins while still snapshotting services.
         """
+        idem_lock = None
+        if idempotency_key:
+            try:
+                existing_idem_appt = await Appointment.find_one(
+                    {
+                        "salon_id": salon_id,
+                        "idempotency_key": idempotency_key,
+                        "is_deleted": False,
+                    }
+                )
+                if existing_idem_appt:
+                    await promote_idempotency_lock_on_replay(
+                        f"frontdesk_appt:{salon_id}:{idempotency_key}",
+                        resource_id=str(existing_idem_appt.id),
+                        result_ids=[str(existing_idem_appt.id)],
+                    )
+                    return existing_idem_appt
+            except CollectionWasNotInitialized:
+                pass
+
+            async def _recover_frontdesk_appt() -> Optional[tuple[Optional[str], List[str]]]:
+                try:
+                    found_appt = await Appointment.find_one(
+                        {
+                            "salon_id": salon_id,
+                            "idempotency_key": idempotency_key,
+                            "is_deleted": False,
+                        }
+                    )
+                    if found_appt is not None:
+                        return str(found_appt.id), [str(found_appt.id)]
+                except CollectionWasNotInitialized:
+                    pass
+                return None
+
+            idem_lock, existing_lock = await acquire_idempotency_lock(
+                scope_key=f"frontdesk_appt:{salon_id}:{idempotency_key}",
+                operation="create_frontdesk_appointment",
+                salon_id=salon_id,
+                tenant_id=tenant_context.get_tenant_id(),
+                recover_committed=_recover_frontdesk_appt,
+            )
+            if existing_lock is not None:
+                if existing_lock.status != "COMPLETED":
+                    raise IdempotencyConflictException()
+                if existing_lock.resource_id:
+                    try:
+                        found = await Appointment.find_one(
+                            {"_id": PydanticObjectId(existing_lock.resource_id), "is_deleted": False}
+                        )
+                        if found:
+                            return found
+                    except Exception:
+                        pass
+                found_by_key = await Appointment.find_one(
+                    {"salon_id": salon_id, "idempotency_key": idempotency_key, "is_deleted": False}
+                )
+                if found_by_key:
+                    return found_by_key
+                raise IdempotencyConflictException(
+                    "Previous booking completed its idempotency lock without a recoverable appointment record."
+                )
         start_dt = make_aware(start_datetime)
         existing_appt = None
         if appointment_id:
@@ -718,105 +914,31 @@ class AppointmentService:
             )
         )
 
-        # Compute effective paid amount based on payment status
-        if payment_status == "PAID":
-            effective_paid = effective_total_amount
-        elif payment_status == "PENDING":
-            effective_paid = 0.0
-        else:  # PARTIALLY_PAID
-            effective_paid = float(paid_amount or 0.0)
-            if effective_paid <= 0:
-                raise ImmutableResourceException("paid_amount must be greater than 0 for partial payment")
-            if effective_paid >= effective_total_amount:
-                raise ImmutableResourceException(
-                    "paid_amount must be less than total_amount for PARTIALLY_PAID status"
-                )
+        effective_paid, resolved_payment_type, target_breakdown, normalized_payments = (
+            self._validate_and_resolve_payment_allocation(
+                payment_type=payment_type,
+                payment_status=payment_status,
+                paid_amount=paid_amount,
+                effective_total_amount=effective_total_amount,
+                payments=payments,
+            )
+        )
 
-        remaining_at_create = round(max(effective_total_amount - effective_paid, 0.0), 2)
-        initial_history = PaymentHistoryEntry(
-            installment_number=1,
-            amount=round(effective_paid, 2),
-            payment_method=payment_type,
+        initial_history = build_payment_history_entries(
             status_before="PENDING",
             status_after=payment_status,
-            paid_amount_after=round(effective_paid, 2),
-            remaining_amount_after=remaining_at_create,
-            note=build_payment_history_note(
-                status_before="PENDING",
-                status_after=payment_status,
-                installment_number=1,
-                amount=effective_paid,
-                remaining_after=remaining_at_create,
-            ),
-            paid_at=now_utc(),
+            total_amount=effective_total_amount,
+            effective_paid=effective_paid,
+            payment_method=resolved_payment_type,
+            breakdown=target_breakdown,
+            start_installment=1,
         )
 
         ist_dt = to_ist(start_dt)
         appt_date_str = ist_dt.strftime("%Y-%m-%d")
         appt_time_str = ist_dt.strftime("%H:%M")
 
-        if existing_appt:
-            existing_appt.salon_id = salon_id
-            existing_appt.customer_id = customer_id
-            existing_appt.staff_id = appointment_staff_id
-            existing_appt.customer_name = customer.full_name.strip() if customer and customer.full_name else existing_appt.customer_name
-            existing_appt.customer_phone = customer.phone if customer else existing_appt.customer_phone
-            existing_appt.appointment_date = appt_date_str
-            existing_appt.appointment_time = appt_time_str
-            existing_appt.start_datetime = start_dt
-            existing_appt.end_datetime = end_dt
-            existing_appt.services = service_snapshots
-            existing_appt.products = product_snapshots
-            existing_appt.tips = tip_snapshots
-            existing_appt.tip_amount = tips_total
-            existing_appt.total_price = effective_total_amount
-            existing_appt.status = "COMPLETED"
-            existing_appt.notes = notes if notes is not None else existing_appt.notes
-            existing_appt.payment_type = payment_type
-            existing_appt.payment_status = payment_status
-            existing_appt.paid_amount = effective_paid
-            if not existing_appt.payment_history:
-                existing_appt.payment_history = [initial_history]
-            elif (
-                existing_appt.payment_status != payment_status
-                or abs((existing_appt.paid_amount or 0.0) - effective_paid) > 0.01
-            ):
-                existing_appt.payment_history.append(initial_history)
-            existing_appt.add_status("COMPLETED", changed_by=tenant_context.get_user_id())
-            await existing_appt.save()
-            appointment = existing_appt
-        else:
-            appointment_data = {
-                "salon_id": salon_id,
-                "customer_id": customer_id,
-                "staff_id": appointment_staff_id,
-                "customer_name": customer.full_name.strip() if customer and customer.full_name else None,
-                "customer_phone": customer.phone if customer else None,
-                "appointment_date": appt_date_str,
-                "appointment_time": appt_time_str,
-                "type": "Walk-in" if booking_source == "WALK_IN" else "Appointment",
-                "start_datetime": start_dt,
-                "end_datetime": end_dt,
-                "services": service_snapshots,
-                "products": product_snapshots,
-                "tips": tip_snapshots,
-                "tip_amount": tips_total,
-                "total_price": effective_total_amount,
-                "status": "COMPLETED",
-                "booking_source": booking_source,
-                "notes": notes,
-                "payment_type": payment_type,
-                "payment_status": payment_status,
-                "paid_amount": effective_paid,
-                "payment_history": [initial_history],
-            }
-
-            appointment = await self.appointment_repo.create(appointment_data)
-            appointment.add_status("COMPLETED", changed_by=tenant_context.get_user_id())
-            await appointment.save()
-
-        # Fetch salon details once — used by both Invoice and Bill creation below.
-        # Defined outside try blocks so variables are always in scope.
+        # Fetch salon details once before transaction — used by both Invoice and Bill creation.
         try:
             salon = await Salon.find_one({"_id": PydanticObjectId(salon_id), "is_deleted": False})
         except Exception:
@@ -861,110 +983,228 @@ class AppointmentService:
         customer_name_str = customer.full_name.strip() if customer.full_name else ""
         customer_phone_str = customer.phone or ""
 
-        # Auto-generate/update Bill (customer-facing bill stored in bills collection)
         created_bill_id: Optional[str] = None
+        created_invoice_id: Optional[str] = None
         bill = None
+        invoice = None
+        appointment: Optional[Appointment] = None
+        deferred_alerts: List[Dict[str, Any]] = []
         try:
-            if existing_appt:
-                bill = await self.bill_service.update_bill_from_appointment(
-                    appointment_id=str(appointment.id),
-                    salon_id=salon_id,
-                    salon_name=salon_name,
-                    salon_phone=salon_phone,
-                    salon_address=salon_address_str,
-                    customer_id=customer_id,
-                    customer_name=customer_name_str,
-                    customer_phone=customer_phone_str,
-                    services=service_payload,
-                    products=product_payload,
-                    payment_status=payment_status,
-                    payment_method=payment_type,
-                    total_amount=effective_total_amount,
-                    paid_amount=effective_paid,
-                    notes=appointment.notes,
-                    tips=validated_tips,
-                )
-            else:
-                bill = await self.bill_service.create_bill_from_appointment(
-                    appointment_id=str(appointment.id),
-                    salon_id=salon_id,
-                    salon_name=salon_name,
-                    salon_phone=salon_phone,
-                    salon_address=salon_address_str,
-                    customer_id=customer_id,
-                    customer_name=customer_name_str,
-                    customer_phone=customer_phone_str,
-                    services=service_payload,
-                    products=product_payload,
-                    payment_status=payment_status,
-                    payment_method=payment_type,
-                    total_amount=effective_total_amount,
-                    paid_amount=effective_paid,
-                    notes=appointment.notes,
-                    tips=validated_tips,
-                )
-            if bill:
-                created_bill_id = str(bill.id)
-        except Exception:
-            # Bill creation failure must not block appointment creation
-            pass
+            async with optional_mongo_transaction() as session:
+                sk_save: Dict[str, Any] = {"session": session} if session is not None else {}
+                if existing_appt:
+                    existing_appt.salon_id = salon_id
+                    existing_appt.customer_id = customer_id
+                    existing_appt.staff_id = appointment_staff_id
+                    existing_appt.customer_name = customer.full_name.strip() if customer and customer.full_name else existing_appt.customer_name
+                    existing_appt.customer_phone = customer.phone if customer else existing_appt.customer_phone
+                    existing_appt.appointment_date = appt_date_str
+                    existing_appt.appointment_time = appt_time_str
+                    existing_appt.start_datetime = start_dt
+                    existing_appt.end_datetime = end_dt
+                    existing_appt.services = service_snapshots
+                    existing_appt.products = product_snapshots
+                    existing_appt.tips = tip_snapshots
+                    existing_appt.tip_amount = tips_total
+                    existing_appt.total_price = effective_total_amount
+                    existing_appt.status = "COMPLETED"
+                    existing_appt.notes = notes if notes is not None else existing_appt.notes
+                    existing_appt.payment_type = resolved_payment_type
+                    existing_appt.payment_breakdown = target_breakdown
+                    existing_appt.payment_status = payment_status
+                    existing_appt.paid_amount = effective_paid
+                    if idempotency_key:
+                        existing_appt.idempotency_key = idempotency_key
+                    if not existing_appt.payment_history:
+                        existing_appt.payment_history = initial_history
+                    elif (
+                        existing_appt.payment_status != payment_status
+                        or abs((existing_appt.paid_amount or 0.0) - effective_paid) > 0.01
+                    ):
+                        existing_appt.payment_history.extend(initial_history)
+                    existing_appt.add_status("COMPLETED", changed_by=tenant_context.get_user_id())
+                    await existing_appt.save(**sk_save)
+                    appointment = existing_appt
+                else:
+                    appointment_data = {
+                        "salon_id": salon_id,
+                        "customer_id": customer_id,
+                        "staff_id": appointment_staff_id,
+                        "customer_name": customer.full_name.strip() if customer and customer.full_name else None,
+                        "customer_phone": customer.phone if customer else None,
+                        "appointment_date": appt_date_str,
+                        "appointment_time": appt_time_str,
+                        "type": "Walk-in" if booking_source == "WALK_IN" else "Appointment",
+                        "start_datetime": start_dt,
+                        "end_datetime": end_dt,
+                        "services": service_snapshots,
+                        "products": product_snapshots,
+                        "tips": tip_snapshots,
+                        "tip_amount": tips_total,
+                        "total_price": effective_total_amount,
+                        "status": "COMPLETED",
+                        "booking_source": booking_source,
+                        "notes": notes,
+                        "payment_type": resolved_payment_type,
+                        "payment_breakdown": target_breakdown,
+                        "payment_status": payment_status,
+                        "paid_amount": effective_paid,
+                        "payment_history": initial_history,
+                        "idempotency_key": idempotency_key,
+                    }
 
-        # Auto-generate/update Invoice (financial ledger record)
-        created_invoice_id: Optional[str] = created_bill_id
-        try:
-            if existing_appt:
-                invoice = await self.billing_service.update_invoice_from_appointment(
-                    appointment_id=str(appointment.id),
-                    salon_id=salon_id,
-                    salon_name=salon_name,
-                    salon_phone=salon_phone,
-                    salon_address=salon_address_str,
-                    customer_id=customer_id,
-                    customer_name=customer_name_str,
-                    customer_phone=customer_phone_str,
-                    services=service_payload,
-                    products=product_payload,
-                    payment_status=payment_status,
-                    payment_method=payment_type,
-                    total_amount=effective_total_amount,
-                    paid_amount=effective_paid,
-                    notes=appointment.notes,
-                    tips=validated_tips,
-                    bill_id=created_bill_id,
-                    send_whatsapp=send_whatsapp,
-                    send_bill_pdf=send_bill_pdf,
+                    appointment = await self.appointment_repo.create(appointment_data, session=session)
+                    appointment.add_status("COMPLETED", changed_by=tenant_context.get_user_id())
+                    await appointment.save(**sk_save)
+
+                try:
+                    if existing_appt:
+                        bill = await self.bill_service.update_bill_from_appointment(
+                            appointment_id=str(appointment.id),
+                            salon_id=salon_id,
+                            salon_name=salon_name,
+                            salon_phone=salon_phone,
+                            salon_address=salon_address_str,
+                            customer_id=customer_id,
+                            customer_name=customer_name_str,
+                            customer_phone=customer_phone_str,
+                            services=service_payload,
+                            products=product_payload,
+                            payment_status=payment_status,
+                            payment_method=resolved_payment_type,
+                            total_amount=effective_total_amount,
+                            paid_amount=effective_paid,
+                            notes=appointment.notes,
+                            tips=validated_tips,
+                            payments=normalized_payments,
+                            session=session,
+                        )
+                    else:
+                        bill = await self.bill_service.create_bill_from_appointment(
+                            appointment_id=str(appointment.id),
+                            salon_id=salon_id,
+                            salon_name=salon_name,
+                            salon_phone=salon_phone,
+                            salon_address=salon_address_str,
+                            customer_id=customer_id,
+                            customer_name=customer_name_str,
+                            customer_phone=customer_phone_str,
+                            services=service_payload,
+                            products=product_payload,
+                            payment_status=payment_status,
+                            payment_method=resolved_payment_type,
+                            total_amount=effective_total_amount,
+                            paid_amount=effective_paid,
+                            notes=appointment.notes,
+                            tips=validated_tips,
+                            payments=normalized_payments,
+                            session=session,
+                        )
+                    if bill:
+                        created_bill_id = str(bill.id)
+                except CollectionWasNotInitialized:
+                    bill = None
+
+                created_invoice_id = created_bill_id
+                try:
+                    if existing_appt:
+                        invoice = await self.billing_service.update_invoice_from_appointment(
+                            appointment_id=str(appointment.id),
+                            salon_id=salon_id,
+                            salon_name=salon_name,
+                            salon_phone=salon_phone,
+                            salon_address=salon_address_str,
+                            customer_id=customer_id,
+                            customer_name=customer_name_str,
+                            customer_phone=customer_phone_str,
+                            services=service_payload,
+                            products=product_payload,
+                            payment_status=payment_status,
+                            payment_method=resolved_payment_type,
+                            total_amount=effective_total_amount,
+                            paid_amount=effective_paid,
+                            notes=appointment.notes,
+                            tips=validated_tips,
+                            payments=normalized_payments,
+                            bill_id=created_bill_id,
+                            send_whatsapp=False,
+                            send_bill_pdf=False,
+                            session=session,
+                            deferred_alerts=deferred_alerts,
+                            defer_whatsapp=True,
+                        )
+                    else:
+                        invoice = await self.billing_service.create_invoice_from_appointment(
+                            appointment_id=str(appointment.id),
+                            salon_id=salon_id,
+                            salon_name=salon_name,
+                            salon_phone=salon_phone,
+                            salon_address=salon_address_str,
+                            customer_id=customer_id,
+                            customer_name=customer_name_str,
+                            customer_phone=customer_phone_str,
+                            services=service_payload,
+                            products=product_payload,
+                            payment_status=payment_status,
+                            payment_method=resolved_payment_type,
+                            total_amount=effective_total_amount,
+                            paid_amount=effective_paid,
+                            notes=appointment.notes,
+                            tips=validated_tips,
+                            payments=normalized_payments,
+                            idempotency_key=idempotency_key,
+                            bill_id=created_bill_id,
+                            send_whatsapp=False,
+                            send_bill_pdf=False,
+                            session=session,
+                            deferred_alerts=deferred_alerts,
+                            defer_whatsapp=True,
+                        )
+                    if invoice and getattr(invoice, "id", None):
+                        created_invoice_id = str(invoice.id)
+                    if invoice and getattr(invoice, "tips", None):
+                        appointment.tips = list(invoice.tips)
+                        await appointment.save(**sk_save)
+                        if bill:
+                            bill.tips = list(invoice.tips)
+                            await bill.save(**sk_save)
+                except CollectionWasNotInitialized:
+                    pass
+
+                # Persist COMPLETED status & fencing check inside the transaction where supported.
+                await complete_idempotency_lock(
+                    idem_lock,
+                    resource_id=str(appointment.id),
+                    result_ids=[str(appointment.id)],
+                    session=session,
                 )
-            else:
-                invoice = await self.billing_service.create_invoice_from_appointment(
-                    appointment_id=str(appointment.id),
-                    salon_id=salon_id,
-                    salon_name=salon_name,
-                    salon_phone=salon_phone,
-                    salon_address=salon_address_str,
-                    customer_id=customer_id,
-                    customer_name=customer_name_str,
-                    customer_phone=customer_phone_str,
-                    services=service_payload,
-                    products=product_payload,
-                    payment_status=payment_status,
-                    payment_method=payment_type,
-                    total_amount=effective_total_amount,
-                    paid_amount=effective_paid,
-                    notes=appointment.notes,
-                    tips=validated_tips,
-                    bill_id=created_bill_id,
-                    send_whatsapp=send_whatsapp,
-                    send_bill_pdf=send_bill_pdf,
-                )
-            if invoice and getattr(invoice, "tips", None):
-                appointment.tips = list(invoice.tips)
-                await appointment.save()
-                if bill:
-                    bill.tips = list(invoice.tips)
-                    await bill.save()
         except Exception:
-            # Invoice creation failure must not block appointment creation
-            pass
+            await release_idempotency_lock(idem_lock)
+            raise
+
+        # Post-commit external notifications and alerts (never undo committed financial data on failure)
+        if deferred_alerts:
+            await self.inventory_service.dispatch_deferred_alerts(deferred_alerts)
+
+        if send_whatsapp and invoice is not None:
+            try:
+                await self.billing_service._dispatch_billing_whatsapp(
+                    salon_id=salon_id,
+                    invoice=invoice,
+                    customer_id=customer_id,
+                    customer_name=customer_name_str,
+                    customer_phone=customer_phone_str,
+                    salon_name=salon_name,
+                    send_whatsapp=send_whatsapp,
+                    send_bill_pdf=send_bill_pdf,
+                )
+            except Exception as exc:
+                import logging
+                logging.getLogger("appointment").warning(
+                    "Post-commit WhatsApp notification failed for appointment %s (billing remains committed): %s",
+                    getattr(appointment, "id", None),
+                    exc,
+                )
 
         # Award reward points — isolated so any failure never blocks booking (exclude tips from spend)
         try:
@@ -997,6 +1237,7 @@ class AppointmentService:
         notes: Optional[str] = None,
         booking_source: str = "WALK_IN",
         tips: Optional[List[dict]] = None,
+        payments: Optional[List[dict]] = None,
     ) -> Appointment:
         appointment = await self.appointment_repo.get(appointment_id)
         if not appointment:
@@ -1309,28 +1550,48 @@ class AppointmentService:
             )
         )
 
-        if payment_status == "PAID":
-            effective_paid = effective_total_amount
-        elif payment_status == "PENDING":
-            effective_paid = 0.0
-        else:
-            effective_paid = float(paid_amount or 0.0)
-            if effective_paid <= 0:
-                raise ImmutableResourceException("paid_amount must be greater than 0 for partial payment")
-            if effective_paid >= effective_total_amount:
-                raise ImmutableResourceException(
-                    "paid_amount must be less than total_amount for PARTIALLY_PAID status"
-                )
+        effective_paid, resolved_payment_type, target_breakdown, normalized_payments = (
+            self._validate_and_resolve_payment_allocation(
+                payment_type=payment_type,
+                payment_status=payment_status,
+                paid_amount=paid_amount,
+                effective_total_amount=effective_total_amount,
+                payments=payments,
+            )
+        )
 
         prev_total = float(getattr(appointment, "total_price", 0.0) or 0.0)
         prev_paid = float(getattr(appointment, "paid_amount", 0.0) or 0.0)
         prev_payment_status = (getattr(appointment, "payment_status", None) or "PENDING").upper()
         prev_payment_type = (getattr(appointment, "payment_type", None) or "").upper()
+        prev_breakdown = [
+            (
+                (getattr(b, "method", None) or "").upper(),
+                round(float(getattr(b, "amount", 0.0) or 0.0), 2),
+            )
+            for b in (getattr(appointment, "payment_breakdown", None) or [])
+        ]
+
+        # Preserve existing multi-method split breakdown when legacy edit omits payments and amounts didn't change
+        if (
+            normalized_payments is None
+            and len(prev_breakdown) > 1
+            and abs(prev_paid - effective_paid) <= 0.01
+            and prev_payment_status == (payment_status or "PENDING").upper()
+        ):
+            resolved_payment_type = getattr(appointment, "payment_type", None) or resolved_payment_type
+            target_breakdown = list(getattr(appointment, "payment_breakdown", None) or target_breakdown)
+
+        new_breakdown_pairs = [
+            ((b.method or "").upper(), round(float(b.amount or 0.0), 2))
+            for b in target_breakdown
+        ]
         payment_changed = (
             prev_payment_status != (payment_status or "PENDING").upper()
             or abs(prev_paid - effective_paid) > 0.01
             or abs(prev_total - effective_total_amount) > 0.01
-            or prev_payment_type != (payment_type or "").upper()
+            or prev_payment_type != (resolved_payment_type or "").upper()
+            or (normalized_payments is not None and prev_breakdown != new_breakdown_pairs)
         )
 
         ist_dt = to_ist(start_dt)
@@ -1351,7 +1612,8 @@ class AppointmentService:
         appointment.tips = tip_snapshots
         appointment.tip_amount = tips_total
         appointment.total_price = effective_total_amount
-        appointment.payment_type = payment_type
+        appointment.payment_type = resolved_payment_type
+        appointment.payment_breakdown = target_breakdown
         appointment.payment_status = payment_status
         appointment.paid_amount = effective_paid
         appointment.notes = notes
@@ -1360,33 +1622,27 @@ class AppointmentService:
 
         remaining_after = round(max(effective_total_amount - effective_paid, 0.0), 2)
         if isinstance(getattr(appointment, "payment_history", None), list):
-            if len(appointment.payment_history) == 0 or (len(appointment.payment_history) == 1 and payment_changed):
-                appointment.payment_history = [
-                    PaymentHistoryEntry(
-                        installment_number=1,
-                        amount=round(effective_paid, 2),
-                        payment_method=payment_type,
-                        status_before="PENDING",
-                        status_after=payment_status,
-                        paid_amount_after=round(effective_paid, 2),
-                        remaining_amount_after=remaining_after,
-                        note=build_payment_history_note(
-                            status_before="PENDING",
-                            status_after=payment_status,
-                            installment_number=1,
-                            amount=effective_paid,
-                            remaining_after=remaining_after,
-                        ),
-                        paid_at=now_utc(),
-                    )
-                ]
+            if (
+                len(appointment.payment_history) == 0
+                or (len(appointment.payment_history) == 1 and payment_changed)
+                or (normalized_payments is not None and payment_changed)
+            ):
+                appointment.payment_history = build_payment_history_entries(
+                    status_before="PENDING",
+                    status_after=payment_status,
+                    total_amount=effective_total_amount,
+                    effective_paid=effective_paid,
+                    payment_method=resolved_payment_type,
+                    breakdown=target_breakdown,
+                    start_installment=1,
+                )
             elif len(appointment.payment_history) > 1 and payment_changed:
                 next_inst = len(appointment.payment_history) + 1
                 appointment.payment_history.append(
                     PaymentHistoryEntry(
                         installment_number=next_inst,
                         amount=round(max(effective_paid - prev_paid, 0.0), 2),
-                        payment_method=payment_type,
+                        payment_method=resolved_payment_type,
                         status_before=prev_payment_status,
                         status_after=payment_status,
                         paid_amount_after=round(effective_paid, 2),
@@ -1443,6 +1699,7 @@ class AppointmentService:
         customer_name_str = customer.full_name.strip() if customer.full_name else ""
         customer_phone_str = customer.phone or ""
 
+        deferred_edit_alerts: List[Dict[str, Any]] = []
         async with optional_mongo_transaction() as session:
             sk = {"session": session} if session is not None else {}
             await appointment.save(**sk)
@@ -1469,6 +1726,7 @@ class AppointmentService:
                                 quantity=diff,
                                 reference_id=str(appointment.id),
                                 session=session,
+                                deferred_alerts=deferred_edit_alerts,
                             )
                         except CollectionWasNotInitialized:
                             pass
@@ -1482,6 +1740,7 @@ class AppointmentService:
                                 reference_id=str(appointment.id),
                                 notes=f"Stock restored from edited appointment {appointment.id}",
                                 session=session,
+                                deferred_alerts=deferred_edit_alerts,
                             )
                         except CollectionWasNotInitialized:
                             pass
@@ -1499,11 +1758,12 @@ class AppointmentService:
                     services=service_payload,
                     products=product_payload,
                     payment_status=payment_status,
-                    payment_method=payment_type,
+                    payment_method=resolved_payment_type,
                     total_amount=effective_total_amount,
                     paid_amount=effective_paid,
                     notes=appointment.notes,
                     tips=validated_tips,
+                    payments=normalized_payments,
                     session=session,
                 )
             except CollectionWasNotInitialized:
@@ -1522,13 +1782,16 @@ class AppointmentService:
                     services=service_payload,
                     products=product_payload,
                     payment_status=payment_status,
-                    payment_method=payment_type,
+                    payment_method=resolved_payment_type,
                     total_amount=effective_total_amount,
                     paid_amount=effective_paid,
                     notes=appointment.notes,
                     tips=validated_tips,
+                    payments=normalized_payments,
                     bill_id=str(updated_bill.id) if updated_bill else None,
                     session=session,
+                    deferred_alerts=deferred_edit_alerts,
+                    defer_whatsapp=True,
                 )
                 if updated_invoice and getattr(updated_invoice, "tips", None) is not None:
                     appointment.tips = list(updated_invoice.tips)
@@ -1538,6 +1801,9 @@ class AppointmentService:
                         await updated_bill.save(**sk)
             except CollectionWasNotInitialized:
                 pass
+
+        if deferred_edit_alerts:
+            await self.inventory_service.dispatch_deferred_alerts(deferred_edit_alerts)
 
         return appointment
 
@@ -1589,9 +1855,11 @@ class AppointmentService:
         payment_status: str,
         paid_amount: Optional[float] = None,
         payment_type: Optional[str] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
+        idempotency_key: Optional[str] = None,
     ) -> Appointment:
         """
-        Advance payment on an unpaid/partial appointment.
+        Advance payment on an unpaid/partial appointment (supports single or split payment).
 
         Allowed transitions:
         - PENDING → PARTIALLY_PAID | PAID
@@ -1600,167 +1868,332 @@ class AppointmentService:
 
         Each payment step is recorded on appointment, bill, and invoice payment ledger.
         """
+        idem_lock = None
         appointment = await self.appointment_repo.get(appointment_id)
-        current = (appointment.payment_status or "PENDING").upper()
-        target = payment_status.upper()
+        if idempotency_key:
+            invoice_existing = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
+            if invoice_existing:
+                existing_pmts = await self.billing_service._find_payments_by_idempotency_key(
+                    str(invoice_existing.id), idempotency_key
+                )
+                if existing_pmts:
+                    await promote_idempotency_lock_on_replay(
+                        f"appt_payment:{appointment_id}:{idempotency_key}",
+                        resource_id=str(appointment.id),
+                        result_ids=[str(p.id) for p in existing_pmts],
+                    )
+                    return appointment
 
-        if current == "PAID":
-            raise ImmutableResourceException("Payment is already complete and cannot be updated")
+            async def _recover_appt_payment() -> Optional[tuple[Optional[str], List[str]]]:
+                inv_chk = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
+                if inv_chk:
+                    pmts_chk = await self.billing_service._find_payments_by_idempotency_key(
+                        str(inv_chk.id), idempotency_key
+                    )
+                    if pmts_chk:
+                        return str(appointment.id), [str(p.id) for p in pmts_chk]
+                return None
 
-        allowed: Dict[str, set] = {
-            "PENDING": {"PARTIALLY_PAID", "PAID"},
-            "PARTIALLY_PAID": {"PAID"},
-        }
-        if target not in allowed.get(current, set()):
-            raise ImmutableResourceException(
-                f"Cannot change payment status from {current} to {target}"
+            idem_lock, existing_lock = await acquire_idempotency_lock(
+                scope_key=f"appt_payment:{appointment_id}:{idempotency_key}",
+                operation="update_payment_status",
+                salon_id=appointment.salon_id,
+                tenant_id=getattr(appointment, "tenant_id", None) or tenant_context.get_tenant_id(),
+                recover_committed=_recover_appt_payment,
             )
+            if existing_lock is not None:
+                if existing_lock.status != "COMPLETED":
+                    raise IdempotencyConflictException()
+                return await self.appointment_repo.get(appointment_id)
 
-        total = float(appointment.total_price or 0.0)
-        previous_paid = float(appointment.paid_amount or 0.0)
+        try:
+            created_payment_ids: List[str] = []
+            async with optional_mongo_transaction() as session:
+                sk: Dict[str, Any] = {"session": session} if session is not None else {}
+                appointment = await self.appointment_repo.get(appointment_id, session=session)
+                current = (appointment.payment_status or "PENDING").upper()
+                target = payment_status.upper()
 
-        if target == "PAID":
-            effective_paid = total
-        else:
-            effective_paid = float(paid_amount or 0.0)
-            if effective_paid <= 0:
-                raise ImmutableResourceException("paid_amount must be greater than 0 for partial payment")
-            if effective_paid <= previous_paid:
-                raise ImmutableResourceException(
-                    "paid_amount must be greater than the amount already paid"
+                if current == "PAID":
+                    raise ImmutableResourceException("Payment is already complete and cannot be updated")
+
+                allowed: Dict[str, set] = {
+                    "PENDING": {"PARTIALLY_PAID", "PAID"},
+                    "PARTIALLY_PAID": {"PAID"},
+                }
+                if target not in allowed.get(current, set()):
+                    raise ImmutableResourceException(
+                        f"Cannot change payment status from {current} to {target}"
+                    )
+
+                total = float(appointment.total_price or 0.0)
+                previous_paid = float(appointment.paid_amount or 0.0)
+                prior_appt_type = appointment.payment_type
+                prior_appt_breakdown = list(getattr(appointment, "payment_breakdown", None) or [])
+
+                if target == "PAID":
+                    effective_paid = total
+                    delta = round(max(effective_paid - previous_paid, 0.0), 2)
+                else:
+                    if payments is not None and paid_amount is None:
+                        step_sum = round(
+                            sum(
+                                float(p.get("amount") if isinstance(p, dict) else getattr(p, "amount", 0.0) or 0.0)
+                                for p in payments
+                            ),
+                            2,
+                        )
+                        effective_paid = round(previous_paid + step_sum, 2)
+                    else:
+                        effective_paid = float(paid_amount or 0.0)
+                    if effective_paid <= 0:
+                        raise ImmutableResourceException("paid_amount must be greater than 0 for partial payment")
+                    if effective_paid <= previous_paid:
+                        raise ImmutableResourceException(
+                            "paid_amount must be greater than the amount already paid"
+                        )
+                    if effective_paid >= total:
+                        raise ImmutableResourceException(
+                            "paid_amount must be less than total for PARTIALLY_PAID status"
+                        )
+                    delta = round(effective_paid - previous_paid, 2)
+
+                remaining = round(max(total - effective_paid, 0.0), 2)
+                step_paid, step_method, step_breakdown, normalized_payments = (
+                    self._validate_and_resolve_payment_allocation(
+                        payment_type=payment_type or appointment.payment_type or "CASH",
+                        payment_status="PAID",
+                        paid_amount=delta,
+                        effective_total_amount=delta,
+                        payments=payments,
+                    )
                 )
-            if effective_paid >= total:
-                raise ImmutableResourceException(
-                    "paid_amount must be less than total for PARTIALLY_PAID status"
-                )
+                method = step_method or payment_type or appointment.payment_type
 
-        delta = round(effective_paid - previous_paid, 2)
-        remaining = round(max(total - effective_paid, 0.0), 2)
-        method = payment_type or appointment.payment_type
-
-        # Backfill missing first installment for older partial/pending records.
-        if not appointment.payment_history and previous_paid > 0.01:
-            prior_remaining = round(max(total - previous_paid, 0.0), 2)
-            appointment.payment_history = [
-                PaymentHistoryEntry(
-                    installment_number=1,
-                    amount=round(previous_paid, 2),
-                    payment_method=appointment.payment_type,
-                    status_before="PENDING",
-                    status_after=current,
-                    paid_amount_after=round(previous_paid, 2),
-                    remaining_amount_after=prior_remaining,
-                    note=build_payment_history_note(
-                        status_before="PENDING",
-                        status_after=current,
-                        installment_number=1,
-                        amount=previous_paid,
-                        remaining_after=prior_remaining,
-                    ),
-                )
-            ]
-
-        installment_number = len(appointment.payment_history or []) + 1
-        if installment_number < 1:
-            installment_number = 1
-        history_note = build_payment_history_note(
-            status_before=current,
-            status_after=target,
-            installment_number=installment_number,
-            amount=delta if delta > 0 else effective_paid,
-            remaining_after=remaining,
-        )
-        history_entry = PaymentHistoryEntry(
-            installment_number=installment_number,
-            amount=round(delta if delta > 0 else effective_paid, 2),
-            payment_method=method,
-            status_before=current,
-            status_after=target,
-            paid_amount_after=round(effective_paid, 2),
-            remaining_amount_after=remaining,
-            note=history_note,
-            paid_at=now_utc(),
-        )
-
-        appointment.payment_status = target
-        appointment.paid_amount = round(effective_paid, 2)
-        if payment_type:
-            appointment.payment_type = payment_type
-        if appointment.payment_history is None:
-            appointment.payment_history = []
-        appointment.payment_history.append(history_entry)
-        await appointment.save()
-
-        bill = await Bill.find_one(
-            {"appointment_id": str(appointment.id), "is_deleted": False}
-        )
-        if bill:
-            if not bill.payment_history and previous_paid > 0.01:
-                prior_remaining = round(max(total - previous_paid, 0.0), 2)
-                bill.payment_history = [
-                    PaymentHistoryEntry(
-                        installment_number=1,
-                        amount=round(previous_paid, 2),
-                        payment_method=appointment.payment_type,
-                        status_before="PENDING",
-                        status_after=current,
-                        paid_amount_after=round(previous_paid, 2),
-                        remaining_amount_after=prior_remaining,
-                        note=build_payment_history_note(
+                # Backfill missing first installment for older partial/pending records.
+                if not appointment.payment_history and previous_paid > 0.01:
+                    prior_remaining = round(max(total - previous_paid, 0.0), 2)
+                    appointment.payment_history = [
+                        PaymentHistoryEntry(
+                            installment_number=1,
+                            amount=round(previous_paid, 2),
+                            payment_method=appointment.payment_type,
                             status_before="PENDING",
                             status_after=current,
-                            installment_number=1,
-                            amount=previous_paid,
-                            remaining_after=prior_remaining,
-                        ),
-                    )
-                ]
+                            paid_amount_after=round(previous_paid, 2),
+                            remaining_amount_after=prior_remaining,
+                            note=build_payment_history_note(
+                                status_before="PENDING",
+                                status_after=current,
+                                installment_number=1,
+                                amount=previous_paid,
+                                remaining_after=prior_remaining,
+                            ),
+                        )
+                    ]
 
-            bill.payment_status = target
-            bill.paid_amount = round(effective_paid, 2)
-            bill.remaining_amount = remaining
-            if method:
-                bill.payment_method = method
-            if bill.payment_history is None:
-                bill.payment_history = []
-            bill.payment_history.append(history_entry)
-            await bill.save()
-
-        invoice = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
-        if invoice:
-            invoice_delta = round(effective_paid - float(invoice.paid_amount or 0.0), 2)
-            invoice.payment_status = target
-            invoice.paid_amount = round(effective_paid, 2)
-            invoice.remaining_amount = remaining
-            if method:
-                invoice.payment_method = method
-            await invoice.save()
-
-            if invoice_delta > 0.01:
-                payment = Payment(
-                    invoice_id=str(invoice.id),
-                    salon_id=appointment.salon_id,
-                    amount=invoice_delta,
-                    payment_method=method or "CASH",
-                    status="SUCCESSFUL",
-                    note=history_note,
-                    installment_number=installment_number,
+                installment_number = len(appointment.payment_history or []) + 1
+                if installment_number < 1:
+                    installment_number = 1
+                new_history_entries = build_payment_history_entries(
+                    status_before=current,
                     status_after=target,
-                    paid_amount_after=round(effective_paid, 2),
-                    remaining_amount_after=remaining,
-                    tenant_id=invoice.tenant_id,
-                    payment_date=now_utc(),
+                    total_amount=total,
+                    effective_paid=effective_paid,
+                    payment_method=method,
+                    breakdown=step_breakdown,
+                    start_installment=installment_number,
+                    paid_before=previous_paid,
                 )
-                await payment.insert()
+                history_note = new_history_entries[-1].note if new_history_entries else ""
 
-            try:
-                await tip_service.reconcile_invoice_tip_collections(
-                    invoice=invoice,
-                    appointment_status=appointment.status,
-                    actor_id=tenant_context.get_user_id(),
-                    reason=history_note,
+                # Compute cumulative breakdown across prior + newly collected payments
+                merged_cum: Dict[str, float] = {}
+                if prior_appt_breakdown:
+                    for item in prior_appt_breakdown:
+                        m = (getattr(item, "method", None) or "").strip().upper()
+                        a = round(float(getattr(item, "amount", 0.0) or 0.0), 2)
+                        if m and m != "SPLIT" and a > 0:
+                            merged_cum[m] = round(merged_cum.get(m, 0.0) + a, 2)
+                elif previous_paid > 0.01:
+                    prev_m = (prior_appt_type or "CASH").strip().upper()
+                    if prev_m == "SPLIT":
+                        prev_m = "OTHER"
+                    merged_cum[prev_m] = round(previous_paid, 2)
+                for item in step_breakdown:
+                    m = (item.method or "CASH").strip().upper()
+                    if item.amount > 0:
+                        merged_cum[m] = round(merged_cum.get(m, 0.0) + item.amount, 2)
+
+                cum_breakdown = [
+                    PaymentBreakdownItem(method=m, amount=amt) for m, amt in merged_cum.items() if amt > 0
+                ]
+                cum_method = "SPLIT" if len(cum_breakdown) > 1 else (cum_breakdown[0].method if cum_breakdown else method)
+
+                invoice = None
+                try:
+                    invoice = await Invoice.find_one(
+                        {"appointment_id": str(appointment.id), "is_deleted": False},
+                        **sk,
+                    )
+                except CollectionWasNotInitialized:
+                    invoice = None
+
+                if invoice:
+                    prior_invoice_paid = round(float(invoice.paid_amount or 0.0), 2)
+                    prior_payments = await self.billing_service.ensure_legacy_payment_ledger_backfill(
+                        invoice=invoice,
+                        prior_paid=prior_invoice_paid,
+                        fallback_breakdown=prior_appt_breakdown,
+                        fallback_method=prior_appt_type,
+                        session=session,
+                    )
+                    invoice_delta = round(effective_paid - prior_invoice_paid, 2)
+                    invoice.payment_status = target
+                    invoice.paid_amount = round(effective_paid, 2)
+                    invoice.remaining_amount = remaining
+
+                    if invoice_delta > 0.01:
+                        step_entries = (
+                            step_breakdown
+                            if len(step_breakdown) > 1
+                            else [PaymentBreakdownItem(method=method or "CASH", amount=invoice_delta)]
+                        )
+                        running_paid = prior_invoice_paid
+                        ledger_base = len(prior_payments)
+                        for idx, entry in enumerate(step_entries, start=1):
+                            is_last = idx == len(step_entries)
+                            running_paid = round(running_paid + entry.amount, 2)
+                            if is_last:
+                                running_paid = round(effective_paid, 2)
+                            rem_after = round(max(total - running_paid, 0.0), 2)
+                            step_status_after = target if is_last else "PARTIALLY_PAID"
+                            entry_note = (
+                                new_history_entries[idx - 1].note
+                                if idx - 1 < len(new_history_entries)
+                                else history_note
+                            )
+                            payment = Payment(
+                                invoice_id=str(invoice.id),
+                                salon_id=appointment.salon_id,
+                                amount=round(entry.amount, 2),
+                                payment_method=entry.method,
+                                status="SUCCESSFUL",
+                                note=entry_note,
+                                installment_number=ledger_base + idx,
+                                status_after=step_status_after,
+                                paid_amount_after=running_paid,
+                                remaining_amount_after=rem_after,
+                                tenant_id=invoice.tenant_id,
+                                idempotency_key=(
+                                    f"{idempotency_key}:{idx}"
+                                    if idempotency_key and len(step_entries) > 1
+                                    else idempotency_key
+                                ),
+                                payment_date=now_utc(),
+                            )
+                            await payment.insert(**sk)
+                            created_payment_ids.append(str(payment.id))
+
+                    from app.services.payment_summary import resolve_payment_breakdown
+
+                    all_inv_payments = await Payment.find(
+                        {"invoice_id": str(invoice.id), "is_deleted": False},
+                        **sk,
+                    ).to_list()
+                    resolved_inv = resolve_payment_breakdown(
+                        all_inv_payments,
+                        payment_breakdown=cum_breakdown,
+                        fallback_method=cum_method or method,
+                        fallback_paid=round(effective_paid, 2),
+                        payment_status=target,
+                    )
+                    inv_methods = resolved_inv["payment_methods"]
+                    cum_method = (
+                        "SPLIT"
+                        if len(inv_methods) > 1
+                        else (inv_methods[0] if inv_methods else (cum_method or method))
+                    )
+                    cum_breakdown = [
+                        PaymentBreakdownItem(method=b["method"], amount=b["amount"])
+                        for b in resolved_inv["payment_breakdown"]
+                    ]
+                    invoice.payment_method = cum_method
+                    invoice.payment_breakdown = cum_breakdown
+                    if invoice.paid_amount >= float(invoice.total_amount or 0.0) - 0.01:
+                        invoice.status = "PAID"
+                    await invoice.save(**sk)
+
+                appointment.payment_status = target
+                appointment.paid_amount = round(effective_paid, 2)
+                appointment.payment_type = cum_method or payment_type or appointment.payment_type
+                appointment.payment_breakdown = cum_breakdown
+                if appointment.payment_history is None:
+                    appointment.payment_history = []
+                appointment.payment_history.extend(new_history_entries)
+                await appointment.save(**sk)
+
+                try:
+                    bill = await Bill.find_one(
+                        {"appointment_id": str(appointment.id), "is_deleted": False},
+                        **sk,
+                    )
+                except CollectionWasNotInitialized:
+                    bill = None
+
+                if bill:
+                    if not bill.payment_history and previous_paid > 0.01:
+                        prior_remaining = round(max(total - previous_paid, 0.0), 2)
+                        bill.payment_history = [
+                            PaymentHistoryEntry(
+                                installment_number=1,
+                                amount=round(previous_paid, 2),
+                                payment_method=prior_appt_type,
+                                status_before="PENDING",
+                                status_after=current,
+                                paid_amount_after=round(previous_paid, 2),
+                                remaining_amount_after=prior_remaining,
+                                note=build_payment_history_note(
+                                    status_before="PENDING",
+                                    status_after=current,
+                                    installment_number=1,
+                                    amount=previous_paid,
+                                    remaining_after=prior_remaining,
+                                ),
+                            )
+                        ]
+
+                    bill.payment_status = target
+                    bill.paid_amount = round(effective_paid, 2)
+                    bill.remaining_amount = remaining
+                    if cum_method:
+                        bill.payment_method = cum_method
+                    bill.payment_breakdown = cum_breakdown
+                    if bill.payment_history is None:
+                        bill.payment_history = []
+                    bill.payment_history.extend(new_history_entries)
+                    await bill.save(**sk)
+
+                if invoice:
+                    try:
+                        await tip_service.reconcile_invoice_tip_collections(
+                            invoice=invoice,
+                            appointment_status=appointment.status,
+                            actor_id=tenant_context.get_user_id(),
+                            reason=history_note,
+                            session=session,
+                        )
+                    except CollectionWasNotInitialized:
+                        pass
+
+                # Persist COMPLETED status & fencing check inside the transaction where supported.
+                await complete_idempotency_lock(
+                    idem_lock,
+                    resource_id=str(appointment.id),
+                    result_ids=created_payment_ids,
+                    session=session,
                 )
-            except CollectionWasNotInitialized:
-                pass
-
-        return appointment
+            return appointment
+        except Exception:
+            await release_idempotency_lock(idem_lock)
+            raise

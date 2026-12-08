@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
+from app.schemas.billing import PaymentSplitInput, merge_split_payments, quantize_currency
 from app.schemas.tip import TipEntryInput, TipLineResponse
 from app.utils.timezone import now_utc, make_aware
 
@@ -119,27 +120,32 @@ class FrontDeskAppointmentCreate(BaseModel):
     services: List[AppointmentServiceCreate] = Field(default_factory=list)
     products: List[AppointmentProductCreate] = Field(default_factory=list)
     tips: List[TipEntryInput] = Field(default_factory=list)
-    payment_type: str = Field(..., description="Payment method: CASH, UPI, or CARD")
+    payment_type: str = Field(..., description="Payment method: CASH, UPI, CARD, or SPLIT")
+    payments: Optional[List[PaymentSplitInput]] = Field(
+        default=None,
+        description="Optional breakdown of individual payment methods and amounts",
+    )
     payment_status: str = Field(default="PAID", description="PAID, PENDING, or PARTIALLY_PAID")
     paid_amount: Optional[float] = Field(default=None, ge=0, description="Required for PARTIALLY_PAID")
     total_amount: Optional[float] = Field(default=None, ge=0)
     booking_source: str = Field(default="WALK_IN")
     notes: Optional[str] = None
+    idempotency_key: Optional[str] = None
     send_whatsapp: bool = Field(default=False, description="Send outbound WhatsApp message upon billing completion")
     send_bill_pdf: bool = Field(default=False, description="Attach generated invoice PDF to outbound WhatsApp message")
 
     @field_validator("payment_type")
     @classmethod
     def validate_payment_type(cls, v: str) -> str:
-        normalized = v.upper()
-        if normalized not in {"CASH", "UPI", "CARD"}:
-            raise ValueError("Payment type must be CASH, UPI, or CARD")
+        normalized = (v or "").strip().upper()
+        if normalized not in {"CASH", "UPI", "CARD", "SPLIT"}:
+            raise ValueError("Payment type must be CASH, UPI, CARD, or SPLIT")
         return normalized
 
     @field_validator("payment_status")
     @classmethod
     def validate_payment_status(cls, v: str) -> str:
-        normalized = v.upper()
+        normalized = (v or "").strip().upper()
         if normalized not in {"PAID", "PENDING", "PARTIALLY_PAID"}:
             raise ValueError("Payment status must be PAID, PENDING, or PARTIALLY_PAID")
         return normalized
@@ -152,7 +158,42 @@ class FrontDeskAppointmentCreate(BaseModel):
 
         if not self.services and not self.products:
             raise ValueError("At least one service or product is required")
-        if self.payment_status == "PARTIALLY_PAID":
+
+        merged_payments = merge_split_payments(self.payments)
+
+        if self.payment_status == "PENDING":
+            if merged_payments:
+                raise ValueError("Cannot allocate payment amounts when payment_status is PENDING")
+        elif self.payment_type == "SPLIT":
+            if len(merged_payments) < 2:
+                raise ValueError("Split payment requires at least two payment methods with positive amounts")
+        elif self.payments is not None and not merged_payments:
+            raise ValueError("At least one payment method must have an amount greater than 0")
+
+        if merged_payments:
+            allocated_total = round(sum(item["amount"] for item in merged_payments), 2)
+            if len(merged_payments) > 1:
+                self.payment_type = "SPLIT"
+            elif self.payment_type == "SPLIT":
+                raise ValueError("Split payment requires at least two payment methods with positive amounts")
+
+            if self.payment_status == "PARTIALLY_PAID":
+                if allocated_total <= 0:
+                    raise ValueError("Total allocated payment must be greater than 0 for PARTIALLY_PAID status")
+                if self.paid_amount is not None and abs(quantize_currency(self.paid_amount) - allocated_total) > 0.01:
+                    raise ValueError("paid_amount must match total allocated payments")
+                self.paid_amount = allocated_total
+                if self.total_amount is not None:
+                    if allocated_total > self.total_amount + 0.01:
+                        raise ValueError("Total allocated payment cannot exceed bill total")
+                    if allocated_total >= self.total_amount - 0.005:
+                        raise ValueError("paid_amount must be less than total_amount for PARTIALLY_PAID status")
+            elif self.payment_status == "PAID" and self.total_amount is not None:
+                if allocated_total > self.total_amount + 0.01:
+                    raise ValueError("Total allocated payment cannot exceed bill total")
+                if allocated_total < self.total_amount - 0.01:
+                    raise ValueError("Total allocated payment is less than bill total for PAID status")
+        elif self.payment_status == "PARTIALLY_PAID":
             if self.paid_amount is None or self.paid_amount <= 0:
                 raise ValueError("paid_amount is required when payment_status is PARTIALLY_PAID")
             if self.total_amount is not None and self.paid_amount >= self.total_amount:
@@ -227,13 +268,18 @@ class AppointmentPaymentUpdate(BaseModel):
     )
     payment_type: Optional[str] = Field(
         default=None,
-        description="Optional payment method override: CASH, UPI, or CARD",
+        description="Optional payment method override: CASH, UPI, CARD, or SPLIT",
     )
+    payments: Optional[List[PaymentSplitInput]] = Field(
+        default=None,
+        description="Split payment breakdown for this payment update",
+    )
+    idempotency_key: Optional[str] = None
 
     @field_validator("payment_status")
     @classmethod
     def validate_payment_status(cls, v: str) -> str:
-        normalized = v.upper()
+        normalized = (v or "").strip().upper()
         if normalized not in {"PAID", "PARTIALLY_PAID"}:
             raise ValueError("Payment status must be PAID or PARTIALLY_PAID")
         return normalized
@@ -243,15 +289,23 @@ class AppointmentPaymentUpdate(BaseModel):
     def validate_payment_type(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return v
-        normalized = v.upper()
-        if normalized not in {"CASH", "UPI", "CARD"}:
-            raise ValueError("Payment type must be CASH, UPI, or CARD")
+        normalized = v.strip().upper()
+        if normalized not in {"CASH", "UPI", "CARD", "SPLIT"}:
+            raise ValueError("Payment type must be CASH, UPI, CARD, or SPLIT")
         return normalized
 
     @model_validator(mode="after")
     def validate_partial_amount(self) -> "AppointmentPaymentUpdate":
-        if self.payment_status == "PARTIALLY_PAID" and self.paid_amount is None:
-            raise ValueError("paid_amount is required when payment_status is PARTIALLY_PAID")
+        merged_payments = merge_split_payments(self.payments)
+        if self.payment_type == "SPLIT" and len(merged_payments) < 2:
+            raise ValueError("Split payment requires at least two payment methods with positive amounts")
+        if self.payments is not None and not merged_payments:
+            raise ValueError("At least one payment method must have an amount greater than 0")
+        if self.payment_status == "PARTIALLY_PAID":
+            if self.paid_amount is None and not merged_payments:
+                raise ValueError("paid_amount is required when payment_status is PARTIALLY_PAID")
+            if merged_payments and self.paid_amount is None:
+                self.paid_amount = round(sum(item["amount"] for item in merged_payments), 2)
         return self
 
 

@@ -135,7 +135,7 @@ class InventoryService:
             brand_name=brand_name,
         )
 
-    async def _ensure_salon_products_inventory(self, salon_id: str) -> None:
+    async def _ensure_salon_products_inventory(self, salon_id: str, session: Any = None) -> None:
         """
         Ensures that every active, non-deleted SalonProduct for the given salon
         has a corresponding ProductInventory record with 0 stock if none exists,
@@ -145,8 +145,10 @@ class InventoryService:
         from app.models.product import Product
         from app.models.brand import Brand
 
+        sk = self._session_kwargs(session)
         salon_products = await SalonProduct.find(
-            {"salon_id": salon_id, "is_deleted": False, "status": "ACTIVE"}
+            {"salon_id": salon_id, "is_deleted": False, "status": "ACTIVE"},
+            **sk,
         ).to_list()
 
         if not salon_products:
@@ -161,7 +163,7 @@ class InventoryService:
                 except Exception:
                     continue
         products = (
-            await Product.find({"_id": {"$in": product_ids}, "is_deleted": False}).to_list()
+            await Product.find({"_id": {"$in": product_ids}, "is_deleted": False}, **sk).to_list()
             if product_ids
             else []
         )
@@ -176,7 +178,7 @@ class InventoryService:
                 except Exception:
                     continue
         brands = (
-            await Brand.find({"_id": {"$in": brand_ids}, "is_deleted": False}).to_list()
+            await Brand.find({"_id": {"$in": brand_ids}, "is_deleted": False}, **sk).to_list()
             if brand_ids
             else []
         )
@@ -190,7 +192,8 @@ class InventoryService:
 
         # Load existing inventories
         existing_inventories = await ProductInventory.find(
-            {"salon_id": salon_id, "is_deleted": False}
+            {"salon_id": salon_id, "is_deleted": False},
+            **sk,
         ).sort("-updated_at").to_list()
 
         existing_keys: set[tuple[str | None, str | None]] = set()
@@ -218,11 +221,11 @@ class InventoryService:
                     inv.brand_id = norm_brand
                     needs_save = True
                 if needs_save:
-                    await inv.save()
+                    await inv.save(**sk)
 
-        if duplicates_to_delete:
-            dup_ids = [dup.id for dup in duplicates_to_delete]
-            await ProductInventory.find({"_id": {"$in": dup_ids}}).update({"$set": {"is_deleted": True}})
+        for dup in duplicates_to_delete:
+            dup.is_deleted = True
+            await dup.save(**sk)
 
         to_create = []
         seen_keys: set[tuple[str | None, str | None]] = set()
@@ -263,8 +266,8 @@ class InventoryService:
                     )
                 )
 
-        if to_create:
-            await ProductInventory.insert_many(to_create)
+        for new_inv in to_create:
+            await new_inv.insert(**sk)
 
     async def _resolve_product_for_inventory(
         self,
@@ -291,6 +294,7 @@ class InventoryService:
         self,
         inventory: ProductInventory,
         session: Any = None,
+        deferred_alerts: list[dict[str, Any]] | None = None,
     ) -> ProductInventory:
         stock = await self.calculate_product_stock(
             inventory.salon_id,
@@ -302,10 +306,31 @@ class InventoryService:
         inventory.buying_price = self._round_money(inventory.buying_price)
         inventory.total_value = self._round_money(inventory.stock_quantity * inventory.buying_price)
         await inventory.save(**self._session_kwargs(session))
-        await self._create_stock_alert_if_needed(inventory)
+        await self._create_stock_alert_if_needed(
+            inventory,
+            session=session,
+            deferred_alerts=deferred_alerts,
+        )
         return inventory
 
-    async def _create_stock_alert_if_needed(self, inventory: ProductInventory) -> None:
+    @staticmethod
+    async def dispatch_deferred_alerts(deferred_alerts: list[dict[str, Any]]) -> None:
+        import logging
+        for alert_payload in deferred_alerts or []:
+            try:
+                await notification_service.create_business_alert(**alert_payload)
+            except Exception as exc:
+                logging.getLogger("inventory").warning(
+                    "Post-commit inventory alert dispatch failed (financial data remains committed): %s",
+                    exc,
+                )
+
+    async def _create_stock_alert_if_needed(
+        self,
+        inventory: ProductInventory,
+        session: Any = None,
+        deferred_alerts: list[dict[str, Any]] | None = None,
+    ) -> None:
         status = self._stock_status(inventory.stock_quantity, inventory.min_threshold)
         if status not in {"LOW", "CRITICAL"}:
             return
@@ -314,39 +339,48 @@ class InventoryService:
             inventory.brand_name_snapshot,
         )
         alert_type = "OUT_OF_STOCK" if inventory.stock_quantity <= 0 else "LOW_STOCK"
-        await notification_service.create_business_alert(
-            tenant_id=inventory.tenant_id or tenant_context.get_tenant_id(),
-            salon_id=inventory.salon_id,
-            alert_type=alert_type,
-            category="INVENTORY",
-            title="Out of stock" if alert_type == "OUT_OF_STOCK" else "Low stock",
-            message=f"{display_name} has {inventory.stock_quantity} unit(s) remaining.",
-            priority="HIGH" if alert_type == "OUT_OF_STOCK" else "NORMAL",
-            source_id=str(inventory.id),
-            metadata={
+        alert_payload = {
+            "tenant_id": inventory.tenant_id or tenant_context.get_tenant_id(),
+            "salon_id": inventory.salon_id,
+            "alert_type": alert_type,
+            "category": "INVENTORY",
+            "title": "Out of stock" if alert_type == "OUT_OF_STOCK" else "Low stock",
+            "message": f"{display_name} has {inventory.stock_quantity} unit(s) remaining.",
+            "priority": "HIGH" if alert_type == "OUT_OF_STOCK" else "NORMAL",
+            "source_id": str(inventory.id),
+            "metadata": {
                 "product_id": inventory.product_id,
                 "brand_id": inventory.brand_id,
                 "stock_quantity": inventory.stock_quantity,
                 "min_threshold": inventory.min_threshold,
             },
-        )
+        }
+        if deferred_alerts is not None:
+            deferred_alerts.append(alert_payload)
+            return
+        if session is not None:
+            alert_payload["session"] = session
+            alert_payload["broadcast"] = False
+        await notification_service.create_business_alert(**alert_payload)
 
     async def _create_sold_out_of_stock_alert(
         self,
         tx: InventoryTransaction,
         display_name: str,
         actor_id: str | None = None,
+        session: Any = None,
+        deferred_alerts: list[dict[str, Any]] | None = None,
     ) -> None:
-        await notification_service.create_business_alert(
-            tenant_id=tx.tenant_id or tenant_context.get_tenant_id(),
-            salon_id=tx.salon_id,
-            alert_type="SOLD_OUT_OF_STOCK",
-            category="INVENTORY",
-            title="Product Sold While Out of Stock",
-            message=f"{display_name} was sold while out of stock (Stock before: {tx.stock_before}, stock after: {tx.stock_after}). Reference: {tx.reference_id or 'None'}.",
-            priority="HIGH",
-            source_id=str(tx.id),
-            metadata={
+        alert_payload = {
+            "tenant_id": tx.tenant_id or tenant_context.get_tenant_id(),
+            "salon_id": tx.salon_id,
+            "alert_type": "SOLD_OUT_OF_STOCK",
+            "category": "INVENTORY",
+            "title": "Product Sold While Out of Stock",
+            "message": f"{display_name} was sold while out of stock (Stock before: {tx.stock_before}, stock after: {tx.stock_after}). Reference: {tx.reference_id or 'None'}.",
+            "priority": "HIGH",
+            "source_id": str(tx.id),
+            "metadata": {
                 "product_id": tx.product_id,
                 "brand_id": tx.brand_id,
                 "stock_before": tx.stock_before,
@@ -354,7 +388,14 @@ class InventoryService:
                 "reference_id": tx.reference_id,
                 "actor_id": actor_id or tx.created_by,
             },
-        )
+        }
+        if deferred_alerts is not None:
+            deferred_alerts.append(alert_payload)
+            return
+        if session is not None:
+            alert_payload["session"] = session
+            alert_payload["broadcast"] = False
+        await notification_service.create_business_alert(**alert_payload)
 
     async def calculate_product_stock(
         self,
@@ -978,9 +1019,10 @@ class InventoryService:
         quantity: int,
         reference_id: str | None,
         session: Any = None,
+        deferred_alerts: list[dict[str, Any]] | None = None,
     ) -> None:
         sk = self._session_kwargs(session)
-        await self._ensure_salon_products_inventory(salon_id)
+        await self._ensure_salon_products_inventory(salon_id, session=session)
         norm_brand = self._norm_brand_id(brand_id)
         brand_filter = {"$in": [None, ""]} if norm_brand is None else norm_brand
         inventory = await ProductInventory.find_one(
@@ -1025,7 +1067,11 @@ class InventoryService:
             sold_while_out_of_stock=sold_while_out_of_stock,
         )
         await tx.insert(**sk)
-        await self._sync_product_inventory(inventory, session=session)
+        await self._sync_product_inventory(
+            inventory,
+            session=session,
+            deferred_alerts=deferred_alerts,
+        )
 
         if sold_while_out_of_stock:
             display_name = self._display_name(
@@ -1036,6 +1082,8 @@ class InventoryService:
                 tx,
                 display_name,
                 actor_id=tenant_context.get_user_id(),
+                session=session,
+                deferred_alerts=deferred_alerts,
             )
 
     async def restore_sold_product(
@@ -1047,11 +1095,12 @@ class InventoryService:
         reference_id: str | None,
         notes: str = "Stock restored from appointment",
         session: Any = None,
+        deferred_alerts: list[dict[str, Any]] | None = None,
     ) -> None:
         if quantity <= 0:
             return
         sk = self._session_kwargs(session)
-        await self._ensure_salon_products_inventory(salon_id)
+        await self._ensure_salon_products_inventory(salon_id, session=session)
         norm_brand = self._norm_brand_id(brand_id)
         brand_filter = {"$in": [None, ""]} if norm_brand is None else norm_brand
         inventory = await ProductInventory.find_one(
@@ -1111,7 +1160,11 @@ class InventoryService:
             sold_while_out_of_stock=False,
         )
         await tx.insert(**sk)
-        await self._sync_product_inventory(inventory, session=session)
+        await self._sync_product_inventory(
+            inventory,
+            session=session,
+            deferred_alerts=deferred_alerts,
+        )
 
     async def overview(self, salon_id: str) -> InventoryOverview:
         stocks = await self.list_stocks(salon_id)

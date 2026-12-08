@@ -1,3 +1,6 @@
+import type { PaymentBreakdownItem } from '../appointments/Types';
+import type { PaymentMethodTotals } from '../dashboard/Types';
+
 export interface MyEarningsQueryParams {
   month?: number;
   year?: number;
@@ -205,6 +208,7 @@ export interface SalonEarningsSummary {
   total_product_profit?: number;
   net_salon_earnings: number;
   invoice_count: number;
+  payment_collections?: PaymentMethodTotals;
   comparison: PeriodComparison;
 }
 
@@ -277,6 +281,9 @@ export interface SalonTransactionRow {
   tax: number;
   final_amount: number;
   payment_method?: string | null;
+  payment_methods?: string[];
+  payment_breakdown?: PaymentBreakdownItem[];
+  is_split_payment?: boolean;
   payment_status: string;
   refund_amount: number;
   staff_summary: string;

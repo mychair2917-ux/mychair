@@ -234,11 +234,13 @@ def test_single_cash_upi_split_and_refund_via_billing_service() -> None:
             assert summary.currency == "INR"
             assert summary.today.cash == pytest.approx(1900.0)   # 1500 + 400
             assert summary.today.upi == pytest.approx(2800.0)    # 2200 + 600
-            assert summary.today.other == pytest.approx(500.0)   # Card 500
+            assert summary.today.card == pytest.approx(500.0)    # Card 500
+            assert summary.today.other == pytest.approx(0.0)
             assert summary.today.total == pytest.approx(5200.0)
             assert summary.today.transaction_count == 5
             assert summary.monthly.cash == summary.today.cash
             assert summary.monthly.upi == summary.today.upi
+            assert summary.monthly.card == summary.today.card
             assert summary.monthly.other == summary.today.other
             assert summary.monthly.total == summary.today.total
 
@@ -281,7 +283,8 @@ def test_single_cash_upi_split_and_refund_via_billing_service() -> None:
             after_full = await compute_salon_payment_summary(salon_a)
             assert after_full.today.cash == pytest.approx(400.0)
             assert after_full.today.upi == pytest.approx(2600.0)
-            assert after_full.today.other == pytest.approx(500.0)
+            assert after_full.today.card == pytest.approx(500.0)
+            assert after_full.today.other == pytest.approx(0.0)
             assert after_full.today.total == pytest.approx(3500.0)
             assert after_full.today.transaction_count == 4
             assert inv_upi.id is not None
@@ -730,11 +733,11 @@ def test_billing_history_endpoints_filters_pagination_and_reconciliation() -> No
             assert {i["invoice_number"] for i in upi_res["data"]["items"]} == {"INV-102", "INV-103"}
             assert upi_res["data"]["totals"]["total_paid"] == pytest.approx(2650.0)
 
-            other_res = _json(await list_bills(
-                salon_id=salon_id, payment_method="OTHER", month=now_ist.month, year=now_ist.year, current_user=owner
+            card_res = _json(await list_bills(
+                salon_id=salon_id, payment_method="CARD", month=now_ist.month, year=now_ist.year, current_user=owner
             ))
-            assert [i["invoice_number"] for i in other_res["data"]["items"]] == ["INV-104"]
-            assert other_res["data"]["totals"]["total_paid"] == pytest.approx(600.0)
+            assert [i["invoice_number"] for i in card_res["data"]["items"]] == ["INV-104"]
+            assert card_res["data"]["totals"]["total_paid"] == pytest.approx(600.0)
 
             split_res = _json(await list_bills(
                 salon_id=salon_id, payment_method="SPLIT", month=now_ist.month, year=now_ist.year, current_user=owner
@@ -769,11 +772,12 @@ def test_billing_history_endpoints_filters_pagination_and_reconciliation() -> No
             assert p1["data"]["items"][0]["invoice_number"] == "INV-103"
             assert p2["data"]["items"][0]["invoice_number"] == "INV-101"
 
-            # Reconcile Cash + UPI + Other == Dashboard Monthly Total
+            # Reconcile Cash + UPI + Card + Other == Dashboard Monthly Total
             summary = await compute_salon_payment_summary(salon_id)
             assert summary.monthly.cash == pytest.approx(cash_res["data"]["totals"]["total_paid"])
             assert summary.monthly.upi == pytest.approx(upi_res["data"]["totals"]["total_paid"])
-            assert summary.monthly.other == pytest.approx(other_res["data"]["totals"]["total_paid"])
+            assert summary.monthly.card == pytest.approx(card_res["data"]["totals"]["total_paid"])
+            assert summary.monthly.other == pytest.approx(0.0)
             assert summary.monthly.total == pytest.approx(all_month_res["data"]["totals"]["total_paid"])
 
             # get_bill_detail includes split payment breakdown

@@ -164,48 +164,6 @@ class IncentiveCalculationService:
             gross_paid=gross_paid,
         )
 
-        lines: List[LineIncentiveBreakdown] = []
-        tot_svc_inc = 0.0
-        tot_prod_inc = 0.0
-
-        if not eligible or net_collection_ratio <= 0:
-            for item in invoice.items:
-                qty = max(int(item.quantity or 1), 1)
-                u_price = float(item.unit_price or 0.0)
-                gross = round(u_price * qty, 2)
-                subtotal = round(max(gross - float(item.discount or 0.0), 0.0), 2)
-                lines.append(
-                    LineIncentiveBreakdown(
-                        item_type=item.item_type,
-                        item_id=item.item_id,
-                        item_name=item.name,
-                        staff_id=item.staff_id,
-                        staff_name=item.staff_name,
-                        quantity=qty,
-                        unit_price=u_price,
-                        line_gross=gross,
-                        line_discount=float(item.discount or 0.0),
-                        allocated_bill_discount=0.0,
-                        total_line_discount=float(item.discount or 0.0),
-                        sales_subtotal=subtotal,
-                        net_collected_sales=0.0,
-                        incentive_rate_pct=0.0,
-                        incentive_amount=0.0,
-                        refund_amount=0.0,
-                    )
-                )
-            return InvoiceIncentiveSummary(
-                invoice_id=str(invoice.id),
-                is_eligible=False,
-                collected_ratio=collected_ratio,
-                refund_ratio=refund_ratio,
-                net_collection_ratio=net_collection_ratio,
-                total_service_incentive=0.0,
-                total_product_incentive=0.0,
-                total_incentive=0.0,
-                lines=lines,
-            )
-
         # Proportional allocation of unallocated bill-level discount across lines.
         # Note: billing.py stores sum(item.discount) in invoice.discount_amount;
         # subtracting total_line_discounts prevents double-subtracting line discounts.
@@ -241,6 +199,63 @@ class IncentiveCalculationService:
                     share = round(unallocated_bill_discount * (item_gross / total_items_gross), 2)
                     allocations[idx] = share
                     allocated_sum = round(allocated_sum + share, 2)
+
+        lines: List[LineIncentiveBreakdown] = []
+        tot_svc_inc = 0.0
+        tot_prod_inc = 0.0
+
+        not_void_or_cancelled = invoice_status not in {"VOIDED", "DRAFT"} and (
+            not appointment_status or appointment_status.upper() != "CANCELLED"
+        )
+
+        if not eligible or net_collection_ratio <= 0:
+            for idx, item in enumerate(invoice.items):
+                qty = max(int(item.quantity or 1), 1)
+                u_price = float(item.unit_price or 0.0)
+                gross = round(u_price * qty, 2)
+                svc_disc = float(item.discount or 0.0)
+                allocated_bill_disc = allocations[idx]
+                total_disc = round(svc_disc + allocated_bill_disc, 2)
+                subtotal = round(max(gross - total_disc, 0.0), 2)
+                # Preserve accurate line refund reporting even when an invoice is 100% refunded
+                # (where paid_amount drops to 0 / PENDING and net_collection_ratio <= 0), while
+                # never awarding positive incentives.
+                item_refund = (
+                    round(subtotal * refund_ratio, 2)
+                    if refund_ratio > 0 and not_void_or_cancelled
+                    else 0.0
+                )
+                lines.append(
+                    LineIncentiveBreakdown(
+                        item_type=item.item_type,
+                        item_id=item.item_id,
+                        item_name=item.name,
+                        staff_id=item.staff_id,
+                        staff_name=item.staff_name,
+                        quantity=qty,
+                        unit_price=u_price,
+                        line_gross=gross,
+                        line_discount=svc_disc,
+                        allocated_bill_discount=allocated_bill_disc,
+                        total_line_discount=total_disc,
+                        sales_subtotal=subtotal,
+                        net_collected_sales=0.0,
+                        incentive_rate_pct=0.0,
+                        incentive_amount=0.0,
+                        refund_amount=item_refund,
+                    )
+                )
+            return InvoiceIncentiveSummary(
+                invoice_id=str(invoice.id),
+                is_eligible=False,
+                collected_ratio=collected_ratio,
+                refund_ratio=refund_ratio,
+                net_collection_ratio=net_collection_ratio,
+                total_service_incentive=0.0,
+                total_product_incentive=0.0,
+                total_incentive=0.0,
+                lines=lines,
+            )
 
         for idx, item in enumerate(invoice.items):
             qty = max(int(item.quantity or 1), 1)

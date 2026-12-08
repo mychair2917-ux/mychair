@@ -141,26 +141,32 @@ class NotificationService:
         await self._broadcast_badge(current_user, salon_id)
         return len(items)
 
-    async def get_or_create_preferences(self, current_user: User) -> NotificationPreference:
+    async def get_or_create_preferences(
+        self,
+        current_user: User,
+        session: Any = None,
+    ) -> NotificationPreference:
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         pref = await NotificationPreference.find_one(
             {
                 "user_id": str(current_user.id),
                 "tenant_id": current_user.tenant_id,
                 "is_deleted": False,
-            }
+            },
+            **sk,
         )
         if pref:
             merged_categories = self._merge_preference_categories(pref.categories)
             if merged_categories != pref.categories:
                 pref.categories = merged_categories
-                await pref.save()
+                await pref.save(**sk)
             return pref
         pref = NotificationPreference(
             tenant_id=current_user.tenant_id,
             user_id=str(current_user.id),
             categories=default_preference_channels(),
         )
-        await pref.insert()
+        await pref.insert(**sk)
         return pref
 
     async def update_preferences(
@@ -236,11 +242,14 @@ class NotificationService:
         source_event: Optional[str] = None,
         role_targets: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        session: Any = None,
+        broadcast: bool = True,
     ) -> List[Notification]:
         created: List[Notification] = []
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         normalized_role_targets = [normalize_role(r) or r for r in role_targets] if role_targets else []
         for user in recipients:
-            preference = await self.get_or_create_preferences(user)
+            preference = await self.get_or_create_preferences(user, session=session)
             cat_pref = preference.categories.get(category.upper(), {})
             if cat_pref and not cat_pref.get("in_app", True):
                 continue
@@ -263,9 +272,10 @@ class NotificationService:
                 sent_at=now_utc(),
                 metadata=metadata or {},
             )
-            await item.insert()
+            await item.insert(**sk)
             created.append(item)
-            await self._broadcast_notification(item, preference)
+            if broadcast and session is None:
+                await self._broadcast_notification(item, preference)
         return created
 
     async def list_templates(
@@ -475,7 +485,10 @@ class NotificationService:
         priority: str = "NORMAL",
         source_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        session: Any = None,
+        broadcast: bool = True,
     ) -> BusinessAlert:
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         if source_id:
             existing = await BusinessAlert.find_one(
                 {
@@ -485,7 +498,8 @@ class NotificationService:
                     "source_id": source_id,
                     "status": "OPEN",
                     "is_deleted": False,
-                }
+                },
+                **sk,
             )
             if existing:
                 return existing
@@ -500,8 +514,13 @@ class NotificationService:
             source_id=source_id,
             metadata=metadata or {},
         )
-        await alert.insert()
-        recipients = await self._tenant_users_for_roles(tenant_id, salon_id, [ROLE_SALON_OWNER, ROLE_SALON_ADMIN, ROLE_SALON_MANAGER])
+        await alert.insert(**sk)
+        recipients = await self._tenant_users_for_roles(
+            tenant_id,
+            salon_id,
+            [ROLE_SALON_OWNER, ROLE_SALON_ADMIN, ROLE_SALON_MANAGER],
+            session=session,
+        )
         await self.create_event_notifications(
             tenant_id=tenant_id,
             salon_id=salon_id,
@@ -513,6 +532,8 @@ class NotificationService:
             priority=priority,
             source_event=alert_type,
             metadata={"business_alert_id": str(alert.id), **(metadata or {})},
+            session=session,
+            broadcast=broadcast,
         )
         return alert
 
@@ -878,6 +899,7 @@ class NotificationService:
         tenant_id: Optional[str],
         salon_id: Optional[str],
         roles: List[str],
+        session: Any = None,
     ) -> List[User]:
         query: Dict[str, Any] = {"is_deleted": False, "is_active": True}
         normalized_roles = [normalize_role(role) or role for role in roles]
@@ -890,7 +912,8 @@ class NotificationService:
             query["role"] = {"$in": normalized_roles}
             if tenant_id or salon_id:
                 query["tenant_id"] = tenant_id or salon_id
-        return await User.find(query).to_list()
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        return await User.find(query, **sk).to_list()
 
     async def _campaign_customers(self, campaign: CommunicationCampaign) -> List[Customer]:
         query: Dict[str, Any] = {"is_deleted": False, "tenant_id": campaign.tenant_id}

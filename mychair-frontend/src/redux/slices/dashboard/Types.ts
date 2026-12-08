@@ -73,6 +73,7 @@ export interface StaffAttendanceStatus {
 export interface PaymentMethodTotals {
   cash: number;
   upi: number;
+  card: number;
   other: number;
   total: number;
   transaction_count: number;

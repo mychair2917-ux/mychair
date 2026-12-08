@@ -5,6 +5,7 @@ import type { BillDetail, TipLineItem } from '../../redux/slices/billing/Types';
 import { formatCurrency } from '../../utils/currency';
 import { downloadInvoicePDF } from '../../utils/invoicePdf';
 import { formatDateDMY } from '../../utils/utilities';
+import PaymentMethodBadge, { formatPaymentMethodLabel } from './PaymentMethodBadge';
 
 interface InvoiceDetailModalProps {
   detail: BillDetail;
@@ -17,6 +18,33 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
   const fallbackItems = detail.items || [];
   const tipItems: TipLineItem[] = detail.tips || [];
   const totalTipAmount = Number(detail.tip_amount ?? detail.total_tips ?? 0);
+
+  const resolvedBreakdown = React.useMemo(() => {
+    const explicit = (detail.payment_breakdown ?? []).filter(
+      (entry) => entry && Number(entry.amount) > 0 && entry.method.toUpperCase() !== 'SPLIT'
+    );
+    if (explicit.length > 0) return explicit;
+
+    const aggregated = new Map<string, number>();
+    for (const payment of detail.payments ?? []) {
+      const status = String(payment.status || '').toUpperCase();
+      if (status === 'FAILED' || status === 'VOIDED' || status === 'CANCELLED') continue;
+      const net = Math.max(Number(payment.amount || 0) - Number(payment.refunded_amount || 0), 0);
+      const method = String(payment.method || '').trim().toUpperCase();
+      if (!method || method === 'SPLIT' || net <= 0) continue;
+      aggregated.set(method, Math.round(((aggregated.get(method) || 0) + net) * 100) / 100);
+    }
+    if (aggregated.size > 0) {
+      return Array.from(aggregated.entries()).map(([method, amount]) => ({ method, amount }));
+    }
+
+    const fallbackMethod = String(detail.payment_method || '').trim().toUpperCase();
+    const paid = Number(detail.paid_amount || 0);
+    if (fallbackMethod && fallbackMethod !== 'SPLIT' && paid > 0) {
+      return [{ method: fallbackMethod, amount: paid }];
+    }
+    return [];
+  }, [detail]);
 
   const lineRows =
     services.length > 0 || products.length > 0
@@ -149,10 +177,18 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
                   {detail.customer?.phone || detail.customer_phone}
                 </p>
               )}
-              <p className="mt-1 text-xs font-medium text-gray-500">
-                Status: <span className="font-bold text-gray-800">{detail.payment_status}</span>
-                {detail.payment_method ? ` · ${detail.payment_method}` : ''}
-              </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-medium text-gray-500">
+                <span>
+                  Status: <span className="font-bold text-gray-800">{detail.payment_status}</span>
+                </span>
+                <PaymentMethodBadge
+                  paymentMethod={detail.payment_method}
+                  paymentMethods={detail.payment_methods}
+                  paymentBreakdown={resolvedBreakdown}
+                  isSplitPayment={detail.is_split_payment || resolvedBreakdown.length > 1}
+                  refundedAmount={detail.refunded_amount}
+                />
+              </div>
             </div>
           </div>
 
@@ -246,6 +282,23 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
                 <span>Balance Due</span>
                 <span>{formatCurrency(detail.remaining_amount)}</span>
               </div>
+              {resolvedBreakdown.length > 0 && (
+                <div className="mt-2 rounded-xl border border-gray-200/80 bg-gray-50/70 px-3 py-2 space-y-1 text-xs">
+                  <p className="font-bold uppercase tracking-wider text-gray-500">
+                    Payment Details
+                  </p>
+                  {resolvedBreakdown.map((entry) => (
+                    <div key={entry.method} className="flex items-center justify-between text-gray-700">
+                      <span>{formatPaymentMethodLabel(entry.method)}</span>
+                      <span className="font-semibold text-gray-900">{formatCurrency(entry.amount)}</span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between border-t border-gray-200 pt-1 font-bold text-emerald-700">
+                    <span>Total Paid</span>
+                    <span>{formatCurrency(detail.paid_amount)}</span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

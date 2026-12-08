@@ -92,6 +92,7 @@ export interface BillTaxBreakdown {
 export interface BillPaymentDetail {
   id: string;
   amount: number;
+  refunded_amount?: number;
   method: string;
   status: string;
   transaction_reference?: string | null;

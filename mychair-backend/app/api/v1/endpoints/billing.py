@@ -23,6 +23,7 @@ from app.schemas.billing import (
     InvoiceCreate,
     InvoiceUpdate,
     PaymentCreate,
+    PaymentRecordResponse,
     RefundCreate,
 )
 from app.schemas.tip import (
@@ -71,6 +72,7 @@ def _invoice_to_dict(
     )
     payment_info = resolve_payment_breakdown(
         payments,
+        payment_breakdown=getattr(invoice, "payment_breakdown", None),
         fallback_method=invoice.payment_method,
         fallback_paid=float(invoice.paid_amount or 0.0),
         payment_status=invoice.payment_status,
@@ -298,6 +300,7 @@ async def list_bills(
             inv_payments = all_payments_by_inv.get(inv_id, [])
             payment_info = resolve_payment_breakdown(
                 inv_payments,
+                payment_breakdown=getattr(inv, "payment_breakdown", None),
                 fallback_method=inv.payment_method,
                 fallback_paid=float(inv.paid_amount or 0.0),
                 payment_status=inv.payment_status,
@@ -504,6 +507,7 @@ async def get_bill_detail(
     ).sort("+payment_date").to_list()
     payment_info = resolve_payment_breakdown(
         payments,
+        payment_breakdown=getattr(invoice, "payment_breakdown", None),
         fallback_method=invoice.payment_method,
         fallback_paid=float(invoice.paid_amount or 0.0),
         payment_status=invoice.payment_status,
@@ -740,24 +744,29 @@ async def finalize_invoice(
     return await billing_service.finalize_invoice(invoice_id=id)
 
 
-@router.post("/invoices/{id}/payments", response_model=Payment, status_code=status.HTTP_201_CREATED)
+@router.post("/invoices/{id}/payments", response_model=PaymentRecordResponse, status_code=status.HTTP_201_CREATED)
 async def record_invoice_payment(
     id: str,
     payload: PaymentCreate,
     current_user: User = Depends(PermissionChecker("billing.create"))
-) -> Payment:
+) -> PaymentRecordResponse:
     """
-    Applies split payments (Cash, Card, UPI) to a finalized Invoice.
-    Automatically closes invoice to PAID state on full settlement.
+    Applies single or split payments (Cash, Card, UPI) to a finalized Invoice.
+    Automatically closes invoice to PAID state on full settlement and prevents
+    duplicate payment notifications on idempotent retries.
     """
-    payment = await billing_service.record_payment(
+    recorded_payments, invoice, was_replayed = await billing_service.record_payment_detailed(
         invoice_id=id,
         amount=payload.amount,
         payment_method=payload.payment_method,
-        transaction_reference=payload.transaction_reference
+        transaction_reference=payload.transaction_reference,
+        payments=[p.model_dump() for p in payload.payments] if payload.payments is not None else None,
+        idempotency_key=payload.idempotency_key,
     )
-    invoice = await Invoice.get(id)
-    if invoice:
+    primary = recorded_payments[0]
+    total_recorded = round(sum(float(p.amount or 0.0) for p in recorded_payments), 2)
+
+    if invoice and not was_replayed:
         tenant_id = tenant_context.get_tenant_id() or current_user.tenant_id
         recipients = await notification_service._tenant_users_for_roles(
             tenant_id,
@@ -769,14 +778,44 @@ async def record_invoice_payment(
             salon_id=invoice.salon_id,
             recipients=recipients,
             title="Payment successful",
-            body=f"Payment of {payment.amount:.2f} received for invoice {invoice.invoice_number}.",
+            body=f"Payment of {total_recorded:.2f} received for invoice {invoice.invoice_number}.",
             category="PAYMENT",
             notification_type="PAYMENT_SUCCESS",
             priority="HIGH",
             source_event="PAYMENT_SUCCESS",
-            metadata={"invoice_id": id, "payment_id": str(payment.id)},
+            metadata={"invoice_id": id, "payment_id": str(primary.id)},
         )
-    return payment
+
+    breakdown = list(getattr(invoice, "payment_breakdown", None) or [])
+    return PaymentRecordResponse(
+        id=str(primary.id),
+        invoice_id=primary.invoice_id,
+        salon_id=primary.salon_id,
+        tenant_id=getattr(primary, "tenant_id", None),
+        amount=primary.amount,
+        payment_method=primary.payment_method,
+        status=primary.status,
+        transaction_reference=primary.transaction_reference,
+        note=primary.note,
+        installment_number=primary.installment_number,
+        status_after=primary.status_after,
+        paid_amount_after=primary.paid_amount_after,
+        remaining_amount_after=primary.remaining_amount_after,
+        refunded_amount=float(getattr(primary, "refunded_amount", 0.0) or 0.0),
+        refund_reason=getattr(primary, "refund_reason", None),
+        idempotency_key=getattr(primary, "idempotency_key", None),
+        payment_date=primary.payment_date,
+        created_at=getattr(primary, "created_at", None),
+        updated_at=getattr(primary, "updated_at", None),
+        payments=recorded_payments,
+        payment_breakdown=breakdown,
+        is_split_payment=len(breakdown) > 1 or (invoice.payment_method or "").upper() == "SPLIT",
+        total_paid_in_request=total_recorded,
+        invoice_paid_amount=round(float(invoice.paid_amount or 0.0), 2),
+        invoice_remaining_amount=round(float(invoice.remaining_amount or 0.0), 2),
+        invoice_payment_status=invoice.payment_status or "PENDING",
+        idempotent_replay=was_replayed,
+    )
 
 
 @router.post("/payments/{id}/refund", response_model=Payment)

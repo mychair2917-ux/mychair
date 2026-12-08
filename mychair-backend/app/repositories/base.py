@@ -38,7 +38,7 @@ class BaseRepository(Generic[T]):
                 query.update(f)
         return query
 
-    async def get(self, id: Union[str, PydanticObjectId]) -> T:
+    async def get(self, id: Union[str, PydanticObjectId], session: Any = None) -> T:
         """
         Fetches a single document by unique identifier.
         Enforces tenant isolation and throws exception if not found.
@@ -54,15 +54,16 @@ class BaseRepository(Generic[T]):
         query = self._build_tenant_query()
         query["_id"] = obj_id
         
-        db_obj = await self.model.find_one(query)
+        sk = {"session": session} if session is not None else {}
+        db_obj = await self.model.find_one(query, **sk)
         if not db_obj:
             raise ResourceNotFoundException(f"{self.model.__name__} not found")
         return db_obj
 
-    async def get_optional(self, id: Union[str, PydanticObjectId]) -> Optional[T]:
+    async def get_optional(self, id: Union[str, PydanticObjectId], session: Any = None) -> Optional[T]:
         """Returns None instead of raising an exception if the document does not exist."""
         try:
-            return await self.get(id)
+            return await self.get(id, session=session)
         except ResourceNotFoundException:
             return None
 
@@ -71,13 +72,15 @@ class BaseRepository(Generic[T]):
         filters: Optional[Dict[str, Any]] = None,
         skip: int = 0,
         limit: int = 100,
-        sort: Optional[Union[str, List[str]]] = None
+        sort: Optional[Union[str, List[str]]] = None,
+        session: Any = None,
     ) -> List[T]:
         """
         Lists records, applying tenant boundaries, pagination, and sorting filters.
         """
         merged_filters = self._build_tenant_query(filters or {})
-        query = self.model.find(merged_filters)
+        sk = {"session": session} if session is not None else {}
+        query = self.model.find(merged_filters, **sk)
         
         if sort:
             if isinstance(sort, list):
@@ -89,7 +92,7 @@ class BaseRepository(Generic[T]):
                 
         return await query.skip(skip).limit(limit).to_list()
 
-    async def create(self, schema_data: Union[BaseModel, Dict[str, Any]]) -> T:
+    async def create(self, schema_data: Union[BaseModel, Dict[str, Any]], session: Any = None) -> T:
         """
         Saves a new record into the collection.
         Tenant tagging is automatically triggered via base model event hooks.
@@ -99,11 +102,12 @@ class BaseRepository(Generic[T]):
         else:
             payload = schema_data
             
+        sk = {"session": session} if session is not None else {}
         new_doc = self.model(**payload)
-        await new_doc.insert()
+        await new_doc.insert(**sk)
         return new_doc
 
-    async def update(self, db_obj: T, schema_data: Union[BaseModel, Dict[str, Any]]) -> T:
+    async def update(self, db_obj: T, schema_data: Union[BaseModel, Dict[str, Any]], session: Any = None) -> T:
         """
         Updates an existing, fetched document, preserving tenant tags.
         """
@@ -121,10 +125,11 @@ class BaseRepository(Generic[T]):
         for field, value in update_data.items():
             setattr(db_obj, field, value)
             
-        await db_obj.save()
+        sk = {"session": session} if session is not None else {}
+        await db_obj.save(**sk)
         return db_obj
 
-    async def delete(self, db_obj: T) -> T:
+    async def delete(self, db_obj: T, session: Any = None) -> T:
         """
         Executes a soft delete or hard delete depending on model capabilities.
         """
@@ -133,12 +138,13 @@ class BaseRepository(Generic[T]):
             if active_tenant and db_obj.tenant_id != active_tenant:
                 raise TenantAccessDeniedException()
 
+        sk = {"session": session} if session is not None else {}
         if hasattr(db_obj, "is_deleted"):
             db_obj.is_deleted = True
-            await db_obj.save()
+            await db_obj.save(**sk)
             return db_obj
         else:
-            await db_obj.delete()
+            await db_obj.delete(**sk)
             return db_obj
 
     async def restore(self, db_obj: T) -> T:

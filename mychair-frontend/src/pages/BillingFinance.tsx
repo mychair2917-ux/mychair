@@ -479,6 +479,8 @@ function convertBillToAppointment(bill: BillListItem): AppointmentListItem {
     booking_source: 'WALK_IN',
     payment_type: bill.payment_method || 'CASH',
     payment_methods: bill.payment_methods,
+    payment_breakdown: bill.payment_breakdown,
+    is_split_payment: bill.is_split_payment,
     payment_status: bill.payment_status || 'PAID',
     paid_amount: bill.paid_amount || 0,
     services,

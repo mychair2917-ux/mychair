@@ -111,6 +111,7 @@ def resolve_payment_breakdown(
     payments: Optional[Sequence[Any]] = None,
     *,
     payment_history: Optional[Sequence[Any]] = None,
+    payment_breakdown: Optional[Sequence[Any]] = None,
     fallback_method: Optional[str] = None,
     fallback_paid: float = 0.0,
     payment_status: Optional[str] = None,
@@ -120,8 +121,9 @@ def resolve_payment_breakdown(
 
     Priority:
     1. Actual Payment documents (supporting split installments and partial refunds).
-    2. Embedded payment_history entries (with amount > 0) when Payment docs are absent.
-    3. Bill/Invoice/Appointment single payment_method fallback for legacy or PENDING bills.
+    2. Embedded payment_breakdown entries (with amount > 0) when Payment docs are absent.
+    3. Embedded payment_history entries (with amount > 0) when Payment docs are absent.
+    4. Bill/Invoice/Appointment single payment_method fallback for legacy or PENDING bills.
     """
     payment_list = list(payments or [])
     fallback_norm = normalize_payment_method(fallback_method)
@@ -171,6 +173,37 @@ def resolve_payment_breakdown(
             "refunded_amount": refunded_total,
             "net_paid_amount": net_paid,
         }
+
+    breakdown_entries = [
+        entry
+        for entry in (payment_breakdown or [])
+        if float(
+            (entry.get("amount") if isinstance(entry, dict) else getattr(entry, "amount", 0.0))
+            or 0.0
+        )
+        > 0
+    ]
+    if breakdown_entries:
+        method_totals = {}
+        for entry in breakdown_entries:
+            raw_m = entry.get("method") if isinstance(entry, dict) else getattr(entry, "method", None)
+            raw_a = entry.get("amount") if isinstance(entry, dict) else getattr(entry, "amount", 0.0)
+            method = normalize_payment_method(raw_m) or "OTHER"
+            amt = round(float(raw_a or 0.0), 2)
+            if amt > 0:
+                method_totals[method] = round(method_totals.get(method, 0.0) + amt, 2)
+        if method_totals:
+            methods_out = list(method_totals.keys())
+            breakdown = [{"method": m, "amount": amt} for m, amt in method_totals.items()]
+            net_paid = round(sum(item["amount"] for item in breakdown), 2)
+            is_split = len(breakdown) > 1 or "SPLIT" in methods_out
+            return {
+                "payment_methods": methods_out,
+                "payment_breakdown": breakdown,
+                "is_split_payment": is_split,
+                "refunded_amount": 0.0,
+                "net_paid_amount": net_paid,
+            }
 
     history_entries = [
         entry
@@ -230,7 +263,7 @@ def matches_payment_method_filter(
     if target == "SPLIT":
         return bool(payment_info.get("is_split_payment")) or "SPLIT" in methods
     if target == "OTHER":
-        return any(m not in {"CASH", "UPI"} for m in methods)
+        return any(m not in {"CASH", "UPI", "CARD"} for m in methods)
     return target in methods
 
 
@@ -252,7 +285,7 @@ def collected_amount_for_filter(
             sum(
                 float(item.get("amount") or 0.0)
                 for item in breakdown
-                if item.get("method") not in {"CASH", "UPI"}
+                if item.get("method") not in {"CASH", "UPI", "CARD"}
             ),
             2,
         )
@@ -298,7 +331,11 @@ async def resolve_salon_timezone(tenant_id: str) -> ZoneInfo:
     return KOLKATA_TZ
 
 
-def _accumulate_method(bucket: Dict[str, float], method: Optional[str], amount: float) -> None:
+def new_method_bucket() -> Dict[str, float]:
+    return {"cash": 0.0, "upi": 0.0, "card": 0.0, "other": 0.0}
+
+
+def accumulate_method_amount(bucket: Dict[str, float], method: Optional[str], amount: float) -> None:
     if amount <= 0:
         return
     norm = normalize_payment_method(method) or "OTHER"
@@ -306,22 +343,34 @@ def _accumulate_method(bucket: Dict[str, float], method: Optional[str], amount: 
         bucket["cash"] = round(bucket["cash"] + amount, 2)
     elif norm == "UPI":
         bucket["upi"] = round(bucket["upi"] + amount, 2)
+    elif norm == "CARD":
+        bucket["card"] = round(bucket["card"] + amount, 2)
     else:
         bucket["other"] = round(bucket["other"] + amount, 2)
 
 
-def _finalize_bucket(bucket: Dict[str, float], tx_count: int) -> PaymentMethodTotals:
+def finalize_method_bucket(bucket: Dict[str, float], tx_count: int) -> PaymentMethodTotals:
     cash = round(bucket["cash"], 2)
     upi = round(bucket["upi"], 2)
+    card = round(bucket["card"], 2)
     other = round(bucket["other"], 2)
-    total = round(cash + upi + other, 2)
+    total = round(cash + upi + card + other, 2)
     return PaymentMethodTotals(
         cash=cash,
         upi=upi,
+        card=card,
         other=other,
         total=total,
         transaction_count=tx_count,
     )
+
+
+def _accumulate_method(bucket: Dict[str, float], method: Optional[str], amount: float) -> None:
+    accumulate_method_amount(bucket, method, amount)
+
+
+def _finalize_bucket(bucket: Dict[str, float], tx_count: int) -> PaymentMethodTotals:
+    return finalize_method_bucket(bucket, tx_count)
 
 
 async def compute_salon_payment_summary(
@@ -417,8 +466,8 @@ async def compute_salon_payment_summary(
             if getattr(appt, "id", None):
                 appointment_map[str(appt.id)] = appt
 
-    today_bucket = {"cash": 0.0, "upi": 0.0, "other": 0.0}
-    month_bucket = {"cash": 0.0, "upi": 0.0, "other": 0.0}
+    today_bucket = new_method_bucket()
+    month_bucket = new_method_bucket()
     today_tx_count = 0
     month_tx_count = 0
 
@@ -544,6 +593,23 @@ async def compute_salon_payment_summary(
                     month_tx_count += 1
                     if today_utc_start <= entry_utc < today_utc_end:
                         _accumulate_method(today_bucket, method, amt)
+                        today_tx_count += 1
+            elif getattr(inv, "payment_breakdown", None):
+                inv_dt = getattr(inv, "finalized_at", None) or getattr(inv, "created_at", None)
+                if not inv_dt:
+                    continue
+                inv_utc = make_aware(inv_dt)
+                if not (month_utc_start <= inv_utc < month_utc_end):
+                    continue
+                for pb in inv.payment_breakdown:
+                    pb_amt = round(float(getattr(pb, "amount", 0.0) or 0.0), 2)
+                    pb_method = getattr(pb, "method", None)
+                    if pb_amt <= 0:
+                        continue
+                    _accumulate_method(month_bucket, pb_method, pb_amt)
+                    month_tx_count += 1
+                    if today_utc_start <= inv_utc < today_utc_end:
+                        _accumulate_method(today_bucket, pb_method, pb_amt)
                         today_tx_count += 1
             else:
                 paid_amt = round(float(getattr(inv, "paid_amount", 0.0) or 0.0), 2)

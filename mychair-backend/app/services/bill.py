@@ -1,6 +1,10 @@
 from typing import List, Dict, Any, Optional
 from app.models.bill import Bill, BillItem
-from app.models.billing import PaymentHistoryEntry, build_payment_history_note
+from app.models.billing import (
+    PaymentHistoryEntry,
+    build_payment_history_entries,
+    resolve_target_payment_breakdown,
+)
 from app.models.tip import TipLineItem
 from app.services.tip import tip_service
 from app.utils.timezone import now_utc
@@ -8,10 +12,12 @@ from app.utils.timezone import now_utc
 
 class BillService:
 
-    async def _generate_bill_number(self, salon_id: str) -> str:
+    async def _generate_bill_number(self, salon_id: str, session: Any = None) -> str:
         """Generates a unique bill number per salon: BILL-{SALON_SHORT}-{SEQ:04d}."""
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         count = await Bill.find(
-            {"salon_id": salon_id, "is_deleted": False}
+            {"salon_id": salon_id, "is_deleted": False},
+            **sk,
         ).count()
         salon_short = salon_id[-4:].upper()
         return f"BILL-{salon_short}-{str(count + 1).zfill(4)}"
@@ -34,15 +40,18 @@ class BillService:
         paid_amount: float,
         notes: Optional[str] = None,
         tips: Optional[List[Dict[str, Any]]] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
         session: Any = None,
     ) -> Bill:
         """
         Auto-creates a Bill record when an appointment is submitted.
         Snapshots all salon info, customer details, and line items permanently.
         """
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         if appointment_id:
             existing = await Bill.find_one(
-                {"appointment_id": appointment_id, "is_deleted": False}
+                {"appointment_id": appointment_id, "is_deleted": False},
+                **sk,
             )
             if existing:
                 return await self.update_bill_from_appointment(
@@ -62,6 +71,7 @@ class BillService:
                     paid_amount=paid_amount,
                     notes=notes,
                     tips=tips,
+                    payments=payments,
                     session=session,
                 )
 
@@ -155,25 +165,18 @@ class BillService:
             effective_paid = min(paid_amount, computed_total)
             remaining = round(computed_total - effective_paid, 2)
 
-        bill_number = await self._generate_bill_number(salon_id)
-        installment_number = 1
-        history_note = build_payment_history_note(
-            status_before="PENDING",
-            status_after=payment_status,
-            installment_number=installment_number,
-            amount=effective_paid,
-            remaining_after=remaining,
+        bill_number = await self._generate_bill_number(salon_id, session=session)
+        resolved_method, target_breakdown = resolve_target_payment_breakdown(
+            payment_method, effective_paid, payments
         )
-        history_entry = PaymentHistoryEntry(
-            installment_number=installment_number,
-            amount=round(effective_paid, 2),
-            payment_method=payment_method,
+        history_entries = build_payment_history_entries(
             status_before="PENDING",
             status_after=payment_status,
-            paid_amount_after=round(effective_paid, 2),
-            remaining_amount_after=remaining,
-            note=history_note,
-            paid_at=now_utc(),
+            total_amount=computed_total,
+            effective_paid=effective_paid,
+            payment_method=resolved_method,
+            breakdown=target_breakdown,
+            start_installment=1,
         )
 
         bill = Bill(
@@ -198,11 +201,11 @@ class BillService:
             paid_amount=round(effective_paid, 2),
             remaining_amount=remaining,
             payment_status=payment_status,
-            payment_method=payment_method,
-            payment_history=[history_entry],
+            payment_method=resolved_method,
+            payment_breakdown=target_breakdown,
+            payment_history=history_entries,
             bill_date=now_utc(),
         )
-        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         await bill.insert(**sk)
         return bill
 
@@ -224,6 +227,7 @@ class BillService:
         paid_amount: float,
         notes: Optional[str] = None,
         tips: Optional[List[Dict[str, Any]]] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
         session: Any = None,
     ) -> Optional[Bill]:
         """
@@ -253,6 +257,7 @@ class BillService:
                 paid_amount=paid_amount,
                 notes=notes,
                 tips=tips,
+                payments=payments,
                 session=session,
             )
 
@@ -354,11 +359,37 @@ class BillService:
         prev_paid = float(raw_prev_paid) if isinstance(raw_prev_paid, (int, float)) else 0.0
         prev_status = (raw_prev_status if isinstance(raw_prev_status, str) else "PENDING").upper()
         prev_method = (raw_prev_method if isinstance(raw_prev_method, str) else "").upper()
+        prev_breakdown = [
+            (
+                (getattr(b, "method", None) or "").upper(),
+                round(float(getattr(b, "amount", 0.0) or 0.0), 2),
+            )
+            for b in (getattr(bill, "payment_breakdown", None) or [])
+        ]
+
+        resolved_method, target_breakdown = resolve_target_payment_breakdown(
+            payment_method, effective_paid, payments
+        )
+        # Preserve multi-method breakdown when legacy edit sends no payments array and amounts didn't change
+        if (
+            payments is None
+            and len(prev_breakdown) > 1
+            and abs(prev_paid - effective_paid) <= 0.01
+            and prev_status == (payment_status or "PENDING").upper()
+        ):
+            resolved_method = raw_prev_method or resolved_method
+            target_breakdown = list(getattr(bill, "payment_breakdown", None) or target_breakdown)
+
+        new_breakdown_pairs = [
+            ((b.method or "").upper(), round(float(b.amount or 0.0), 2))
+            for b in target_breakdown
+        ]
         payment_changed = (
             prev_status != (payment_status or "PENDING").upper()
             or abs(prev_paid - effective_paid) > 0.01
             or abs(prev_total - computed_total) > 0.01
-            or (bool(payment_method) and prev_method != str(payment_method).upper())
+            or (bool(resolved_method) and prev_method != str(resolved_method).upper())
+            or (payments is not None and prev_breakdown != new_breakdown_pairs)
         )
 
         bill.items = items
@@ -380,8 +411,9 @@ class BillService:
         bill.paid_amount = round(effective_paid, 2)
         bill.remaining_amount = remaining
         bill.payment_status = payment_status
-        if payment_method:
-            bill.payment_method = payment_method
+        if resolved_method:
+            bill.payment_method = resolved_method
+        bill.payment_breakdown = target_breakdown
         bill.customer_id = customer_id
         if customer_name:
             bill.customer_name = customer_name
@@ -391,33 +423,27 @@ class BillService:
             bill.notes = notes
 
         if isinstance(getattr(bill, "payment_history", None), list):
-            if len(bill.payment_history) == 0 or (len(bill.payment_history) == 1 and payment_changed):
-                bill.payment_history = [
-                    PaymentHistoryEntry(
-                        installment_number=1,
-                        amount=round(effective_paid, 2),
-                        payment_method=payment_method or bill.payment_method,
-                        status_before="PENDING",
-                        status_after=payment_status,
-                        paid_amount_after=round(effective_paid, 2),
-                        remaining_amount_after=remaining,
-                        note=build_payment_history_note(
-                            status_before="PENDING",
-                            status_after=payment_status,
-                            installment_number=1,
-                            amount=effective_paid,
-                            remaining_after=remaining,
-                        ),
-                        paid_at=now_utc(),
-                    )
-                ]
+            if (
+                len(bill.payment_history) == 0
+                or (len(bill.payment_history) == 1 and payment_changed)
+                or (payments is not None and payment_changed)
+            ):
+                bill.payment_history = build_payment_history_entries(
+                    status_before="PENDING",
+                    status_after=payment_status,
+                    total_amount=computed_total,
+                    effective_paid=effective_paid,
+                    payment_method=resolved_method or bill.payment_method,
+                    breakdown=target_breakdown,
+                    start_installment=1,
+                )
             elif len(bill.payment_history) > 1 and payment_changed:
                 next_inst = len(bill.payment_history) + 1
                 bill.payment_history.append(
                     PaymentHistoryEntry(
                         installment_number=next_inst,
                         amount=round(max(effective_paid - prev_paid, 0.0), 2),
-                        payment_method=payment_method or bill.payment_method,
+                        payment_method=resolved_method or bill.payment_method,
                         status_before=prev_status,
                         status_after=payment_status,
                         paid_amount_after=round(effective_paid, 2),

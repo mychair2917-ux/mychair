@@ -78,14 +78,16 @@ class AppointmentRepository(BaseRepository[Appointment]):
             filters["salon_id"] = salon_id
         return await self.list(filters=filters, limit=limit, sort="-start_datetime")
 
-    async def get_appointment_invoice(self, appointment_id: str) -> Optional[Invoice]:
+    async def get_appointment_invoice(self, appointment_id: str, session: Any = None) -> Optional[Invoice]:
         filters = {"appointment_id": appointment_id, "is_deleted": False}
-        invoices = await Invoice.find(self._build_tenant_query(filters)).sort("-created_at").limit(1).to_list()
+        sk = {"session": session} if session is not None else {}
+        invoices = await Invoice.find(self._build_tenant_query(filters), **sk).sort("-created_at").limit(1).to_list()
         return invoices[0] if invoices else None
 
-    async def get_invoice_payments(self, invoice_id: str) -> List[Payment]:
+    async def get_invoice_payments(self, invoice_id: str, session: Any = None) -> List[Payment]:
         filters = {"invoice_id": invoice_id, "is_deleted": False}
-        return await Payment.find(self._build_tenant_query(filters)).sort("payment_date").to_list()
+        sk = {"session": session} if session is not None else {}
+        return await Payment.find(self._build_tenant_query(filters), **sk).sort("payment_date").to_list()
 
     async def list_filtered(
         self,

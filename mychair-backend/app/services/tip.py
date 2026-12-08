@@ -153,7 +153,11 @@ class TipService:
     """Authoritative service for staff tip validation, collection allocation, ledger, payouts, and adjustments."""
 
     @staticmethod
-    async def _resolve_salon_tenant(salon_id: str, tenant_id: Optional[str] = None) -> str:
+    async def _resolve_salon_tenant(
+        salon_id: str,
+        tenant_id: Optional[str] = None,
+        session: Any = None,
+    ) -> str:
         resolved = (tenant_id or "").strip()
         if resolved and resolved != "system":
             return resolved
@@ -161,8 +165,10 @@ class TipService:
         if ctx_tenant and ctx_tenant != "system":
             return ctx_tenant
         try:
+            sk: Dict[str, Any] = {"session": session} if session is not None else {}
             salon = await Salon.find_one(
-                {"_id": PydanticObjectId(salon_id), "is_deleted": False}
+                {"_id": PydanticObjectId(salon_id), "is_deleted": False},
+                **sk,
             )
             if salon and getattr(salon, "tenant_id", None):
                 return str(salon.tenant_id).strip()
@@ -177,6 +183,7 @@ class TipService:
         salon_id: str,
         tenant_id: Optional[str] = None,
         require_active: bool = True,
+        session: Any = None,
     ) -> Tuple[str, str]:
         """
         Validate that `staff_id` exists, belongs to the current salon/tenant,
@@ -192,12 +199,13 @@ class TipService:
         except Exception as exc:
             raise ResourceNotFoundException(f"Staff ID '{cleaned_id}' not found") from exc
 
-        expected_tenant = await self._resolve_salon_tenant(salon_id, tenant_id)
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        expected_tenant = await self._resolve_salon_tenant(salon_id, tenant_id, session=session)
 
-        staff_user = await User.find_one({"_id": staff_oid, "is_deleted": False})
+        staff_user = await User.find_one({"_id": staff_oid, "is_deleted": False}, **sk)
         canonical_id = cleaned_id
         if staff_user is None:
-            staff_doc = await Staff.find_one({"_id": staff_oid, "is_deleted": False})
+            staff_doc = await Staff.find_one({"_id": staff_oid, "is_deleted": False}, **sk)
             if not staff_doc:
                 raise ResourceNotFoundException(f"Staff ID '{cleaned_id}' not found")
             if getattr(staff_doc, "salon_id", None) and staff_doc.salon_id != salon_id:
@@ -211,7 +219,8 @@ class TipService:
             if staff_doc.user_id:
                 try:
                     staff_user = await User.find_one(
-                        {"_id": PydanticObjectId(staff_doc.user_id), "is_deleted": False}
+                        {"_id": PydanticObjectId(staff_doc.user_id), "is_deleted": False},
+                        **sk,
                     )
                     if staff_user:
                         canonical_id = str(staff_user.id)
@@ -255,6 +264,7 @@ class TipService:
         tenant_id: Optional[str],
         tips_payload: List[Dict[str, Any]],
         existing_staff_ids: Optional[set[str]] = None,
+        session: Any = None,
     ) -> List[Dict[str, Any]]:
         """Validate all tip entries independently on backend and resolve staff display names."""
         validated: List[Dict[str, Any]] = []
@@ -279,6 +289,7 @@ class TipService:
                 salon_id=salon_id,
                 tenant_id=tenant_id,
                 require_active=(staff_id not in existing_ids),
+                session=session,
             )
             validated.append(
                 {
@@ -383,7 +394,10 @@ class TipService:
         sk: Dict[str, Any] = {"session": session} if session is not None else {}
         invoice_id = str(invoice.id)
         salon_id = str(invoice.salon_id)
-        tenant_id = getattr(invoice, "tenant_id", None) or await self._resolve_salon_tenant(salon_id)
+        tenant_id = getattr(invoice, "tenant_id", None) or await self._resolve_salon_tenant(
+            salon_id,
+            session=session,
+        )
 
         existing_tips = await StaffTip.find(
             {"invoice_id": invoice_id, "is_deleted": False, "is_cancelled": False},
@@ -396,6 +410,7 @@ class TipService:
             tenant_id=tenant_id,
             tips_payload=tips_payload,
             existing_staff_ids=existing_staff_ids,
+            session=session,
         )
 
         by_id: Dict[str, StaffTip] = {str(t.id): t for t in existing_tips if getattr(t, "id", None)}
@@ -622,7 +637,10 @@ class TipService:
         sk: Dict[str, Any] = {"session": session} if session is not None else {}
         invoice_id = str(invoice.id)
         salon_id = str(invoice.salon_id)
-        tenant_id = getattr(invoice, "tenant_id", None) or await self._resolve_salon_tenant(salon_id)
+        tenant_id = getattr(invoice, "tenant_id", None) or await self._resolve_salon_tenant(
+            salon_id,
+            session=session,
+        )
 
         tips = await StaffTip.find(
             {"invoice_id": invoice_id, "is_deleted": False, "is_cancelled": False},

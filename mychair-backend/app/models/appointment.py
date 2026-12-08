@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pydantic import Field, BaseModel
 from app.models.base import BaseTenantDocument
-from app.models.billing import PaymentHistoryEntry
+from app.models.billing import PaymentBreakdownItem, PaymentHistoryEntry
 from app.models.tip import TipLineItem
 from app.utils.timezone import now_utc
 
@@ -76,10 +76,12 @@ class Appointment(BaseTenantDocument):
     # Additional Context
     booking_source: str = Field(default="RECEPTIONIST")  # RECEPTIONIST, CLIENT_APP, WEB_WIDGET
     notes: Optional[str] = Field(default=None)
-    payment_type: Optional[str] = Field(default=None)  # CASH, UPI, CARD (payment method)
+    payment_type: Optional[str] = Field(default=None)  # CASH, UPI, CARD, SPLIT (payment method)
+    payment_breakdown: List[PaymentBreakdownItem] = Field(default_factory=list)
     payment_status: str = Field(default="PENDING")  # PAID, PENDING, PARTIALLY_PAID
     paid_amount: float = Field(default=0.0)
     payment_history: List[PaymentHistoryEntry] = Field(default_factory=list)
+    idempotency_key: Optional[str] = Field(default=None)
     
     # Cancellation details (if applicable)
     cancellation_reason: Optional[str] = Field(default=None)
@@ -113,6 +115,11 @@ class Appointment(BaseTenantDocument):
                 ("customer_id", 1),
                 ("is_deleted", 1),
                 ("start_datetime", -1),
+            ],
+            # 4. Salon-scoped idempotency lookup index (non-unique for historical null safety)
+            [
+                ("salon_id", 1),
+                ("idempotency_key", 1),
             ],
         ]
 

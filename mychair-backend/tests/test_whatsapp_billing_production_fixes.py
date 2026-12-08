@@ -151,6 +151,7 @@ async def test_f_update_invoice_from_appointment_sends_whatsapp_when_true(monkey
 
     mock_existing_invoice = MagicMock(spec=Invoice)
     mock_existing_invoice.id = "inv-exist-123"
+    mock_existing_invoice.salon_id = "salon-1"
     mock_existing_invoice.invoice_number = "INV-2026-EX1"
     mock_existing_invoice.salon_name = "Glam Salon"
     mock_existing_invoice.customer_name = "Ravi Kumar"
@@ -199,6 +200,7 @@ async def test_g_update_invoice_from_appointment_skips_whatsapp_when_false(monke
 
     mock_existing_invoice = MagicMock(spec=Invoice)
     mock_existing_invoice.id = "inv-exist-456"
+    mock_existing_invoice.salon_id = "salon-1"
     mock_existing_invoice.save = AsyncMock()
 
     with patch("app.services.billing.Invoice.find_one", AsyncMock(return_value=mock_existing_invoice)), \
@@ -242,6 +244,7 @@ async def test_h_pdf_selection_uses_pdf_template(monkeypatch):
 
     mock_existing_invoice = MagicMock(spec=Invoice)
     mock_existing_invoice.id = "inv-pdf-1"
+    mock_existing_invoice.salon_id = "salon-1"
     mock_existing_invoice.invoice_number = "INV-PDF-001"
     mock_existing_invoice.customer_phone = "9876543210"
     mock_existing_invoice.total_amount = 1500.0
@@ -293,6 +296,7 @@ async def test_i_text_only_selection_uses_text_template(monkeypatch):
 
     mock_existing_invoice = MagicMock(spec=Invoice)
     mock_existing_invoice.id = "inv-text-1"
+    mock_existing_invoice.salon_id = "salon-1"
     mock_existing_invoice.invoice_number = "INV-TXT-001"
     mock_existing_invoice.customer_phone = "9876543210"
     mock_existing_invoice.total_amount = 300.0
@@ -559,6 +563,7 @@ async def test_o_billing_still_succeeds_when_meta_fails(monkeypatch):
 
     mock_existing_invoice = MagicMock(spec=Invoice)
     mock_existing_invoice.id = "inv-fail-safe-1"
+    mock_existing_invoice.salon_id = "salon-1"
     mock_existing_invoice.invoice_number = "INV-FS-001"
     mock_existing_invoice.customer_phone = "9876543210"
     mock_existing_invoice.total_amount = 800.0

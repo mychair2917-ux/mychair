@@ -4,8 +4,10 @@ from typing import Any, AsyncIterator, Optional
 
 from beanie import init_beanie
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import PyMongoError
 
 from app.core.config import Settings, settings
+from app.core.exceptions import IdempotencyConflictException
 from app.db.resilience import retry_with_backoff
 
 # Import all models to register them inside Beanie engine
@@ -68,6 +70,7 @@ from app.models.whatsapp_platform import (
 from app.models.bulk_billing import BulkBillingBatch
 from app.models.feature_lock import FeatureLockConfig
 from app.models.tip import StaffTip, TipAdjustment, TipPayout
+from app.models.idempotency import IdempotencyRecord
 
 logger = logging.getLogger("db")
 
@@ -140,6 +143,7 @@ BEANIE_MODELS = [
     StaffTip,
     TipPayout,
     TipAdjustment,
+    IdempotencyRecord,
 ]
 
 _mongo_client: Optional[AsyncIOMotorClient] = None
@@ -221,11 +225,32 @@ async def close_db() -> None:
     _db_initialized = False
 
 
+def _is_transient_tx_conflict(exc: BaseException) -> bool:
+    """
+    Identify MongoDB transient transaction / write-conflict failures that abort
+    multi-document transactions (e.g., WriteConflict code 112) so callers can
+    receive a controlled retryable HTTP 409 response rather than HTTP 500.
+    """
+    if isinstance(exc, PyMongoError):
+        if exc.has_error_label("TransientTransactionError"):
+            return True
+        if getattr(exc, "code", None) in {112, 24, 251}:  # WriteConflict, LockTimeout, NoSuchTransaction
+            return True
+    return False
+
+
 @asynccontextmanager
 async def optional_mongo_transaction() -> AsyncIterator[Optional[Any]]:
     """
     Provides an ACID MongoDB transaction session when connected to a replica set or mongos.
-    Falls back to yielding None on standalone MongoDB instances or uninitialized test clients.
+
+    IMPORTANT — Standalone MongoDB Limitation & Deployment Prerequisite:
+    When running against a standalone MongoDB instance (or uninitialized test/mongomock
+    client where multi-document transactions are unsupported), this context manager logs
+    a warning once per standalone transition and yields `None`. In standalone mode,
+    individual document writes commit independently without multi-document rollback or
+    snapshot isolation; production deployments requiring atomic multi-document billing
+    guarantees MUST run MongoDB as a replica set (or mongos/sharded cluster).
     """
     if not _db_initialized or _mongo_client is None:
         yield None
@@ -237,9 +262,28 @@ async def optional_mongo_transaction() -> AsyncIterator[Optional[Any]]:
         None,
     )
     if topology_type not in {"ReplicaSetWithPrimary", "ReplicaSetNoPrimary", "Sharded"}:
+        logger.warning(
+            "MongoDB topology '%s' does not support multi-document ACID transactions; "
+            "yielding session=None (standalone mode lacks cross-document rollback). "
+            "Configure a MongoDB replica set in production.",
+            topology_type,
+        )
         yield None
         return
 
     async with await _mongo_client.start_session() as session:
-        async with session.start_transaction():
-            yield session
+        try:
+            async with session.start_transaction():
+                yield session
+        except PyMongoError as exc:
+            if _is_transient_tx_conflict(exc):
+                logger.warning(
+                    "MongoDB transient transaction conflict aborted cleanly (code=%s): %s",
+                    getattr(exc, "code", None),
+                    exc,
+                )
+                raise IdempotencyConflictException(
+                    detail="Concurrent transaction conflict detected. Please retry shortly.",
+                    retry_after_seconds=2,
+                ) from exc
+            raise

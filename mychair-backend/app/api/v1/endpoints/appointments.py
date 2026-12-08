@@ -409,7 +409,39 @@ async def _appointment_response(appointment: Appointment) -> dict:
 
     whatsapp_status = await whatsapp_service.latest_status_for_appointment(str(appointment.id))
     item_dict = _format_appointment_item(appointment, customer, staff, whatsapp_status)
-    return _enrich_appointment_payload(item_dict, appointment, staff_user_map, salon_service_map)
+    item_dict = _enrich_appointment_payload(item_dict, appointment, staff_user_map, salon_service_map)
+
+    inv_obj = None
+    inv_payments: list = []
+    try:
+        from app.models.billing import Invoice, Payment
+
+        inv_obj = await Invoice.find_one({"appointment_id": str(appointment.id), "is_deleted": False})
+        if inv_obj is not None and getattr(inv_obj, "id", None):
+            inv_payments = await Payment.find(
+                {"invoice_id": str(inv_obj.id), "is_deleted": False}
+            ).sort("+payment_date").to_list()
+    except Exception:
+        inv_obj = None
+        inv_payments = []
+
+    payment_info = resolve_payment_breakdown(
+        inv_payments,
+        payment_history=getattr(appointment, "payment_history", None),
+        payment_breakdown=getattr(inv_obj, "payment_breakdown", None) or getattr(appointment, "payment_breakdown", None),
+        fallback_method=(inv_obj.payment_method if inv_obj else None) or item_dict.get("payment_type"),
+        fallback_paid=float(
+            inv_obj.paid_amount
+            if inv_obj is not None and getattr(inv_obj, "paid_amount", None) is not None
+            else (item_dict.get("paid_amount") or 0.0)
+        ),
+        payment_status=(inv_obj.payment_status if inv_obj else None) or item_dict.get("payment_status"),
+    )
+    item_dict["payment_methods"] = payment_info["payment_methods"]
+    item_dict["payment_breakdown"] = payment_info["payment_breakdown"]
+    item_dict["is_split_payment"] = payment_info["is_split_payment"]
+    item_dict["refunded_amount"] = payment_info["refunded_amount"]
+    return item_dict
 
 
 async def _batch_appointment_responses(appointments: List[Appointment]) -> List[dict]:
@@ -962,6 +994,8 @@ async def create_frontdesk_booking(
         appointment_id=payload.appointment_id,
         send_whatsapp=payload.send_whatsapp,
         send_bill_pdf=payload.send_bill_pdf,
+        payments=[p.model_dump() for p in payload.payments] if payload.payments is not None else None,
+        idempotency_key=payload.idempotency_key,
     )
     await manager.broadcast_to_salon(
         tenant_id=_effective_tenant_id(current_user),
@@ -1327,6 +1361,10 @@ async def update_frontdesk_booking(
     prev_total = float(existing_appt.total_price or 0.0)
     prev_payment_status = existing_appt.payment_status
     prev_payment_type = existing_appt.payment_type
+    prev_payment_breakdown = [
+        b.model_dump() if hasattr(b, "model_dump") else dict(b)
+        for b in (getattr(existing_appt, "payment_breakdown", None) or [])
+    ]
     prev_notes = existing_appt.notes or ""
     prev_tip_amount = float(getattr(existing_appt, "tip_amount", 0.0) or 0.0)
     prev_services = [
@@ -1352,6 +1390,7 @@ async def update_frontdesk_booking(
         total_amount=payload.total_amount,
         notes=payload.notes,
         booking_source=payload.booking_source,
+        payments=[p.model_dump() for p in payload.payments] if payload.payments is not None else None,
     )
 
     # If updated by a Manager, generate audit record and role-targeted notification (Manager role only)
@@ -1406,7 +1445,11 @@ async def update_frontdesk_booking(
 
         if prev_payment_status != appt.payment_status:
             changed_fields.append(f"Payment status: {prev_payment_status} → {appt.payment_status}")
-        if prev_payment_type != appt.payment_type:
+        new_payment_breakdown = [
+            b.model_dump() if hasattr(b, "model_dump") else dict(b)
+            for b in (getattr(appt, "payment_breakdown", None) or [])
+        ]
+        if prev_payment_type != appt.payment_type or prev_payment_breakdown != new_payment_breakdown:
             changed_fields.append(f"Payment method: {prev_payment_type} → {appt.payment_type}")
         if prev_notes != (appt.notes or ""):
             changed_fields.append("Notes updated")
@@ -1614,6 +1657,10 @@ async def list_appointments(
         payment_info = resolve_payment_breakdown(
             inv_payments,
             payment_history=getattr(appt_obj, "payment_history", None) if appt_obj else None,
+            payment_breakdown=(
+                getattr(inv_obj, "payment_breakdown", None)
+                or (getattr(appt_obj, "payment_breakdown", None) if appt_obj else None)
+            ),
             fallback_method=(inv_obj.payment_method if inv_obj else None) or item.get("payment_type"),
             fallback_paid=float(
                 inv_obj.paid_amount
@@ -1790,6 +1837,8 @@ async def update_appointment_payment(
         payment_status=payload.payment_status,
         paid_amount=payload.paid_amount,
         payment_type=payload.payment_type,
+        payments=[p.model_dump() for p in payload.payments] if payload.payments is not None else None,
+        idempotency_key=payload.idempotency_key,
     )
 
     await manager.broadcast_to_salon(

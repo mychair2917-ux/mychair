@@ -1,11 +1,30 @@
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from beanie.exceptions import CollectionWasNotInitialized
-from app.models.billing import Invoice, InvoiceItem, Payment, build_payment_history_note
+from pymongo.errors import DuplicateKeyError
+from app.db.connection import optional_mongo_transaction
+from app.models.billing import (
+    Invoice,
+    InvoiceItem,
+    Payment,
+    PaymentBreakdownItem,
+    build_payment_history_note,
+    resolve_target_payment_breakdown,
+)
+from app.models.idempotency import (
+    acquire_idempotency_lock,
+    complete_idempotency_lock,
+    promote_idempotency_lock_on_replay,
+    release_idempotency_lock,
+)
 from app.models.tip import TipLineItem
 from app.repositories.billing import InvoiceRepository, PaymentRepository
-from app.core.exceptions import ResourceNotFoundException, ImmutableResourceException
+from app.core.exceptions import (
+    IdempotencyConflictException,
+    ImmutableResourceException,
+    ResourceNotFoundException,
+)
 from app.core import tenant_context
 from app.services.inventory import InventoryService
 from app.services.tip import tip_service
@@ -17,10 +36,12 @@ class BillingService:
         self.payment_repo = PaymentRepository()
         self.inventory_service = InventoryService()
 
-    async def _generate_invoice_number(self, salon_id: str) -> str:
+    async def _generate_invoice_number(self, salon_id: str, session: Any = None) -> str:
         """Generates a unique invoice number per salon: INV-{SALON_SHORT}-{SEQ:04d}."""
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
         count = await Invoice.find(
-            {"salon_id": salon_id, "is_deleted": False}
+            {"salon_id": salon_id, "is_deleted": False},
+            **sk,
         ).count()
         salon_short = salon_id[-4:].upper()
         return f"INV-{salon_short}-{str(count + 1).zfill(4)}"
@@ -261,19 +282,25 @@ class BillingService:
         paid_amount: float,
         notes: Optional[str] = None,
         tips: Optional[List[Dict[str, Any]]] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
+        idempotency_key: Optional[str] = None,
         bill_id: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
         deduct_inventory: bool = True,
         session: Any = None,
+        deferred_alerts: Optional[List[Dict[str, Any]]] = None,
+        defer_whatsapp: bool = False,
     ) -> Invoice:
         """
         Auto-creates a finalized invoice from an appointment submission.
         Snapshots all appointment data permanently — no manual entry needed.
         """
         if appointment_id:
+            inv_sk = {"session": session} if session is not None else {}
             existing = await Invoice.find_one(
-                {"appointment_id": appointment_id, "is_deleted": False}
+                {"appointment_id": appointment_id, "is_deleted": False},
+                **inv_sk,
             )
             if existing:
                 return await self.update_invoice_from_appointment(
@@ -293,13 +320,15 @@ class BillingService:
                     paid_amount=paid_amount,
                     notes=notes,
                     tips=tips,
+                    payments=payments,
                     bill_id=bill_id,
                     send_whatsapp=send_whatsapp,
                     send_bill_pdf=send_bill_pdf,
                     session=session,
+                    defer_whatsapp=defer_whatsapp,
                 )
 
-        invoice_number = await self._generate_invoice_number(salon_id)
+        invoice_number = await self._generate_invoice_number(salon_id, session=session)
         invoice_items: List[InvoiceItem] = []
         subtotal = 0.0
         tax_amount = 0.0
@@ -375,6 +404,10 @@ class BillingService:
         effective_paid = float(paid_amount) if paid_amount is not None else effective_total
         remaining = max(0.0, effective_total - effective_paid)
 
+        resolved_method, target_breakdown = resolve_target_payment_breakdown(
+            payment_method, effective_paid, payments
+        )
+
         invoice = Invoice(
             salon_id=salon_id,
             salon_name=salon_name,
@@ -387,7 +420,8 @@ class BillingService:
             invoice_number=invoice_number,
             status="FINALIZED",
             payment_status=payment_status,
-            payment_method=payment_method,
+            payment_method=resolved_method or payment_method,
+            payment_breakdown=target_breakdown,
             notes=notes,
             items=invoice_items,
             tips=tip_snapshots,
@@ -425,60 +459,99 @@ class BillingService:
             except CollectionWasNotInitialized:
                 pass
 
-        # Record initial paid amount in the payment ledger (partial or full).
+        # Record initial paid amount in the payment ledger (partial or full, single or split).
         if effective_paid > 0:
-            installment_number = 1
-            note = build_payment_history_note(
-                status_before="PENDING",
-                status_after=payment_status,
-                installment_number=installment_number,
-                amount=round(effective_paid, 2),
-                remaining_after=round(remaining, 2),
-            )
-            normalized_method = (payment_method or "CASH").strip().upper() or "CASH"
-            payment = Payment(
-                invoice_id=str(invoice.id),
-                salon_id=salon_id,
-                tenant_id=invoice.tenant_id or tenant_context.get_tenant_id() or salon_id,
-                amount=round(effective_paid, 2),
-                payment_method=normalized_method,
-                status="SUCCESSFUL",
-                note=note,
-                installment_number=installment_number,
-                status_after=payment_status,
-                paid_amount_after=round(effective_paid, 2),
-                remaining_amount_after=round(remaining, 2),
-                payment_date=now_utc(),
-            )
-            await payment.insert(**sk)
+            paid_total = round(effective_paid, 2)
+            entries = target_breakdown or [
+                PaymentBreakdownItem(
+                    method=(resolved_method or payment_method or "CASH").strip().upper() or "CASH",
+                    amount=paid_total,
+                )
+            ]
+            ref_by_method: Dict[str, Optional[str]] = {}
+            for p_in in (payments or []):
+                if isinstance(p_in, dict):
+                    pm = (p_in.get("method") or "").strip().upper()
+                    if pm and p_in.get("transaction_reference") and pm not in ref_by_method:
+                        ref_by_method[pm] = p_in.get("transaction_reference")
+
+            running_paid = 0.0
+            total_parts = len(entries)
+            for idx, entry in enumerate(entries, start=1):
+                is_last = idx == total_parts
+                running_paid = round(running_paid + entry.amount, 2)
+                if is_last:
+                    running_paid = paid_total
+                rem_after = round(max(float(effective_total) - running_paid, 0.0), 2)
+                step_status_after = (
+                    payment_status
+                    if is_last
+                    else ("PARTIALLY_PAID" if rem_after > 0.01 else payment_status)
+                )
+                if total_parts == 1:
+                    note = build_payment_history_note(
+                        status_before="PENDING",
+                        status_after=payment_status,
+                        installment_number=idx,
+                        amount=entry.amount,
+                        remaining_after=round(remaining, 2),
+                    )
+                else:
+                    suffix = (
+                        "; payment complete"
+                        if is_last and step_status_after == "PAID"
+                        else (f"; remaining Rs. {rem_after:.2f}" if is_last and rem_after > 0.01 else "")
+                    )
+                    note = f"Split payment ({idx}/{total_parts}) — {entry.method} Rs. {entry.amount:.2f}{suffix}"
+                payment = Payment(
+                    invoice_id=str(invoice.id),
+                    salon_id=salon_id,
+                    tenant_id=invoice.tenant_id or tenant_context.get_tenant_id() or salon_id,
+                    amount=round(entry.amount, 2),
+                    payment_method=entry.method,
+                    status="SUCCESSFUL",
+                    transaction_reference=ref_by_method.get(entry.method),
+                    note=note,
+                    installment_number=idx,
+                    status_after=step_status_after,
+                    paid_amount_after=running_paid,
+                    remaining_amount_after=rem_after,
+                    idempotency_key=f"{idempotency_key}:{idx}" if idempotency_key else None,
+                    payment_date=now_utc(),
+                )
+                await payment.insert(**sk)
 
         if deduct_inventory:
             for item in invoice.items:
                 if item.item_type != "PRODUCT":
                     continue
                 try:
-                    await self.inventory_service.deduct_sold_product(
-                        salon_id=salon_id,
-                        product_id=item.item_id,
-                        brand_id=item.brand_id,
-                        quantity=item.quantity,
-                        reference_id=str(invoice.id),
-                        session=session,
-                    )
+                    deduct_kwargs: Dict[str, Any] = {
+                        "salon_id": salon_id,
+                        "product_id": item.item_id,
+                        "brand_id": item.brand_id,
+                        "quantity": item.quantity,
+                        "reference_id": str(invoice.id),
+                        "session": session,
+                    }
+                    if deferred_alerts is not None:
+                        deduct_kwargs["deferred_alerts"] = deferred_alerts
+                    await self.inventory_service.deduct_sold_product(**deduct_kwargs)
                 except ResourceNotFoundException:
                     continue
 
-        # Decoupled WhatsApp notification trigger — billing completion is never blocked by WhatsApp failures
-        await self._dispatch_billing_whatsapp(
-            salon_id=salon_id,
-            invoice=invoice,
-            customer_id=customer_id,
-            customer_name=customer_name,
-            customer_phone=customer_phone,
-            salon_name=salon_name,
-            send_whatsapp=send_whatsapp,
-            send_bill_pdf=send_bill_pdf,
-        )
+        # Never dispatch external WhatsApp while a MongoDB transaction session is open.
+        if session is None and not defer_whatsapp:
+            await self._dispatch_billing_whatsapp(
+                salon_id=salon_id,
+                invoice=invoice,
+                customer_id=customer_id,
+                customer_name=customer_name,
+                customer_phone=customer_phone,
+                salon_name=salon_name,
+                send_whatsapp=send_whatsapp,
+                send_bill_pdf=send_bill_pdf,
+            )
 
         return invoice
 
@@ -782,163 +855,513 @@ class BillingService:
 
         return invoice
 
+    async def ensure_legacy_payment_ledger_backfill(
+        self,
+        *,
+        invoice: Invoice,
+        prior_paid: float,
+        fallback_breakdown: Optional[Sequence[Any]] = None,
+        fallback_method: Optional[str] = None,
+        session: Any = None,
+    ) -> List[Payment]:
+        """
+        Reconcile previously collected amounts that exist on historical invoices/appointments
+        but lack corresponding rows in the `payments` collection before adding new installments.
+
+        Preserves original payment methods and never duplicates amounts already backed by active
+        `Payment` records.
+        """
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        inv_id = str(invoice.id)
+        existing_payments = await Payment.find(
+            {"invoice_id": inv_id, "is_deleted": False},
+            **sk,
+        ).sort("+payment_date", "+_id").to_list()
+
+        prior_paid_clean = round(max(float(prior_paid or 0.0), 0.0), 2)
+        if prior_paid_clean <= 0.01:
+            return existing_payments
+
+        from app.services.payment_summary import is_payment_excluded, payment_net_amount
+
+        recorded_net = round(sum(payment_net_amount(p) for p in existing_payments), 2)
+        missing_prior = round(prior_paid_clean - recorded_net, 2)
+        if missing_prior <= 0.01:
+            return existing_payments
+
+        recorded_by_method: Dict[str, float] = {}
+        for p in existing_payments:
+            if is_payment_excluded(getattr(p, "status", None)):
+                continue
+            net = payment_net_amount(p)
+            if net > 0:
+                m = (getattr(p, "payment_method", None) or "OTHER").strip().upper()
+                recorded_by_method[m] = round(recorded_by_method.get(m, 0.0) + net, 2)
+
+        def _extract_concrete_entries(seq: Optional[Sequence[Any]], attr_method: str) -> List[Tuple[str, float]]:
+            out: List[Tuple[str, float]] = []
+            for item in (seq or []):
+                raw_m = item.get(attr_method) if isinstance(item, dict) else getattr(item, attr_method, None)
+                if raw_m is None and attr_method != "method":
+                    raw_m = item.get("method") if isinstance(item, dict) else getattr(item, "method", None)
+                raw_a = item.get("amount") if isinstance(item, dict) else getattr(item, "amount", 0.0)
+                m = str(raw_m or "").strip().upper()
+                a = round(float(raw_a or 0.0), 2)
+                if m and m != "SPLIT" and a > 0.01:
+                    out.append((m, a))
+            return out
+
+        backfill_entries: List[Tuple[str, float]] = []
+        bd_candidates = _extract_concrete_entries(
+            fallback_breakdown or getattr(invoice, "payment_breakdown", None), "method"
+        )
+        if bd_candidates:
+            remaining_candidates: List[Tuple[str, float]] = []
+            temp_recorded = dict(recorded_by_method)
+            for m, amt in bd_candidates:
+                already_m = temp_recorded.get(m, 0.0)
+                if already_m > 0:
+                    used = min(already_m, amt)
+                    temp_recorded[m] = round(already_m - used, 2)
+                    amt = round(amt - used, 2)
+                if amt > 0.01:
+                    remaining_candidates.append((m, amt))
+            if abs(round(sum(a for _, a in remaining_candidates), 2) - missing_prior) <= 0.02:
+                backfill_entries = remaining_candidates
+
+        if not backfill_entries:
+            hist_candidates = _extract_concrete_entries(
+                getattr(invoice, "payment_history", None), "payment_method"
+            )
+            if hist_candidates and abs(round(sum(a for _, a in hist_candidates), 2) - missing_prior) <= 0.02 and recorded_net <= 0.01:
+                backfill_entries = hist_candidates
+
+        if not backfill_entries:
+            raw_fb = (fallback_method or getattr(invoice, "payment_method", None) or "").strip().upper()
+            concrete_method = raw_fb if raw_fb and raw_fb != "SPLIT" else "OTHER"
+            backfill_entries = [(concrete_method, missing_prior)]
+
+        backfill_date = getattr(invoice, "finalized_at", None) or getattr(invoice, "created_at", None) or now_utc()
+        running_paid = recorded_net
+        existing_count = len(existing_payments)
+        total_amount = float(getattr(invoice, "total_amount", 0.0) or 0.0)
+
+        for idx, (entry_method, entry_amt) in enumerate(backfill_entries, start=1):
+            running_paid = round(running_paid + entry_amt, 2)
+            rem_after = round(max(total_amount - running_paid, 0.0), 2)
+            step_status = "PAID" if rem_after <= 0.01 else "PARTIALLY_PAID"
+            idem_key = f"legacy-backfill:{inv_id}:{existing_count + idx}:{entry_method}"
+            pmt = Payment(
+                invoice_id=inv_id,
+                salon_id=invoice.salon_id,
+                tenant_id=getattr(invoice, "tenant_id", None) or tenant_context.get_tenant_id() or invoice.salon_id,
+                amount=round(entry_amt, 2),
+                payment_method=entry_method,
+                status="SUCCESSFUL",
+                note=f"Legacy prior payment ({entry_method} Rs. {entry_amt:.2f})",
+                installment_number=existing_count + idx,
+                status_after=step_status,
+                paid_amount_after=running_paid,
+                remaining_amount_after=rem_after,
+                idempotency_key=idem_key,
+                payment_date=backfill_date,
+            )
+            try:
+                await pmt.insert(**sk)
+            except DuplicateKeyError:
+                pass
+
+        return await Payment.find(
+            {"invoice_id": inv_id, "is_deleted": False},
+            **sk,
+        ).sort("+payment_date", "+_id").to_list()
+
+    async def _find_payments_by_idempotency_key(
+        self, invoice_id: str, idempotency_key: str, session: Any = None
+    ) -> List[Payment]:
+        import re
+
+        sk: Dict[str, Any] = {"session": session} if session is not None else {}
+        return await Payment.find(
+            {
+                "invoice_id": invoice_id,
+                "is_deleted": False,
+                "$or": [
+                    {"idempotency_key": idempotency_key},
+                    {"idempotency_key": {"$regex": f"^{re.escape(idempotency_key)}:\\d+$"}},
+                ],
+            },
+            **sk,
+        ).sort("+installment_number", "+payment_date", "+_id").to_list()
+
     async def record_payment(
         self,
         invoice_id: str,
-        amount: float,
-        payment_method: str,  # CASH, CARD, UPI, LOYALTY
-        transaction_reference: Optional[str] = None
+        amount: Optional[float] = None,
+        payment_method: Optional[str] = None,  # CASH, CARD, UPI, LOYALTY, SPLIT
+        transaction_reference: Optional[str] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
+        idempotency_key: Optional[str] = None,
     ) -> Payment:
         """
-        Records a transaction payment against a finalized invoice.
-        Enforces balance validations and invoice immutability parameters.
-        Supports split payments (e.g. paying cash + card).
+        Records a single or split transaction payment against a finalized invoice.
+        Returns the primary/first Payment transaction deterministically for compatibility.
         """
-        invoice = await self.invoice_repo.get(invoice_id)
-        
-        # Enforce billing status checks
-        if invoice.status == "DRAFT":
-            raise ImmutableResourceException("Cannot record payment on a DRAFT invoice. Finalize it first.")
-        if invoice.status in ["VOIDED", "PAID"]:
-            raise ImmutableResourceException(f"Cannot apply payment to an invoice that is already {invoice.status}.")
-            
-        remaining_balance = invoice.total_amount - invoice.paid_amount
-        if amount > remaining_balance + 0.01:  # Allow minimal float rounding delta
-            raise ImmutableResourceException(f"Payment amount ${amount} exceeds outstanding balance ${remaining_balance:.2f}.")
-            
-        normalized_method = (payment_method or "CASH").strip().upper() or "CASH"
-        new_paid = round(float(invoice.paid_amount or 0.0) + float(amount), 2)
-        new_remaining = round(max(float(invoice.total_amount or 0.0) - new_paid, 0.0), 2)
-        new_payment_status = "PAID" if new_remaining <= 0.01 else "PARTIALLY_PAID"
+        created_payments, _invoice, _was_replayed = await self.record_payment_detailed(
+            invoice_id=invoice_id,
+            amount=amount,
+            payment_method=payment_method,
+            transaction_reference=transaction_reference,
+            payments=payments,
+            idempotency_key=idempotency_key,
+        )
+        return created_payments[0]
 
-        # Create separate, immutable payment log
-        payment_data: Dict[str, Any] = {
-            "invoice_id": invoice_id,
-            "salon_id": invoice.salon_id,
-            "amount": round(float(amount), 2),
-            "payment_method": normalized_method,
-            "status": "SUCCESSFUL",
-            "transaction_reference": transaction_reference,
-            "status_after": new_payment_status,
-            "paid_amount_after": new_paid,
-            "remaining_amount_after": new_remaining,
-            "payment_date": now_utc(),
-        }
-        if getattr(invoice, "tenant_id", None):
-            payment_data["tenant_id"] = invoice.tenant_id
-        payment = await self.payment_repo.create(payment_data)
+    async def record_payment_detailed(
+        self,
+        invoice_id: str,
+        amount: Optional[float] = None,
+        payment_method: Optional[str] = None,  # CASH, CARD, UPI, LOYALTY, SPLIT
+        transaction_reference: Optional[str] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Tuple[List[Payment], Invoice, bool]:
+        """
+        Records a single or split transaction payment against a finalized invoice atomically.
 
-        # Update invoice balance
-        invoice.paid_amount = new_paid
-        invoice.remaining_amount = new_remaining
-        invoice.payment_status = new_payment_status
-        if invoice.paid_amount >= invoice.total_amount - 0.01:
-            invoice.status = "PAID"
-        await invoice.save()
-
-        if invoice.appointment_id:
-            try:
-                from app.models.appointment import Appointment
-                from app.models.bill import Bill
-                from beanie import PydanticObjectId
-                appt = await Appointment.find_one(
-                    {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
+        Returns `(payments_created_or_replayed, updated_invoice, was_idempotent_replay)`.
+        """
+        idem_lock = None
+        if idempotency_key:
+            existing_pmts = await self._find_payments_by_idempotency_key(invoice_id, idempotency_key)
+            if existing_pmts:
+                await promote_idempotency_lock_on_replay(
+                    f"invoice_payment:{invoice_id}:{idempotency_key}",
+                    resource_id=str(invoice_id),
+                    result_ids=[str(p.id) for p in existing_pmts],
                 )
-                if appt:
-                    appt.paid_amount = new_paid
-                    appt.payment_status = new_payment_status
-                    appt.payment_type = normalized_method
-                    await appt.save()
-                bill = await Bill.find_one(
-                    {"appointment_id": invoice.appointment_id, "is_deleted": False}
-                )
-                if bill:
-                    bill.paid_amount = new_paid
-                    bill.remaining_amount = new_remaining
-                    bill.payment_status = new_payment_status
-                    bill.payment_method = normalized_method
-                    await bill.save()
-            except Exception:
-                pass
+                existing_inv = await self.invoice_repo.get(invoice_id)
+                return existing_pmts, existing_inv, True
+
+            async def _recover_payment_lock() -> Optional[Tuple[Optional[str], List[str]]]:
+                found_pmts = await self._find_payments_by_idempotency_key(invoice_id, idempotency_key)
+                if found_pmts:
+                    return invoice_id, [str(p.id) for p in found_pmts]
+                return None
+
+            idem_lock, existing_lock = await acquire_idempotency_lock(
+                scope_key=f"invoice_payment:{invoice_id}:{idempotency_key}",
+                operation="record_payment",
+                tenant_id=tenant_context.get_tenant_id(),
+                recover_committed=_recover_payment_lock,
+            )
+            if existing_lock is not None:
+                if existing_lock.status != "COMPLETED":
+                    raise IdempotencyConflictException()
+                replayed = await self._find_payments_by_idempotency_key(invoice_id, idempotency_key)
+                if not replayed and existing_lock.result_ids:
+                    from beanie import PydanticObjectId
+
+                    oids = []
+                    for pid in existing_lock.result_ids:
+                        try:
+                            oids.append(PydanticObjectId(pid))
+                        except Exception:
+                            pass
+                    if oids:
+                        replayed = await Payment.find(
+                            {"_id": {"$in": oids}, "is_deleted": False}
+                        ).sort("+installment_number", "+payment_date", "+_id").to_list()
+                if not replayed:
+                    raise IdempotencyConflictException(
+                        "Previous payment completed its lock without recoverable ledger rows; refusing duplicate payment."
+                    )
+                existing_inv = await self.invoice_repo.get(invoice_id)
+                return replayed, existing_inv, True
 
         try:
-            await tip_service.reconcile_invoice_tip_collections(
-                invoice=invoice,
-                actor_id=tenant_context.get_user_id(),
-                reason=f"Payment of Rs. {float(amount):.2f} recorded via {normalized_method}",
-            )
-        except CollectionWasNotInitialized:
-            pass
+            async with optional_mongo_transaction() as session:
+                sk: Dict[str, Any] = {"session": session} if session is not None else {}
+                invoice = await self.invoice_repo.get(invoice_id, session=session)
 
-        return payment
+                # Enforce billing status checks
+                if invoice.status == "DRAFT":
+                    raise ImmutableResourceException("Cannot record payment on a DRAFT invoice. Finalize it first.")
+                if invoice.status in ["VOIDED", "PAID"]:
+                    raise ImmutableResourceException(f"Cannot apply payment to an invoice that is already {invoice.status}.")
+
+                split_entries: List[Dict[str, Any]] = []
+                if payments:
+                    for item in payments:
+                        m = (item.get("method") if isinstance(item, dict) else getattr(item, "method", None) or "").strip().upper()
+                        a = round(float(item.get("amount") if isinstance(item, dict) else getattr(item, "amount", 0.0) or 0.0), 2)
+                        ref = item.get("transaction_reference") if isinstance(item, dict) else getattr(item, "transaction_reference", None)
+                        if m and a > 0:
+                            split_entries.append({"method": m, "amount": a, "transaction_reference": ref or transaction_reference})
+                if split_entries:
+                    total_to_record = round(sum(e["amount"] for e in split_entries), 2)
+                else:
+                    total_to_record = round(float(amount or 0.0), 2)
+                    normalized_method = (payment_method or "CASH").strip().upper() or "CASH"
+                    if total_to_record > 0:
+                        split_entries = [
+                            {"method": normalized_method, "amount": total_to_record, "transaction_reference": transaction_reference}
+                        ]
+
+                if total_to_record <= 0:
+                    raise ImmutableResourceException("Payment amount must be greater than 0.")
+
+                prior_paid = round(float(invoice.paid_amount or 0.0), 2)
+                remaining_balance = round(float(invoice.total_amount or 0.0) - prior_paid, 2)
+                if total_to_record > remaining_balance + 0.01:  # Allow minimal float rounding delta
+                    raise ImmutableResourceException(
+                        f"Payment amount {total_to_record:.2f} exceeds outstanding balance {remaining_balance:.2f}."
+                    )
+
+                # Backfill any historical partial payments missing from the Payment ledger before appending new legs.
+                prior_payments = await self.ensure_legacy_payment_ledger_backfill(
+                    invoice=invoice,
+                    prior_paid=prior_paid,
+                    session=session,
+                )
+                existing_count = len(prior_payments)
+                new_paid = round(prior_paid + total_to_record, 2)
+                new_remaining = round(max(float(invoice.total_amount or 0.0) - new_paid, 0.0), 2)
+                new_payment_status = "PAID" if new_remaining <= 0.01 else "PARTIALLY_PAID"
+
+                running_paid = prior_paid
+                created_payments: List[Payment] = []
+                for idx, entry in enumerate(split_entries, start=1):
+                    is_last = idx == len(split_entries)
+                    running_paid = round(running_paid + entry["amount"], 2)
+                    if is_last:
+                        running_paid = new_paid
+                    rem_after = round(max(float(invoice.total_amount or 0.0) - running_paid, 0.0), 2)
+                    step_status_after = "PAID" if rem_after <= 0.01 else "PARTIALLY_PAID"
+                    payment_data: Dict[str, Any] = {
+                        "invoice_id": invoice_id,
+                        "salon_id": invoice.salon_id,
+                        "amount": round(float(entry["amount"]), 2),
+                        "payment_method": entry["method"],
+                        "status": "SUCCESSFUL",
+                        "transaction_reference": entry.get("transaction_reference"),
+                        "installment_number": existing_count + idx,
+                        "status_after": step_status_after,
+                        "paid_amount_after": running_paid,
+                        "remaining_amount_after": rem_after,
+                        "idempotency_key": (
+                            f"{idempotency_key}:{idx}" if idempotency_key and len(split_entries) > 1 else idempotency_key
+                        ),
+                        "payment_date": now_utc(),
+                    }
+                    if getattr(invoice, "tenant_id", None):
+                        payment_data["tenant_id"] = invoice.tenant_id
+                    created_payments.append(await self.payment_repo.create(payment_data, session=session))
+
+                from app.services.payment_summary import resolve_payment_breakdown
+
+                all_inv_payments = await Payment.find(
+                    {"invoice_id": invoice_id, "is_deleted": False},
+                    **sk,
+                ).to_list()
+                resolved_info = resolve_payment_breakdown(
+                    all_inv_payments,
+                    fallback_method=invoice.payment_method,
+                    fallback_paid=new_paid,
+                    payment_status=new_payment_status,
+                )
+                resolved_methods = resolved_info["payment_methods"]
+                if len(resolved_methods) > 1:
+                    effective_inv_method = "SPLIT"
+                elif resolved_methods:
+                    effective_inv_method = resolved_methods[0]
+                else:
+                    effective_inv_method = split_entries[-1]["method"]
+                new_breakdown_models = [
+                    PaymentBreakdownItem(method=b["method"], amount=b["amount"])
+                    for b in resolved_info["payment_breakdown"]
+                ]
+
+                # Update invoice balance & method metadata
+                invoice.paid_amount = new_paid
+                invoice.remaining_amount = new_remaining
+                invoice.payment_status = new_payment_status
+                invoice.payment_method = effective_inv_method
+                invoice.payment_breakdown = new_breakdown_models
+                if invoice.paid_amount >= invoice.total_amount - 0.01:
+                    invoice.status = "PAID"
+                await invoice.save(**sk)
+
+                if invoice.appointment_id:
+                    from app.models.appointment import Appointment
+                    from app.models.bill import Bill
+                    from beanie import PydanticObjectId
+
+                    try:
+                        appt = await Appointment.find_one(
+                            {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False},
+                            **sk,
+                        )
+                        if appt:
+                            appt.paid_amount = new_paid
+                            appt.payment_status = new_payment_status
+                            appt.payment_type = effective_inv_method
+                            appt.payment_breakdown = new_breakdown_models
+                            await appt.save(**sk)
+                    except CollectionWasNotInitialized:
+                        pass
+
+                    try:
+                        bill = await Bill.find_one(
+                            {"appointment_id": invoice.appointment_id, "is_deleted": False},
+                            **sk,
+                        )
+                        if bill:
+                            bill.paid_amount = new_paid
+                            bill.remaining_amount = new_remaining
+                            bill.payment_status = new_payment_status
+                            bill.payment_method = effective_inv_method
+                            bill.payment_breakdown = new_breakdown_models
+                            await bill.save(**sk)
+                    except CollectionWasNotInitialized:
+                        pass
+
+                try:
+                    method_summary = ", ".join(f"{e['method']} Rs. {e['amount']:.2f}" for e in split_entries)
+                    await tip_service.reconcile_invoice_tip_collections(
+                        invoice=invoice,
+                        actor_id=tenant_context.get_user_id(),
+                        reason=f"Payment of Rs. {total_to_record:.2f} recorded via {method_summary}",
+                        session=session,
+                    )
+                except CollectionWasNotInitialized:
+                    pass
+
+                # Persist COMPLETED status & fencing check inside the financial transaction where supported.
+                await complete_idempotency_lock(
+                    idem_lock,
+                    resource_id=str(invoice.id),
+                    result_ids=[str(p.id) for p in created_payments],
+                    session=session,
+                )
+            return created_payments, invoice, False
+        except Exception:
+            await release_idempotency_lock(idem_lock)
+            raise
 
     async def record_refund(self, payment_id: str, amount: float, reason: Optional[str] = None) -> Payment:
         """
-        Processes a full or partial refund for a recorded payment.
-        Updates billing states and outstanding balances dynamically.
+        Processes a full or partial refund for a recorded payment atomically.
+        Updates billing states, outstanding balances, and surviving payment method metadata.
         """
-        payment = await self.payment_repo.get(payment_id)
-        if payment.status != "SUCCESSFUL":
-            raise ImmutableResourceException("Can only refund successful payments.")
+        async with optional_mongo_transaction() as session:
+            sk: Dict[str, Any] = {"session": session} if session is not None else {}
+            payment = await self.payment_repo.get(payment_id, session=session)
+            if payment.status != "SUCCESSFUL":
+                raise ImmutableResourceException("Can only refund successful payments.")
 
-        max_refundable = payment.amount - payment.refunded_amount
-        if amount > max_refundable:
-            raise ImmutableResourceException(f"Cannot refund ${amount}. Maximum refundable remaining is ${max_refundable:.2f}")
+            max_refundable = round(float(payment.amount or 0.0) - float(payment.refunded_amount or 0.0), 2)
+            if amount > max_refundable + 0.005:
+                raise ImmutableResourceException(f"Cannot refund ${amount}. Maximum refundable remaining is ${max_refundable:.2f}")
+            refund_amt = round(min(float(amount), max_refundable), 2)
 
-        invoice = await self.invoice_repo.get(payment.invoice_id)
+            invoice = await self.invoice_repo.get(payment.invoice_id, session=session)
 
-        # Update payment refund statistics
-        payment.refunded_amount = round(float(payment.refunded_amount or 0.0) + float(amount), 2)
-        payment.refund_reason = reason
-        if payment.refunded_amount >= payment.amount - 0.01:
-            payment.status = "REFUNDED"
-        await payment.save()
+            # Update payment refund statistics (historical payment records remain preserved)
+            payment.refunded_amount = round(float(payment.refunded_amount or 0.0) + refund_amt, 2)
+            payment.refund_reason = reason
+            if payment.refunded_amount >= payment.amount - 0.01:
+                payment.status = "REFUNDED"
+            await payment.save(**sk)
 
-        # Update invoice statistics
-        invoice.paid_amount = round(max(float(invoice.paid_amount or 0.0) - float(amount), 0.0), 2)
-        invoice.remaining_amount = round(max(float(invoice.total_amount or 0.0) - invoice.paid_amount, 0.0), 2)
-        if invoice.paid_amount <= 0.01:
-            invoice.payment_status = "PENDING"
-        elif invoice.paid_amount < invoice.total_amount - 0.01:
-            invoice.payment_status = "PARTIALLY_PAID"
-        if invoice.status == "PAID" and invoice.paid_amount < invoice.total_amount:
-            invoice.status = "FINALIZED"
-        await invoice.save()
+            # Update invoice statistics
+            invoice.paid_amount = round(max(float(invoice.paid_amount or 0.0) - refund_amt, 0.0), 2)
+            invoice.remaining_amount = round(max(float(invoice.total_amount or 0.0) - invoice.paid_amount, 0.0), 2)
+            if invoice.paid_amount <= 0.01:
+                invoice.payment_status = "PENDING"
+            elif invoice.paid_amount < invoice.total_amount - 0.01:
+                invoice.payment_status = "PARTIALLY_PAID"
+            if invoice.status == "PAID" and invoice.paid_amount < invoice.total_amount:
+                invoice.status = "FINALIZED"
 
-        if invoice.appointment_id:
-            try:
+            from app.services.payment_summary import resolve_payment_breakdown
+
+            all_inv_payments = await Payment.find(
+                {"invoice_id": str(invoice.id), "is_deleted": False},
+                **sk,
+            ).to_list()
+            resolved_info = resolve_payment_breakdown(
+                all_inv_payments,
+                fallback_method=invoice.payment_method,
+                fallback_paid=float(invoice.paid_amount or 0.0),
+                payment_status=invoice.payment_status,
+            )
+            new_breakdown_models = [
+                PaymentBreakdownItem(method=b["method"], amount=b["amount"])
+                for b in resolved_info["payment_breakdown"]
+            ]
+            remaining_methods = [
+                str(b.method).strip().upper()
+                for b in new_breakdown_models
+                if float(b.amount or 0.0) > 0.01
+            ]
+            if len(remaining_methods) > 1:
+                normalized_method = "SPLIT"
+            elif len(remaining_methods) == 1:
+                normalized_method = remaining_methods[0]
+            else:
+                normalized_method = invoice.payment_method
+
+            invoice.payment_method = normalized_method
+            invoice.payment_breakdown = new_breakdown_models
+            await invoice.save(**sk)
+
+            if invoice.appointment_id:
                 from app.models.appointment import Appointment
                 from app.models.bill import Bill
                 from beanie import PydanticObjectId
-                appt = await Appointment.find_one(
-                    {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
+
+                try:
+                    appt = await Appointment.find_one(
+                        {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False},
+                        **sk,
+                    )
+                    if appt:
+                        appt.paid_amount = invoice.paid_amount
+                        appt.payment_status = invoice.payment_status
+                        appt.payment_type = normalized_method
+                        appt.payment_breakdown = new_breakdown_models
+                        await appt.save(**sk)
+                except CollectionWasNotInitialized:
+                    pass
+
+                try:
+                    bill = await Bill.find_one(
+                        {"appointment_id": invoice.appointment_id, "is_deleted": False},
+                        **sk,
+                    )
+                    if bill:
+                        bill.paid_amount = invoice.paid_amount
+                        bill.remaining_amount = invoice.remaining_amount
+                        bill.payment_status = invoice.payment_status
+                        bill.payment_method = normalized_method
+                        bill.payment_breakdown = new_breakdown_models
+                        await bill.save(**sk)
+                except CollectionWasNotInitialized:
+                    pass
+
+            try:
+                await tip_service.reconcile_invoice_tip_collections(
+                    invoice=invoice,
+                    actor_id=tenant_context.get_user_id(),
+                    reason=reason or f"Refund of Rs. {float(amount):.2f} processed",
+                    is_refund=True,
+                    session=session,
                 )
-                if appt:
-                    appt.paid_amount = invoice.paid_amount
-                    appt.payment_status = invoice.payment_status
-                    await appt.save()
-                bill = await Bill.find_one(
-                    {"appointment_id": invoice.appointment_id, "is_deleted": False}
-                )
-                if bill:
-                    bill.paid_amount = invoice.paid_amount
-                    bill.remaining_amount = invoice.remaining_amount
-                    bill.payment_status = invoice.payment_status
-                    await bill.save()
-            except Exception:
+            except CollectionWasNotInitialized:
                 pass
 
-        try:
-            await tip_service.reconcile_invoice_tip_collections(
-                invoice=invoice,
-                actor_id=tenant_context.get_user_id(),
-                reason=reason or f"Refund of Rs. {float(amount):.2f} processed",
-                is_refund=True,
-            )
-        except CollectionWasNotInitialized:
-            pass
-
-        return payment
+            return payment
 
     async def _sync_payments_for_edited_invoice(
         self,
@@ -949,9 +1372,10 @@ class BillingService:
         payment_method: str,
         effective_paid: float,
         remaining: float,
+        target_breakdown: Optional[List[PaymentBreakdownItem]] = None,
         session: Any = None,
     ) -> None:
-        """Keep Payment ledger records consistent with edited invoice totals, method, and status without creating duplicates."""
+        """Keep Payment ledger records consistent with edited invoice totals, method, and split breakdown without creating duplicates."""
         sk: Dict[str, Any] = {"session": session} if session is not None else {}
         try:
             existing_payments = await Payment.find(
@@ -972,11 +1396,13 @@ class BillingService:
         active_payments = [
             p for p in existing_payments if not is_payment_excluded(getattr(p, "status", None))
         ]
+        refunded_partial_payments = [
+            p for p in active_payments if float(getattr(p, "refunded_amount", 0.0) or 0.0) > 0.01
+        ]
         refunded_partial_net = round(
             sum(
                 max(float(p.amount or 0.0) - float(p.refunded_amount or 0.0), 0.0)
-                for p in active_payments
-                if float(getattr(p, "refunded_amount", 0.0) or 0.0) > 0.01
+                for p in refunded_partial_payments
             ),
             2,
         )
@@ -988,6 +1414,163 @@ class BillingService:
                 "Paid amount cannot be reduced below existing non-refunded payment records; process a refund instead"
             )
         target_editable_total = round(max(target_paid - refunded_partial_net, 0.0), 2)
+
+        raw_tenant_id = getattr(invoice, "tenant_id", None)
+        safe_tenant_id = (
+            raw_tenant_id
+            if isinstance(raw_tenant_id, str) and raw_tenant_id
+            else (tenant_context.get_tenant_id() or salon_id)
+        )
+
+        # Explicit split/breakdown reconciliation path: reconcile editable_payments directly
+        # against the requested breakdown without leaving stale allocations or duplicates.
+        if target_breakdown is not None:
+            if target_editable_total <= 0.01:
+                for pmt in editable_payments:
+                    pmt.is_deleted = True
+                    await pmt.save(**sk)
+                return
+
+            locked_by_method: Dict[str, float] = {}
+            for p in refunded_partial_payments:
+                pm = (p.payment_method or "OTHER").strip().upper()
+                net_p = max(float(p.amount or 0.0) - float(p.refunded_amount or 0.0), 0.0)
+                locked_by_method[pm] = round(locked_by_method.get(pm, 0.0) + net_p, 2)
+
+            desired_pairs: List[tuple[str, float]] = []
+            for item in target_breakdown:
+                m = (item.method or "CASH").strip().upper()
+                amt = round(float(item.amount or 0.0), 2)
+                if amt <= 0.01:
+                    continue
+                locked = locked_by_method.get(m, 0.0)
+                if locked > amt + 0.01:
+                    raise ImmutableResourceException(
+                        f"Allocated {m} amount cannot be reduced below existing non-refunded {m} payment records"
+                    )
+                rem_for_editable = round(amt - locked, 2)
+                if locked > 0:
+                    locked_by_method[m] = 0.0
+                if rem_for_editable > 0.01:
+                    desired_pairs.append((m, rem_for_editable))
+
+            if any(v > 0.01 for v in locked_by_method.values()):
+                raise ImmutableResourceException(
+                    "Cannot remove a payment method that has non-refunded partial payment records"
+                )
+
+            existing_pairs = [
+                ((p.payment_method or "").strip().upper(), round(float(p.amount or 0.0), 2))
+                for p in editable_payments
+            ]
+            already_matches = (
+                len(editable_payments) == len(desired_pairs)
+                and all(
+                    em == dm
+                    and abs(ea - da) <= 0.01
+                    and (editable_payments[idx].status_after or "").strip().upper() == normalized_status
+                    for idx, ((em, ea), (dm, da)) in enumerate(zip(existing_pairs, desired_pairs))
+                )
+                and (
+                    not editable_payments
+                    or (
+                        abs(float(editable_payments[-1].paid_amount_after or 0.0) - target_paid) <= 0.01
+                        and abs(float(editable_payments[-1].remaining_amount_after or 0.0) - target_remaining) <= 0.01
+                    )
+                )
+            )
+            if already_matches:
+                return
+
+            # Match existing editable payments by method first, then reuse leftover slots.
+            matched_pmt_by_target_idx: Dict[int, Payment] = {}
+            used_pmt_ids: set[int] = set()
+            for t_idx, (dm, _) in enumerate(desired_pairs):
+                for p_idx, pmt in enumerate(editable_payments):
+                    if p_idx in used_pmt_ids:
+                        continue
+                    if (pmt.payment_method or "").strip().upper() == dm:
+                        matched_pmt_by_target_idx[t_idx] = pmt
+                        used_pmt_ids.add(p_idx)
+                        break
+
+            leftover_pmts = [
+                pmt for p_idx, pmt in enumerate(editable_payments) if p_idx not in used_pmt_ids
+            ]
+            for t_idx in range(len(desired_pairs)):
+                if t_idx not in matched_pmt_by_target_idx and leftover_pmts:
+                    matched_pmt_by_target_idx[t_idx] = leftover_pmts.pop(0)
+
+            for unused_pmt in leftover_pmts:
+                unused_pmt.is_deleted = True
+                await unused_pmt.save(**sk)
+
+            running_paid = refunded_partial_net
+            total_parts = len(desired_pairs)
+            next_inst_seed = len(existing_payments) + 1
+            for t_idx, (dm, da) in enumerate(desired_pairs):
+                is_last = t_idx == total_parts - 1
+                running_paid = round(running_paid + da, 2)
+                if is_last:
+                    running_paid = target_paid
+                rem_after = round(max(float(invoice.total_amount or 0.0) - running_paid, 0.0), 2)
+                step_status = (
+                    normalized_status
+                    if is_last
+                    else ("PARTIALLY_PAID" if rem_after > 0.01 else normalized_status)
+                )
+                if total_parts == 1 and refunded_partial_net <= 0.01:
+                    note = build_payment_history_note(
+                        status_before="PENDING",
+                        status_after=normalized_status,
+                        installment_number=1,
+                        amount=da,
+                        remaining_after=target_remaining,
+                    )
+                else:
+                    suffix = (
+                        "; payment complete"
+                        if is_last and step_status == "PAID"
+                        else (f"; remaining Rs. {rem_after:.2f}" if is_last and rem_after > 0.01 else "")
+                    )
+                    note = f"Split payment ({t_idx + 1}/{total_parts}) — {dm} Rs. {da:.2f}{suffix}"
+
+                existing_slot = matched_pmt_by_target_idx.get(t_idx)
+                if existing_slot is not None:
+                    slot_unchanged = (
+                        abs(float(existing_slot.amount or 0.0) - da) <= 0.01
+                        and (existing_slot.payment_method or "").strip().upper() == dm
+                        and (existing_slot.status_after or "").strip().upper() == step_status
+                        and abs(float(existing_slot.paid_amount_after or 0.0) - running_paid) <= 0.01
+                        and abs(float(existing_slot.remaining_amount_after or 0.0) - rem_after) <= 0.01
+                    )
+                    if not slot_unchanged:
+                        existing_slot.amount = da
+                        existing_slot.payment_method = dm
+                        existing_slot.status_after = step_status
+                        existing_slot.paid_amount_after = running_paid
+                        existing_slot.remaining_amount_after = rem_after
+                        existing_slot.note = note
+                        await existing_slot.save(**sk)
+                else:
+                    inst_num = next_inst_seed
+                    next_inst_seed += 1
+                    new_pmt = Payment(
+                        invoice_id=str(invoice.id),
+                        salon_id=salon_id,
+                        tenant_id=safe_tenant_id,
+                        amount=da,
+                        payment_method=dm,
+                        status="SUCCESSFUL",
+                        note=note,
+                        installment_number=inst_num,
+                        status_after=step_status,
+                        paid_amount_after=running_paid,
+                        remaining_amount_after=rem_after,
+                        payment_date=now_utc(),
+                    )
+                    await new_pmt.insert(**sk)
+            return
 
         if len(editable_payments) == 0:
             if target_editable_total > 0.01:
@@ -1117,10 +1700,13 @@ class BillingService:
         paid_amount: float,
         notes: Optional[str] = None,
         tips: Optional[List[Dict[str, Any]]] = None,
+        payments: Optional[List[Dict[str, Any]]] = None,
         bill_id: Optional[str] = None,
         send_whatsapp: bool = False,
         send_bill_pdf: bool = False,
         session: Any = None,
+        deferred_alerts: Optional[List[Dict[str, Any]]] = None,
+        defer_whatsapp: bool = False,
     ) -> Optional[Invoice]:
         """
         Updates an existing Invoice record when an appointment is edited.
@@ -1148,11 +1734,14 @@ class BillingService:
                 paid_amount=paid_amount,
                 notes=notes,
                 tips=tips,
+                payments=payments,
                 bill_id=bill_id,
                 send_whatsapp=send_whatsapp,
                 send_bill_pdf=send_bill_pdf,
                 deduct_inventory=False,
                 session=session,
+                deferred_alerts=deferred_alerts,
+                defer_whatsapp=defer_whatsapp,
             )
 
         invoice_items: List[InvoiceItem] = []
@@ -1251,11 +1840,28 @@ class BillingService:
                 )
                 for t in tips
             ]
+        prev_paid_val = float(getattr(invoice, "paid_amount", 0.0) or 0.0)
+        prev_status_val = (getattr(invoice, "payment_status", None) or "PENDING").upper()
+        prev_inv_breakdown = list(getattr(invoice, "payment_breakdown", None) or [])
+        resolved_method, target_breakdown = resolve_target_payment_breakdown(
+            payment_method, effective_paid, payments
+        )
+        preserve_existing_split = (
+            payments is None
+            and len(prev_inv_breakdown) > 1
+            and abs(prev_paid_val - effective_paid) <= 0.01
+            and prev_status_val == (payment_status or "PENDING").upper()
+        )
+        if preserve_existing_split:
+            resolved_method = invoice.payment_method
+            target_breakdown = prev_inv_breakdown
+
         invoice.total_amount = round(computed_total, 2)
         invoice.paid_amount = round(effective_paid, 2)
         invoice.remaining_amount = round(remaining, 2)
         invoice.payment_status = payment_status
-        invoice.payment_method = payment_method
+        invoice.payment_method = resolved_method or payment_method
+        invoice.payment_breakdown = target_breakdown
         if getattr(invoice, "status", None) == "PAID" and invoice.remaining_amount > 0.01:
             invoice.status = "FINALIZED"
         invoice.customer_id = customer_id
@@ -1272,9 +1878,10 @@ class BillingService:
             invoice=invoice,
             salon_id=salon_id,
             payment_status=payment_status,
-            payment_method=payment_method,
+            payment_method=invoice.payment_method or payment_method,
             effective_paid=invoice.paid_amount,
             remaining=invoice.remaining_amount,
+            target_breakdown=target_breakdown if payments is not None else None,
             session=session,
         )
 
@@ -1306,17 +1913,18 @@ class BillingService:
         except CollectionWasNotInitialized:
             pass
 
-        # Decoupled WhatsApp notification trigger on updated/finalized appointment invoice
-        await self._dispatch_billing_whatsapp(
-            salon_id=salon_id,
-            invoice=invoice,
-            customer_id=customer_id,
-            customer_name=customer_name,
-            customer_phone=customer_phone,
-            salon_name=salon_name,
-            send_whatsapp=send_whatsapp,
-            send_bill_pdf=send_bill_pdf,
-        )
+        # Never dispatch external WhatsApp while a MongoDB transaction session is open.
+        if session is None and not defer_whatsapp:
+            await self._dispatch_billing_whatsapp(
+                salon_id=salon_id,
+                invoice=invoice,
+                customer_id=customer_id,
+                customer_name=customer_name,
+                customer_phone=customer_phone,
+                salon_name=salon_name,
+                send_whatsapp=send_whatsapp,
+                send_bill_pdf=send_bill_pdf,
+            )
 
         return invoice
 

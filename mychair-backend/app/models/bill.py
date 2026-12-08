@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import List, Optional
 from pydantic import Field, BaseModel
 from app.models.base import BaseTenantDocument
-from app.models.billing import PaymentHistoryEntry
+from app.models.billing import PaymentBreakdownItem, PaymentHistoryEntry
 from app.models.tip import TipLineItem
 from app.utils.timezone import now_utc
 
@@ -66,7 +66,8 @@ class Bill(BaseTenantDocument):
 
     # === Payment Tracking ===
     payment_status: str = Field(default="PENDING", index=True)  # PENDING, PAID, PARTIALLY_PAID
-    payment_method: Optional[str] = Field(default=None)         # CASH, CARD, UPI
+    payment_method: Optional[str] = Field(default=None)         # CASH, CARD, UPI, SPLIT
+    payment_breakdown: List[PaymentBreakdownItem] = Field(default_factory=list)
     notes: Optional[str] = Field(default=None)
     payment_history: List[PaymentHistoryEntry] = Field(default_factory=list)
 

@@ -30,6 +30,13 @@ from app.schemas.salon_earnings import (
 )
 from app.utils.timezone import now_utc
 from app.services.incentive import IncentiveCalculationService, StaffIncentiveConfig as CanonicalStaffConfig
+from app.services.payment_summary import (
+    accumulate_method_amount,
+    finalize_method_bucket,
+    matches_payment_method_filter,
+    new_method_bucket,
+    resolve_payment_breakdown,
+)
 
 
 PAID_INVOICE_STATUSES = {"PAID", "PARTIALLY_PAID"}
@@ -94,6 +101,9 @@ class _InvoiceAgg:
     line_tax: float = 0.0
     line_net: float = 0.0
     incentives: float = 0.0
+    payment_methods: List[str] = field(default_factory=list)
+    payment_breakdown: List[Dict[str, Any]] = field(default_factory=list)
+    is_split_payment: bool = False
 
 
 @dataclass
@@ -330,6 +340,7 @@ class SalonEarningsService:
         product_id: Optional[str],
         payment_method: Optional[str],
         revenue_type: Optional[str],
+        payment_info: Optional[Dict[str, Any]] = None,
     ) -> bool:
         items = invoice.items or []
         if staff_id and not any(item.staff_id == staff_id for item in items):
@@ -343,8 +354,11 @@ class SalonEarningsService:
         ):
             return False
         if payment_method:
-            method = (invoice.payment_method or "").upper()
-            if method != payment_method.upper():
+            effective_info = payment_info or {
+                "payment_methods": [invoice.payment_method.upper()] if invoice.payment_method else [],
+                "is_split_payment": (invoice.payment_method or "").upper() == "SPLIT",
+            }
+            if not matches_payment_method_filter(effective_info, payment_method):
                 return False
         if revenue_type:
             normalized = revenue_type.strip().upper()
@@ -536,6 +550,8 @@ class SalonEarningsService:
         total_incentives = 0.0
         total_product_cost_accum = 0.0
         total_product_incentives_accum = 0.0
+        collection_bucket = new_method_bucket()
+        collection_tx_count = 0
 
         for invoice in invoices:
             raw_date = invoice.finalized_at or invoice.created_at
@@ -547,6 +563,15 @@ class SalonEarningsService:
             if not self._eligible_invoice(invoice, appointment):
                 continue
 
+            payments = payment_map.get(str(invoice.id), [])
+            payment_info = resolve_payment_breakdown(
+                payments,
+                payment_breakdown=getattr(invoice, "payment_breakdown", None),
+                fallback_method=invoice.payment_method,
+                fallback_paid=float(invoice.paid_amount or 0.0),
+                payment_status=invoice.payment_status,
+            )
+
             for item in invoice.items:
                 if item.staff_id:
                     filter_staff[item.staff_id] = item.staff_name or "Staff"
@@ -554,15 +579,22 @@ class SalonEarningsService:
                     filter_services[item.item_id] = item.name
                 elif item.item_type == "PRODUCT" and item.item_id:
                     filter_products[item.item_id] = item.name
-            if invoice.payment_method:
-                filter_methods.add(invoice.payment_method.upper())
+            for method_name in payment_info.get("payment_methods") or []:
+                filter_methods.add(str(method_name).upper())
+            if payment_info.get("is_split_payment"):
+                filter_methods.add("SPLIT")
 
             if not self._passes_filters(
-                invoice, staff_id, service_id, product_id, payment_method, revenue_type
+                invoice,
+                staff_id,
+                service_id,
+                product_id,
+                payment_method,
+                revenue_type,
+                payment_info=payment_info,
             ):
                 continue
 
-            payments = payment_map.get(str(invoice.id), [])
             local_ledger = ledger_date.astimezone(salon_tz)
             effective_configs = dict(base_canonical_configs)
             for item in invoice.items:
@@ -596,7 +628,23 @@ class SalonEarningsService:
                 date=ledger_date,
                 refund_amount=0.0,
                 refund_ratio=refund_ratio,
+                payment_methods=list(payment_info.get("payment_methods") or []),
+                payment_breakdown=list(payment_info.get("payment_breakdown") or []),
+                is_split_payment=bool(payment_info.get("is_split_payment")),
             )
+            normalized_pm_filter = (payment_method or "").strip().upper()
+            inv_contributed_collection = False
+            for entry in payment_info.get("payment_breakdown") or []:
+                entry_method = str(entry.get("method") or "").upper()
+                entry_amount = float(entry.get("amount") or 0.0)
+                if normalized_pm_filter and normalized_pm_filter not in ("ALL", "SPLIT"):
+                    if entry_method != normalized_pm_filter:
+                        continue
+                if entry_amount > 0:
+                    inv_contributed_collection = True
+                accumulate_method_amount(collection_bucket, entry_method, entry_amount)
+            if inv_contributed_collection:
+                collection_tx_count += 1
             invoice_line_refund = 0.0
 
             for idx in matching_indices:
@@ -726,6 +774,7 @@ class SalonEarningsService:
             total_product_profit=total_product_profit_final,
             net_salon_earnings=net_salon_earnings,
             invoice_count=len(invoice_aggs),
+            payment_collections=finalize_method_bucket(collection_bucket, collection_tx_count),
         )
 
         revenue_sources: List[RevenueSource] = []
@@ -1001,6 +1050,9 @@ class SalonEarningsService:
                     tax=self._safe_round(inv_agg.line_tax),
                     final_amount=self._safe_round(inv_agg.line_net + inv_agg.line_tax),
                     payment_method=invoice.payment_method,
+                    payment_methods=inv_agg.payment_methods,
+                    payment_breakdown=inv_agg.payment_breakdown,
+                    is_split_payment=inv_agg.is_split_payment,
                     payment_status=invoice.payment_status or "PENDING",
                     refund_amount=self._safe_round(inv_agg.refund_amount),
                     staff_summary=", ".join(sorted(inv_agg.staff_names)) or "—",

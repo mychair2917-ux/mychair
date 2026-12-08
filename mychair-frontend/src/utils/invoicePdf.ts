@@ -115,21 +115,78 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
   doc.text(`Date  ${formatDateDMY(bill.created_at)}`, right, y + 1.5, { align: 'right' });
   y += 10;
 
-  // Customer + payment panels
+  // Customer + payment panels (compute dynamic height so multi-method / long notes never overlap)
   const panelTop = y;
-  const panelHeight = 30;
   const colGap = 6;
   const colWidth = (CONTENT_WIDTH - colGap) / 2;
+  const leftX = MARGIN + 4;
+  const rightX = MARGIN + colWidth + colGap + 4;
+  const textMax = colWidth - 8;
+
+  const formatMethodPdfLabel = (method?: string | null): string => {
+    const upper = String(method || '').trim().toUpperCase();
+    if (upper === 'CASH') return 'Cash';
+    if (upper === 'UPI') return 'UPI';
+    if (upper === 'CARD') return 'Card';
+    if (upper === 'SPLIT') return 'Split Payment';
+    return upper ? upper.charAt(0) + upper.slice(1).toLowerCase() : '-';
+  };
+
+  const resolvePdfPaymentBreakdown = (): Array<{ method: string; amount: number }> => {
+    const explicit = (detail.payment_breakdown ?? []).filter(
+      (entry) => entry && Number(entry.amount) > 0 && String(entry.method || '').toUpperCase() !== 'SPLIT'
+    );
+    if (explicit.length > 0) return explicit;
+
+    const agg = new Map<string, number>();
+    for (const p of detail.payments ?? []) {
+      const status = String(p.status || '').toUpperCase();
+      if (status === 'FAILED' || status === 'VOIDED' || status === 'CANCELLED') continue;
+      const net = Math.max(Number(p.amount || 0) - Number(p.refunded_amount || 0), 0);
+      const m = String(p.method || '').trim().toUpperCase();
+      if (!m || m === 'SPLIT' || net <= 0) continue;
+      agg.set(m, Math.round(((agg.get(m) || 0) + net) * 100) / 100);
+    }
+    if (agg.size > 0) {
+      return Array.from(agg.entries()).map(([method, amount]) => ({ method, amount }));
+    }
+
+    const fallback = String(bill.payment_method || '').trim().toUpperCase();
+    const paid = Number(bill.paid_amount || 0);
+    if (fallback && fallback !== 'SPLIT' && paid > 0) {
+      return [{ method: fallback, amount: paid }];
+    }
+    return [];
+  };
+
+  const pdfBreakdown = resolvePdfPaymentBreakdown();
+  const modeSummaryText =
+    pdfBreakdown.length > 1
+      ? `Split (${pdfBreakdown.map((e) => formatMethodPdfLabel(e.method)).join(' / ')})`
+      : pdfBreakdown.length === 1
+      ? formatMethodPdfLabel(pdfBreakdown[0].method)
+      : bill.payment_method && bill.payment_method.toUpperCase() !== 'SPLIT'
+      ? formatMethodPdfLabel(bill.payment_method)
+      : '-';
+
+  const notes = detail.customer?.notes || '-';
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  const staffLines = doc.splitTextToSize(`Staff: ${staffName}`, textMax) as string[];
+  const modeLines = doc.splitTextToSize(`Mode: ${modeSummaryText}`, textMax) as string[];
+  const notesLines = doc.splitTextToSize(`Notes: ${notes}`, textMax) as string[];
+
+  const statusY = panelTop + 12 + modeLines.length * 3.8 + 1.4;
+  const notesY = statusY + 5.2;
+  const leftBottom = panelTop + 23.5 + staffLines.length * 3.6 + 2.5;
+  const rightBottom = notesY + notesLines.length * 3.6 + 2.5;
+  const panelHeight = Math.max(30, leftBottom - panelTop, rightBottom - panelTop);
 
   doc.setFillColor(...LIGHT);
   doc.setDrawColor(...RULE);
   doc.setLineWidth(0.25);
   doc.rect(MARGIN, panelTop, colWidth, panelHeight, 'FD');
   doc.rect(MARGIN + colWidth + colGap, panelTop, colWidth, panelHeight, 'FD');
-
-  const leftX = MARGIN + 4;
-  const rightX = MARGIN + colWidth + colGap + 4;
-  const textMax = colWidth - 8;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
@@ -150,10 +207,9 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(...INK);
-  doc.text(`Mode: ${bill.payment_method || '-'}`, rightX, panelTop + 12);
-  doc.text(`Status: ${paymentStatusLabel(bill.payment_status)}`, rightX, panelTop + 18);
-  const notes = detail.customer?.notes || '-';
-  wrapText(doc, `Notes: ${notes}`, rightX, panelTop + 23.5, textMax, 3.6);
+  wrapText(doc, `Mode: ${modeSummaryText}`, rightX, panelTop + 12, textMax, 3.8);
+  doc.text(`Status: ${paymentStatusLabel(bill.payment_status)}`, rightX, statusY);
+  wrapText(doc, `Notes: ${notes}`, rightX, notesY, textMax, 3.6);
 
   y = panelTop + panelHeight + 8;
 
@@ -349,8 +405,20 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(...MUTED);
-  doc.text(`Payment Method: ${bill.payment_method || '-'}`, sx, summaryY + 2);
-  summaryY += 8;
+  if (pdfBreakdown.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.text('Payment Details:', sx, summaryY + 2);
+    summaryY += 5.5;
+    doc.setFont('helvetica', 'normal');
+    for (const entry of pdfBreakdown) {
+      addSummary(formatMethodPdfLabel(entry.method), formatCurrencyPdf(entry.amount));
+    }
+    addSummary('Total Paid', formatCurrencyPdf(bill.paid_amount), true);
+    summaryY += 3;
+  } else {
+    doc.text(`Payment Method: ${modeSummaryText}`, sx, summaryY + 2);
+    summaryY += 8;
+  }
 
   // Payment installments / history — placed below totals, PDF-safe text only
   const toPdfSafe = (value?: string | null): string =>
