@@ -40,6 +40,7 @@ from app.core.exceptions import (
     IdempotencyConflictException,
     ImmutableResourceException,
     ResourceNotFoundException,
+    TenantAccessDeniedException,
 )
 from app.core import tenant_context
 from app.db.connection import optional_mongo_transaction
@@ -562,6 +563,37 @@ class AppointmentService:
         )
         return effective_paid, resolved_method or norm_type, target_breakdown, normalized_payments
 
+    async def _load_authorized_existing_appointment(
+        self,
+        *,
+        appointment_id: str,
+        salon_id: str,
+        active_tenant: Optional[str],
+    ) -> Appointment:
+        """Load an existing appointment and strictly enforce both salon_id and tenant_id ownership."""
+        try:
+            candidate = await self.appointment_repo.get(appointment_id)
+        except ResourceNotFoundException:
+            try:
+                appt_oid = PydanticObjectId(appointment_id)
+            except Exception as exc:
+                raise ResourceNotFoundException("Appointment not found") from exc
+            try:
+                candidate = await Appointment.find_one({"_id": appt_oid, "is_deleted": False})
+            except CollectionWasNotInitialized:
+                candidate = None
+            if not candidate:
+                raise ResourceNotFoundException("Appointment not found")
+
+        cand_salon = getattr(candidate, "salon_id", None)
+        cand_tenant = getattr(candidate, "tenant_id", None)
+        if str(cand_salon or "") != str(salon_id):
+            raise TenantAccessDeniedException("Appointment does not belong to this salon")
+        if active_tenant and active_tenant != "system":
+            if cand_tenant not in (None, "system", active_tenant):
+                raise TenantAccessDeniedException("Access to this appointment is denied")
+        return candidate
+
     async def create_frontdesk_appointment(
         self,
         salon_id: str,
@@ -586,7 +618,41 @@ class AppointmentService:
         Creates a receptionist/POS appointment with per-service staff assignments.
         This keeps the flow fast for walk-ins while still snapshotting services.
         """
+        active_tenant = tenant_context.get_tenant_id()
+        salon = None
+        try:
+            salon_oid = PydanticObjectId(salon_id)
+        except Exception:
+            salon_oid = None
+        if salon_oid is not None:
+            try:
+                salon = await Salon.find_one({"_id": salon_oid, "is_deleted": False})
+            except CollectionWasNotInitialized:
+                salon = None
+
+        # Verify the requested salon belongs to the authenticated tenant
+        if active_tenant and active_tenant != "system":
+            if salon is not None:
+                salon_tenant = getattr(salon, "tenant_id", None)
+                if salon_tenant:
+                    if str(salon_tenant) != str(active_tenant):
+                        raise TenantAccessDeniedException("You do not have access to this salon")
+                elif str(salon_id) != str(active_tenant):
+                    raise TenantAccessDeniedException("You do not have access to this salon")
+            elif str(salon_id) != str(active_tenant):
+                raise TenantAccessDeniedException("You do not have access to this salon")
+
+        # Verify existing appointment belongs to both the requested salon AND authenticated tenant
+        # before creating any idempotency lock records.
+        if appointment_id:
+            await self._load_authorized_existing_appointment(
+                appointment_id=appointment_id,
+                salon_id=salon_id,
+                active_tenant=active_tenant,
+            )
+
         idem_lock = None
+        appt_lock = None
         if idempotency_key:
             try:
                 existing_idem_appt = await Appointment.find_one(
@@ -648,340 +714,508 @@ class AppointmentService:
                 raise IdempotencyConflictException(
                     "Previous booking completed its idempotency lock without a recoverable appointment record."
                 )
-        start_dt = make_aware(start_datetime)
-        existing_appt = None
-        if appointment_id:
-            try:
-                existing_appt = await self.appointment_repo.get(appointment_id)
-            except Exception:
-                existing_appt = None
 
-        if existing_appt:
-            existing_status = (existing_appt.status or "").upper()
-            if existing_status == "CANCELLED":
-                raise ImmutableResourceException("Cancelled appointments cannot be billed")
-            if existing_status in {"COMPLETED", "BILLED"}:
+        if appointment_id:
+            async def _recover_appt_target() -> Optional[tuple[Optional[str], List[str]]]:
+                try:
+                    found_inv = await Invoice.find_one(
+                        {
+                            "appointment_id": appointment_id,
+                            "salon_id": salon_id,
+                            "status": {"$nin": ["DRAFT", "VOIDED"]},
+                            "is_deleted": False,
+                        }
+                    )
+                    if found_inv is not None:
+                        return appointment_id, [appointment_id]
+                except CollectionWasNotInitialized:
+                    pass
+                return None
+
+            appt_lock, existing_appt_lock = await acquire_idempotency_lock(
+                scope_key=f"frontdesk_appt_target:{appointment_id}",
+                operation="bill_existing_appointment",
+                salon_id=salon_id,
+                tenant_id=tenant_context.get_tenant_id(),
+                recover_committed=_recover_appt_target,
+            )
+            if existing_appt_lock is not None:
+                await release_idempotency_lock(idem_lock)
+                if existing_appt_lock.status != "COMPLETED":
+                    raise IdempotencyConflictException()
                 raise ImmutableResourceException("This appointment has already been billed")
 
         try:
-            cust_obj_id = PydanticObjectId(customer_id)
-        except Exception as exc:
-            raise ResourceNotFoundException("Customer not found") from exc
-        customer = await Customer.find_one(Customer.id == cust_obj_id, Customer.is_deleted == False)
-        if not customer:
-            raise ResourceNotFoundException("Customer not found")
-
-        is_member = bool(getattr(customer, "is_member", False))
-        total_duration = 0
-        service_snapshots: List[ServiceSnapshot] = []
-        product_snapshots: List[ProductSnapshot] = []
-        primary_row = (services or products)
-        appointment_staff_id = primary_row[0]["staff_id"]
-        submitted_lines_total = 0.0
-
-        for item in services:
-            service_id = item.get("service_id")
-            salon_service_id = item.get("salon_service_id")
-            submitted_price = item.get("price")
-            if submitted_price is not None:
-                submitted_lines_total += float(submitted_price)
-            custom_service_name: Optional[str] = None
-            salon_service = None
-            pricing_type = None
-            snapshot_price = float(submitted_price) if submitted_price is not None else 0.0
-
-            if salon_service_id:
-                try:
-                    salon_service_obj_id = PydanticObjectId(salon_service_id)
-                except Exception as exc:
-                    raise ResourceNotFoundException(
-                        f"Salon service ID '{salon_service_id}' not found"
-                    ) from exc
-                salon_service = await SalonService.find_one(
-                    SalonService.id == salon_service_obj_id,
-                    SalonService.salon_id == salon_id,
-                    SalonService.is_deleted == False,
+            start_dt = make_aware(start_datetime)
+            existing_appt = None
+            if appointment_id:
+                existing_appt = await self._load_authorized_existing_appointment(
+                    appointment_id=appointment_id,
+                    salon_id=salon_id,
+                    active_tenant=active_tenant,
                 )
-                if not salon_service:
-                    raise ResourceNotFoundException(
-                        f"Salon service ID '{salon_service_id}' not found"
+
+            if existing_appt:
+                existing_status = (existing_appt.status or "").upper()
+                if existing_status == "CANCELLED":
+                    raise ImmutableResourceException("Cancelled appointments cannot be billed")
+                if existing_status in {"COMPLETED", "BILLED"}:
+                    raise ImmutableResourceException("This appointment has already been billed")
+                try:
+                    existing_final_inv = await Invoice.find_one(
+                        {
+                            "appointment_id": str(existing_appt.id),
+                            "status": {"$nin": ["DRAFT", "VOIDED"]},
+                            "is_deleted": False,
+                        }
                     )
-                if salon_service.service_id:
-                    service_id = salon_service.service_id
-                else:
-                    custom_service_name = (salon_service.custom_service_name or "").strip() or "Custom Service"
-                snapshot_price, pricing_type = resolve_applied_service_price(
-                    is_member=is_member,
-                    normal_price=float(salon_service.price),
-                    member_price=getattr(salon_service, "member_price", None),
-                    submitted_price=float(submitted_price) if submitted_price is not None else None,
-                )
-
-            svc = None
-            if service_id:
-                try:
-                    svc_obj_id = PydanticObjectId(service_id)
-                except Exception as exc:
-                    raise ResourceNotFoundException(f"Service ID '{service_id}' not found") from exc
-                svc = await Service.find_one(Service.id == svc_obj_id, Service.is_deleted == False)
-            if not svc and not custom_service_name:
-                missing_id = service_id or salon_service_id or "unknown"
-                raise ResourceNotFoundException(f"Service ID '{missing_id}' not found")
-
-            # Master-service-only path (no salon_service): use catalog normal price; no member price
-            if salon_service is None and svc is not None:
-                snapshot_price, pricing_type = resolve_applied_service_price(
-                    is_member=False,
-                    normal_price=float(svc.price),
-                    member_price=None,
-                    submitted_price=float(submitted_price) if submitted_price is not None else None,
-                )
+                except CollectionWasNotInitialized:
+                    existing_final_inv = None
+                if existing_final_inv is not None:
+                    raise ImmutableResourceException("This appointment has already been billed")
 
             try:
-                staff_obj_id = PydanticObjectId(item["staff_id"])
+                cust_obj_id = PydanticObjectId(customer_id)
             except Exception as exc:
-                raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found") from exc
+                raise ResourceNotFoundException("Customer not found") from exc
+            customer = await Customer.find_one(Customer.id == cust_obj_id, Customer.is_deleted == False)
+            if not customer:
+                raise ResourceNotFoundException("Customer not found")
 
-            staff_user = await User.find_one(User.id == staff_obj_id, User.is_deleted == False)
-            staff_name = None
-            if staff_user:
-                staff_name = user_display_name(staff_user)
-            else:
-                staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
-                if not staff:
-                    raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found")
+            is_member = bool(getattr(customer, "is_member", False))
+            total_duration = 0
+            service_snapshots: List[ServiceSnapshot] = []
+            product_snapshots: List[ProductSnapshot] = []
+            primary_row = (services or products)
+            appointment_staff_id = primary_row[0]["staff_id"]
+            submitted_lines_total = 0.0
 
-            duration_minutes = svc.duration_minutes if svc else 30
-            tax_rate = svc.tax_rate if svc else 0.0
-            service_name = svc.name if svc else custom_service_name or "Custom Service"
-            snapshot_service_id = str(svc.id) if svc else (salon_service_id or service_id or "")
+            for item in services:
+                service_id = item.get("service_id")
+                salon_service_id = item.get("salon_service_id")
+                submitted_price = item.get("price")
+                if submitted_price is not None:
+                    submitted_lines_total += float(submitted_price)
+                custom_service_name: Optional[str] = None
+                salon_service = None
+                pricing_type = None
+                snapshot_price = float(submitted_price) if submitted_price is not None else 0.0
 
-            normal_catalog_price = float(salon_service.price) if salon_service else (float(svc.price) if svc else float(submitted_price or 0.0))
-            calc_discount = max(0.0, round(normal_catalog_price - float(snapshot_price), 2)) if pricing_type == "MEMBER" and normal_catalog_price > float(snapshot_price) else 0.0
-            calc_unit_price = normal_catalog_price if calc_discount > 0 else float(snapshot_price)
-
-            total_duration += duration_minutes
-            service_snapshots.append(
-                ServiceSnapshot(
-                    service_id=snapshot_service_id,
-                    name=service_name,
-                    price=float(snapshot_price),
-                    unit_price=calc_unit_price,
-                    discount=calc_discount,
-                    duration_minutes=duration_minutes,
-                    tax_rate=tax_rate,
-                    pricing_type=pricing_type,
-                    staff_id=item["staff_id"],
-                    staff_name=staff_name,
-                )
-            )
-
-        for item in products:
-            product_id = item.get("product_id")
-            salon_product_id = item.get("salon_product_id")
-            snapshot_price = item.get("price", 0)
-            try:
-                product_quantity = int(item.get("quantity") or 1)
-            except (TypeError, ValueError):
-                product_quantity = 1
-            if product_quantity < 1:
-                product_quantity = 1
-            if item.get("price") is not None:
-                submitted_lines_total += float(item.get("price")) * product_quantity
-            custom_product_name: Optional[str] = None
-            brand_id: Optional[str] = None
-            brand_name: Optional[str] = None
-
-            if salon_product_id:
-                try:
-                    salon_product_obj_id = PydanticObjectId(salon_product_id)
-                except Exception as exc:
-                    raise ResourceNotFoundException(
-                        f"Salon product ID '{salon_product_id}' not found"
-                    ) from exc
-                salon_product = await SalonProduct.find_one(
-                    SalonProduct.id == salon_product_obj_id,
-                    SalonProduct.salon_id == salon_id,
-                    SalonProduct.is_deleted == False,
-                )
-                if not salon_product:
-                    raise ResourceNotFoundException(
-                        f"Salon product ID '{salon_product_id}' not found"
+                if salon_service_id:
+                    try:
+                        salon_service_obj_id = PydanticObjectId(salon_service_id)
+                    except Exception as exc:
+                        raise ResourceNotFoundException(
+                            f"Salon service ID '{salon_service_id}' not found"
+                        ) from exc
+                    salon_service = await SalonService.find_one(
+                        SalonService.id == salon_service_obj_id,
+                        SalonService.salon_id == salon_id,
+                        SalonService.is_deleted == False,
                     )
-                if salon_product.product_id:
-                    product_id = salon_product.product_id
+                    if not salon_service:
+                        raise ResourceNotFoundException(
+                            f"Salon service ID '{salon_service_id}' not found"
+                        )
+                    if salon_service.service_id:
+                        service_id = salon_service.service_id
+                    else:
+                        custom_service_name = (salon_service.custom_service_name or "").strip() or "Custom Service"
+                    snapshot_price, pricing_type = resolve_applied_service_price(
+                        is_member=is_member,
+                        normal_price=float(salon_service.price),
+                        member_price=getattr(salon_service, "member_price", None),
+                        submitted_price=float(submitted_price) if submitted_price is not None else None,
+                    )
+
+                svc = None
+                if service_id:
+                    try:
+                        svc_obj_id = PydanticObjectId(service_id)
+                    except Exception as exc:
+                        raise ResourceNotFoundException(f"Service ID '{service_id}' not found") from exc
+                    svc = await Service.find_one(Service.id == svc_obj_id, Service.is_deleted == False)
+                if not svc and not custom_service_name:
+                    missing_id = service_id or salon_service_id or "unknown"
+                    raise ResourceNotFoundException(f"Service ID '{missing_id}' not found")
+
+                # Master-service-only path (no salon_service): use catalog normal price; no member price
+                if salon_service is None and svc is not None:
+                    snapshot_price, pricing_type = resolve_applied_service_price(
+                        is_member=False,
+                        normal_price=float(svc.price),
+                        member_price=None,
+                        submitted_price=float(submitted_price) if submitted_price is not None else None,
+                    )
+
+                try:
+                    staff_obj_id = PydanticObjectId(item["staff_id"])
+                except Exception as exc:
+                    raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found") from exc
+
+                staff_user = await User.find_one(User.id == staff_obj_id, User.is_deleted == False)
+                staff_name = None
+                if staff_user:
+                    staff_name = user_display_name(staff_user)
                 else:
-                    custom_product_name = (
-                        (salon_product.custom_product_name or "").strip() or "Custom Product"
-                    )
-                brand_id = salon_product.brand_id
-                brand_name = salon_product.custom_brand_name
-                snapshot_price = item.get("price", salon_product.price)
+                    staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
+                    if not staff:
+                        raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found")
 
-            product = None
-            if product_id:
+                duration_minutes = svc.duration_minutes if svc else 30
+                tax_rate = svc.tax_rate if svc else 0.0
+                service_name = svc.name if svc else custom_service_name or "Custom Service"
+                snapshot_service_id = str(svc.id) if svc else (salon_service_id or service_id or "")
+
+                normal_catalog_price = float(salon_service.price) if salon_service else (float(svc.price) if svc else float(submitted_price or 0.0))
+                calc_discount = max(0.0, round(normal_catalog_price - float(snapshot_price), 2)) if pricing_type == "MEMBER" and normal_catalog_price > float(snapshot_price) else 0.0
+                calc_unit_price = normal_catalog_price if calc_discount > 0 else float(snapshot_price)
+
+                total_duration += duration_minutes
+                service_snapshots.append(
+                    ServiceSnapshot(
+                        service_id=snapshot_service_id,
+                        name=service_name,
+                        price=float(snapshot_price),
+                        unit_price=calc_unit_price,
+                        discount=calc_discount,
+                        duration_minutes=duration_minutes,
+                        tax_rate=tax_rate,
+                        pricing_type=pricing_type,
+                        staff_id=item["staff_id"],
+                        staff_name=staff_name,
+                    )
+                )
+
+            for item in products:
+                product_id = item.get("product_id")
+                salon_product_id = item.get("salon_product_id")
+                snapshot_price = item.get("price", 0)
                 try:
-                    prod_obj_id = PydanticObjectId(product_id)
+                    product_quantity = int(item.get("quantity") or 1)
+                except (TypeError, ValueError):
+                    product_quantity = 1
+                if product_quantity < 1:
+                    product_quantity = 1
+                if item.get("price") is not None:
+                    submitted_lines_total += float(item.get("price")) * product_quantity
+                custom_product_name: Optional[str] = None
+                brand_id: Optional[str] = None
+                brand_name: Optional[str] = None
+
+                if salon_product_id:
+                    try:
+                        salon_product_obj_id = PydanticObjectId(salon_product_id)
+                    except Exception as exc:
+                        raise ResourceNotFoundException(
+                            f"Salon product ID '{salon_product_id}' not found"
+                        ) from exc
+                    salon_product = await SalonProduct.find_one(
+                        SalonProduct.id == salon_product_obj_id,
+                        SalonProduct.salon_id == salon_id,
+                        SalonProduct.is_deleted == False,
+                    )
+                    if not salon_product:
+                        raise ResourceNotFoundException(
+                            f"Salon product ID '{salon_product_id}' not found"
+                        )
+                    if salon_product.product_id:
+                        product_id = salon_product.product_id
+                    else:
+                        custom_product_name = (
+                            (salon_product.custom_product_name or "").strip() or "Custom Product"
+                        )
+                    brand_id = salon_product.brand_id
+                    brand_name = salon_product.custom_brand_name
+                    snapshot_price = item.get("price", salon_product.price)
+
+                product = None
+                if product_id:
+                    try:
+                        prod_obj_id = PydanticObjectId(product_id)
+                    except Exception as exc:
+                        raise ResourceNotFoundException(f"Product ID '{product_id}' not found") from exc
+                    product = await Product.find_one(
+                        Product.id == prod_obj_id,
+                        Product.is_deleted == False,
+                    )
+                if not product and not custom_product_name:
+                    missing_id = product_id or salon_product_id or "unknown"
+                    raise ResourceNotFoundException(f"Product ID '{missing_id}' not found")
+
+                try:
+                    staff_obj_id = PydanticObjectId(item["staff_id"])
                 except Exception as exc:
-                    raise ResourceNotFoundException(f"Product ID '{product_id}' not found") from exc
-                product = await Product.find_one(
-                    Product.id == prod_obj_id,
-                    Product.is_deleted == False,
-                )
-            if not product and not custom_product_name:
-                missing_id = product_id or salon_product_id or "unknown"
-                raise ResourceNotFoundException(f"Product ID '{missing_id}' not found")
+                    raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found") from exc
 
-            try:
-                staff_obj_id = PydanticObjectId(item["staff_id"])
-            except Exception as exc:
-                raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found") from exc
+                staff_user = await User.find_one(User.id == staff_obj_id, User.is_deleted == False)
+                staff_name = None
+                if staff_user:
+                    staff_name = user_display_name(staff_user)
+                else:
+                    staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
+                    if not staff:
+                        raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found")
 
-            staff_user = await User.find_one(User.id == staff_obj_id, User.is_deleted == False)
-            staff_name = None
-            if staff_user:
-                staff_name = user_display_name(staff_user)
-            else:
-                staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
-                if not staff:
-                    raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found")
+                product_name = product.name if product else custom_product_name or "Custom Product"
+                if brand_id and not brand_name:
+                    from app.models.brand import Brand
 
-            product_name = product.name if product else custom_product_name or "Custom Product"
-            if brand_id and not brand_name:
-                from app.models.brand import Brand
-
-                try:
-                    brand = await Brand.find_one(
-                        Brand.id == PydanticObjectId(brand_id),
-                        Brand.is_deleted == False,
+                    try:
+                        brand = await Brand.find_one(
+                            Brand.id == PydanticObjectId(brand_id),
+                            Brand.is_deleted == False,
+                        )
+                        brand_name = brand.name if brand else None
+                    except Exception:
+                        brand_name = None
+                display_product_name = f"{product_name} ({brand_name})" if brand_name else product_name
+                snapshot_product_id = str(product.id) if product else (salon_product_id or product_id or "")
+                tax_rate = product.tax_rate if product else 0.0
+                product_snapshots.append(
+                    ProductSnapshot(
+                        product_id=snapshot_product_id,
+                        salon_product_id=salon_product_id,
+                        brand_id=brand_id,
+                        name=display_product_name,
+                        price=float(snapshot_price),
+                        tax_rate=tax_rate,
+                        quantity=product_quantity,
+                        staff_id=item["staff_id"],
+                        staff_name=staff_name,
                     )
-                    brand_name = brand.name if brand else None
-                except Exception:
-                    brand_name = None
-            display_product_name = f"{product_name} ({brand_name})" if brand_name else product_name
-            snapshot_product_id = str(product.id) if product else (salon_product_id or product_id or "")
-            tax_rate = product.tax_rate if product else 0.0
-            product_snapshots.append(
-                ProductSnapshot(
-                    product_id=snapshot_product_id,
-                    salon_product_id=salon_product_id,
-                    brand_id=brand_id,
-                    name=display_product_name,
-                    price=float(snapshot_price),
-                    tax_rate=tax_rate,
-                    quantity=product_quantity,
-                    staff_id=item["staff_id"],
-                    staff_name=staff_name,
+                )
+
+            end_dt = start_dt + timedelta(minutes=total_duration)
+
+            validated_tips: List[Dict[str, Any]] = []
+            if tips:
+                validated_tips = await tip_service.validate_tip_entries(
+                    salon_id=salon_id,
+                    tenant_id=getattr(customer, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
+                    tips_payload=tips,
+                )
+            tip_snapshots = [
+                TipLineItem(
+                    tip_id=t.get("tip_id"),
+                    staff_id=t["staff_id"],
+                    staff_name=t["staff_name"],
+                    amount=t["amount"],
+                )
+                for t in validated_tips
+            ]
+            tips_total = tip_service.compute_tips_total(validated_tips)
+
+            applied_lines_decimal = sum(
+                (Decimal(str(s.price)) for s in service_snapshots), Decimal("0.00")
+            ) + sum(
+                (
+                    Decimal(str(p.price)) * Decimal(str(max(int(getattr(p, "quantity", 1) or 1), 1)))
+                    for p in product_snapshots
+                ),
+                Decimal("0.00"),
+            )
+            applied_lines_total = float(
+                applied_lines_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            )
+            # Backend independently calculates and validates the authoritative grand total.
+            effective_total_amount = float(
+                (applied_lines_decimal + Decimal(str(tips_total))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
             )
 
-        end_dt = start_dt + timedelta(minutes=total_duration)
-
-        validated_tips: List[Dict[str, Any]] = []
-        if tips:
-            validated_tips = await tip_service.validate_tip_entries(
-                salon_id=salon_id,
-                tenant_id=getattr(customer, "tenant_id", None) or tenant_context.get_tenant_id() or salon_id,
-                tips_payload=tips,
+            effective_paid, resolved_payment_type, target_breakdown, normalized_payments = (
+                self._validate_and_resolve_payment_allocation(
+                    payment_type=payment_type,
+                    payment_status=payment_status,
+                    paid_amount=paid_amount,
+                    effective_total_amount=effective_total_amount,
+                    payments=payments,
+                )
             )
-        tip_snapshots = [
-            TipLineItem(
-                tip_id=t.get("tip_id"),
-                staff_id=t["staff_id"],
-                staff_name=t["staff_name"],
-                amount=t["amount"],
-            )
-            for t in validated_tips
-        ]
-        tips_total = tip_service.compute_tips_total(validated_tips)
 
-        applied_lines_decimal = sum(
-            (Decimal(str(s.price)) for s in service_snapshots), Decimal("0.00")
-        ) + sum(
-            (
-                Decimal(str(p.price)) * Decimal(str(max(int(getattr(p, "quantity", 1) or 1), 1)))
+            initial_history = build_payment_history_entries(
+                status_before="PENDING",
+                status_after=payment_status,
+                total_amount=effective_total_amount,
+                effective_paid=effective_paid,
+                payment_method=resolved_payment_type,
+                breakdown=target_breakdown,
+                start_installment=1,
+            )
+
+            ist_dt = to_ist(start_dt)
+            appt_date_str = ist_dt.strftime("%Y-%m-%d")
+            appt_time_str = ist_dt.strftime("%H:%M")
+
+            salon_name = salon.name if salon else "Salon"
+            salon_phone = getattr(salon, "phone", "") or ""
+            salon_addr = getattr(salon, "address", {}) or {}
+            salon_address_str = (
+                ", ".join(str(v) for v in salon_addr.values() if v)
+                if isinstance(salon_addr, dict)
+                else ""
+            )
+
+            # Shared line-item payloads reused by both Invoice and Bill
+            service_payload = [
+                {
+                    "service_id": s.service_id,
+                    "name": s.name,
+                    "price": s.price,
+                    "unit_price": getattr(s, "unit_price", None) or s.price,
+                    "discount": getattr(s, "discount", 0.0),
+                    "tax_rate": s.tax_rate,
+                    "staff_id": s.staff_id,
+                    "staff_name": s.staff_name,
+                }
+                for s in service_snapshots
+            ]
+            product_payload = [
+                {
+                    "product_id": p.product_id,
+                    "salon_product_id": p.salon_product_id,
+                    "brand_id": p.brand_id,
+                    "name": p.name,
+                    "price": p.price,
+                    "tax_rate": p.tax_rate,
+                    "quantity": max(int(getattr(p, "quantity", 1) or 1), 1),
+                    "staff_id": p.staff_id,
+                    "staff_name": p.staff_name,
+                }
                 for p in product_snapshots
-            ),
-            Decimal("0.00"),
-        )
-        applied_lines_total = float(
-            applied_lines_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        )
-        # Backend independently calculates and validates the authoritative grand total.
-        effective_total_amount = float(
-            (applied_lines_decimal + Decimal(str(tips_total))).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
-        )
-
-        effective_paid, resolved_payment_type, target_breakdown, normalized_payments = (
-            self._validate_and_resolve_payment_allocation(
-                payment_type=payment_type,
-                payment_status=payment_status,
-                paid_amount=paid_amount,
-                effective_total_amount=effective_total_amount,
-                payments=payments,
-            )
-        )
-
-        initial_history = build_payment_history_entries(
-            status_before="PENDING",
-            status_after=payment_status,
-            total_amount=effective_total_amount,
-            effective_paid=effective_paid,
-            payment_method=resolved_payment_type,
-            breakdown=target_breakdown,
-            start_installment=1,
-        )
-
-        ist_dt = to_ist(start_dt)
-        appt_date_str = ist_dt.strftime("%Y-%m-%d")
-        appt_time_str = ist_dt.strftime("%H:%M")
-
-        # Fetch salon details once before transaction — used by both Invoice and Bill creation.
-        try:
-            salon = await Salon.find_one({"_id": PydanticObjectId(salon_id), "is_deleted": False})
+            ]
+            customer_name_str = customer.full_name.strip() if customer.full_name else ""
+            customer_phone_str = customer.phone or ""
         except Exception:
-            salon = None
-        salon_name = salon.name if salon else "Salon"
-        salon_phone = getattr(salon, "phone", "") or ""
-        salon_addr = getattr(salon, "address", {}) or {}
-        salon_address_str = (
-            ", ".join(str(v) for v in salon_addr.values() if v)
-            if isinstance(salon_addr, dict)
-            else ""
+            await release_idempotency_lock(appt_lock)
+            await release_idempotency_lock(idem_lock)
+            raise
+
+        ctx_tenant = tenant_context.get_tenant_id()
+        resolved_tenant_id = (
+            (getattr(existing_appt, "tenant_id", None) if existing_appt else None)
+            or getattr(customer, "tenant_id", None)
+            or (getattr(salon, "tenant_id", None) if salon else None)
+            or (ctx_tenant if ctx_tenant and ctx_tenant != "system" else None)
+            or salon_id
+        )
+        if resolved_tenant_id == "system":
+            resolved_tenant_id = (
+                getattr(customer, "tenant_id", None)
+                or (getattr(salon, "tenant_id", None) if salon else None)
+                or salon_id
+            )
+
+        # Snapshot prior appointment state so standalone-mode compensating rollback can restore it if billing fails.
+        prev_existing_state = (
+            {
+                "salon_id": existing_appt.salon_id,
+                "tenant_id": getattr(existing_appt, "tenant_id", None),
+                "customer_id": existing_appt.customer_id,
+                "staff_id": existing_appt.staff_id,
+                "customer_name": existing_appt.customer_name,
+                "customer_phone": existing_appt.customer_phone,
+                "appointment_date": existing_appt.appointment_date,
+                "appointment_time": existing_appt.appointment_time,
+                "start_datetime": existing_appt.start_datetime,
+                "end_datetime": existing_appt.end_datetime,
+                "services": list(existing_appt.services or []),
+                "products": list(existing_appt.products or []),
+                "tips": list(getattr(existing_appt, "tips", None) or []),
+                "tip_amount": getattr(existing_appt, "tip_amount", 0.0),
+                "total_price": existing_appt.total_price,
+                "status": existing_appt.status,
+                "status_history": list(existing_appt.status_history or []),
+                "notes": existing_appt.notes,
+                "payment_type": existing_appt.payment_type,
+                "payment_breakdown": list(getattr(existing_appt, "payment_breakdown", None) or []),
+                "payment_status": existing_appt.payment_status,
+                "paid_amount": existing_appt.paid_amount,
+                "payment_history": list(getattr(existing_appt, "payment_history", None) or []),
+                "idempotency_key": getattr(existing_appt, "idempotency_key", None),
+            }
+            if existing_appt
+            else None
         )
 
-        # Shared line-item payloads reused by both Invoice and Bill
-        service_payload = [
-            {
-                "service_id": s.service_id,
-                "name": s.name,
-                "price": s.price,
-                "unit_price": getattr(s, "unit_price", None) or s.price,
-                "discount": getattr(s, "discount", 0.0),
-                "tax_rate": s.tax_rate,
-                "staff_id": s.staff_id,
-                "staff_name": s.staff_name,
-            }
-            for s in service_snapshots
-        ]
-        product_payload = [
-            {
-                "product_id": p.product_id,
-                "salon_product_id": p.salon_product_id,
-                "brand_id": p.brand_id,
-                "name": p.name,
-                "price": p.price,
-                "tax_rate": p.tax_rate,
-                "quantity": max(int(getattr(p, "quantity", 1) or 1), 1),
-                "staff_id": p.staff_id,
-                "staff_name": p.staff_name,
-            }
-            for p in product_snapshots
-        ]
-        customer_name_str = customer.full_name.strip() if customer.full_name else ""
-        customer_phone_str = customer.phone or ""
+        # Snapshot pre-existing Bill / DRAFT Invoice so standalone rollback preserves them intact.
+        prev_bill_state: Optional[Dict[str, Any]] = None
+        prev_invoice_state: Optional[Dict[str, Any]] = None
+        pre_invoice_payment_ids: set[str] = set()
+        was_existing_draft = False
+        if existing_appt is not None:
+            try:
+                pre_bill = await Bill.find_one(
+                    {"appointment_id": str(existing_appt.id), "is_deleted": False}
+                )
+                if pre_bill is not None:
+                    prev_bill_state = {
+                        "salon_id": pre_bill.salon_id,
+                        "tenant_id": getattr(pre_bill, "tenant_id", None),
+                        "customer_id": pre_bill.customer_id,
+                        "customer_name": pre_bill.customer_name,
+                        "customer_phone": pre_bill.customer_phone,
+                        "items": list(pre_bill.items or []),
+                        "tips": list(getattr(pre_bill, "tips", None) or []),
+                        "tip_amount": getattr(pre_bill, "tip_amount", 0.0),
+                        "subtotal": pre_bill.subtotal,
+                        "tax_amount": pre_bill.tax_amount,
+                        "discount_amount": pre_bill.discount_amount,
+                        "total_amount": pre_bill.total_amount,
+                        "paid_amount": pre_bill.paid_amount,
+                        "remaining_amount": pre_bill.remaining_amount,
+                        "payment_status": pre_bill.payment_status,
+                        "payment_method": pre_bill.payment_method,
+                        "payment_breakdown": list(getattr(pre_bill, "payment_breakdown", None) or []),
+                        "payment_history": list(getattr(pre_bill, "payment_history", None) or []),
+                        "notes": pre_bill.notes,
+                    }
+            except CollectionWasNotInitialized:
+                pass
+            try:
+                pre_inv = await Invoice.find_one(
+                    {
+                        "appointment_id": str(existing_appt.id),
+                        "status": {"$ne": "VOIDED"},
+                        "is_deleted": False,
+                    }
+                )
+                if pre_inv is not None:
+                    was_existing_draft = (getattr(pre_inv, "status", None) or "").upper() == "DRAFT"
+                    prev_invoice_state = {
+                        "salon_id": pre_inv.salon_id,
+                        "salon_name": pre_inv.salon_name,
+                        "salon_phone": pre_inv.salon_phone,
+                        "salon_address": pre_inv.salon_address,
+                        "tenant_id": getattr(pre_inv, "tenant_id", None),
+                        "items": list(pre_inv.items or []),
+                        "tips": list(getattr(pre_inv, "tips", None) or []),
+                        "tip_amount": getattr(pre_inv, "tip_amount", 0.0),
+                        "subtotal": pre_inv.subtotal,
+                        "tax_amount": pre_inv.tax_amount,
+                        "discount_amount": pre_inv.discount_amount,
+                        "total_amount": pre_inv.total_amount,
+                        "paid_amount": pre_inv.paid_amount,
+                        "remaining_amount": pre_inv.remaining_amount,
+                        "payment_status": pre_inv.payment_status,
+                        "payment_method": pre_inv.payment_method,
+                        "payment_breakdown": list(getattr(pre_inv, "payment_breakdown", None) or []),
+                        "status": pre_inv.status,
+                        "finalized_at": pre_inv.finalized_at,
+                        "created_at": pre_inv.created_at,
+                        "customer_id": pre_inv.customer_id,
+                        "customer_name": pre_inv.customer_name,
+                        "customer_phone": pre_inv.customer_phone,
+                        "notes": pre_inv.notes,
+                    }
+                    pre_pmts = await Payment.find(
+                        {"invoice_id": str(pre_inv.id), "is_deleted": False}
+                    ).to_list()
+                    pre_invoice_payment_ids = {str(p.id) for p in pre_pmts if getattr(p, "id", None)}
+            except CollectionWasNotInitialized:
+                pass
 
         created_bill_id: Optional[str] = None
         created_invoice_id: Optional[str] = None
@@ -989,10 +1223,16 @@ class AppointmentService:
         invoice = None
         appointment: Optional[Appointment] = None
         deferred_alerts: List[Dict[str, Any]] = []
+        used_session = False
         try:
             async with optional_mongo_transaction() as session:
+                used_session = session is not None
                 sk_save: Dict[str, Any] = {"session": session} if session is not None else {}
                 if existing_appt:
+                    prev_payment_status = existing_appt.payment_status
+                    prev_paid_amount = existing_appt.paid_amount
+                    if not getattr(existing_appt, "tenant_id", None) or existing_appt.tenant_id == "system":
+                        existing_appt.tenant_id = resolved_tenant_id
                     existing_appt.salon_id = salon_id
                     existing_appt.customer_id = customer_id
                     existing_appt.staff_id = appointment_staff_id
@@ -1018,8 +1258,8 @@ class AppointmentService:
                     if not existing_appt.payment_history:
                         existing_appt.payment_history = initial_history
                     elif (
-                        existing_appt.payment_status != payment_status
-                        or abs((existing_appt.paid_amount or 0.0) - effective_paid) > 0.01
+                        prev_payment_status != payment_status
+                        or abs((prev_paid_amount or 0.0) - effective_paid) > 0.01
                     ):
                         existing_appt.payment_history.extend(initial_history)
                     existing_appt.add_status("COMPLETED", changed_by=tenant_context.get_user_id())
@@ -1027,6 +1267,7 @@ class AppointmentService:
                     appointment = existing_appt
                 else:
                     appointment_data = {
+                        "tenant_id": resolved_tenant_id,
                         "salon_id": salon_id,
                         "customer_id": customer_id,
                         "staff_id": appointment_staff_id,
@@ -1057,49 +1298,30 @@ class AppointmentService:
                     appointment.add_status("COMPLETED", changed_by=tenant_context.get_user_id())
                     await appointment.save(**sk_save)
 
+                # Both normal billing and appointment-originated billing use the same
+                # canonical Bill and Invoice creation path so persisted records are identical.
                 try:
-                    if existing_appt:
-                        bill = await self.bill_service.update_bill_from_appointment(
-                            appointment_id=str(appointment.id),
-                            salon_id=salon_id,
-                            salon_name=salon_name,
-                            salon_phone=salon_phone,
-                            salon_address=salon_address_str,
-                            customer_id=customer_id,
-                            customer_name=customer_name_str,
-                            customer_phone=customer_phone_str,
-                            services=service_payload,
-                            products=product_payload,
-                            payment_status=payment_status,
-                            payment_method=resolved_payment_type,
-                            total_amount=effective_total_amount,
-                            paid_amount=effective_paid,
-                            notes=appointment.notes,
-                            tips=validated_tips,
-                            payments=normalized_payments,
-                            session=session,
-                        )
-                    else:
-                        bill = await self.bill_service.create_bill_from_appointment(
-                            appointment_id=str(appointment.id),
-                            salon_id=salon_id,
-                            salon_name=salon_name,
-                            salon_phone=salon_phone,
-                            salon_address=salon_address_str,
-                            customer_id=customer_id,
-                            customer_name=customer_name_str,
-                            customer_phone=customer_phone_str,
-                            services=service_payload,
-                            products=product_payload,
-                            payment_status=payment_status,
-                            payment_method=resolved_payment_type,
-                            total_amount=effective_total_amount,
-                            paid_amount=effective_paid,
-                            notes=appointment.notes,
-                            tips=validated_tips,
-                            payments=normalized_payments,
-                            session=session,
-                        )
+                    bill = await self.bill_service.create_bill_from_appointment(
+                        appointment_id=str(appointment.id),
+                        salon_id=salon_id,
+                        salon_name=salon_name,
+                        salon_phone=salon_phone,
+                        salon_address=salon_address_str,
+                        customer_id=customer_id,
+                        customer_name=customer_name_str,
+                        customer_phone=customer_phone_str,
+                        services=service_payload,
+                        products=product_payload,
+                        payment_status=payment_status,
+                        payment_method=resolved_payment_type,
+                        total_amount=effective_total_amount,
+                        paid_amount=effective_paid,
+                        notes=appointment.notes,
+                        tips=validated_tips,
+                        payments=normalized_payments,
+                        tenant_id=resolved_tenant_id,
+                        session=session,
+                    )
                     if bill:
                         created_bill_id = str(bill.id)
                 except CollectionWasNotInitialized:
@@ -1107,59 +1329,34 @@ class AppointmentService:
 
                 created_invoice_id = created_bill_id
                 try:
-                    if existing_appt:
-                        invoice = await self.billing_service.update_invoice_from_appointment(
-                            appointment_id=str(appointment.id),
-                            salon_id=salon_id,
-                            salon_name=salon_name,
-                            salon_phone=salon_phone,
-                            salon_address=salon_address_str,
-                            customer_id=customer_id,
-                            customer_name=customer_name_str,
-                            customer_phone=customer_phone_str,
-                            services=service_payload,
-                            products=product_payload,
-                            payment_status=payment_status,
-                            payment_method=resolved_payment_type,
-                            total_amount=effective_total_amount,
-                            paid_amount=effective_paid,
-                            notes=appointment.notes,
-                            tips=validated_tips,
-                            payments=normalized_payments,
-                            bill_id=created_bill_id,
-                            send_whatsapp=False,
-                            send_bill_pdf=False,
-                            session=session,
-                            deferred_alerts=deferred_alerts,
-                            defer_whatsapp=True,
-                        )
-                    else:
-                        invoice = await self.billing_service.create_invoice_from_appointment(
-                            appointment_id=str(appointment.id),
-                            salon_id=salon_id,
-                            salon_name=salon_name,
-                            salon_phone=salon_phone,
-                            salon_address=salon_address_str,
-                            customer_id=customer_id,
-                            customer_name=customer_name_str,
-                            customer_phone=customer_phone_str,
-                            services=service_payload,
-                            products=product_payload,
-                            payment_status=payment_status,
-                            payment_method=resolved_payment_type,
-                            total_amount=effective_total_amount,
-                            paid_amount=effective_paid,
-                            notes=appointment.notes,
-                            tips=validated_tips,
-                            payments=normalized_payments,
-                            idempotency_key=idempotency_key,
-                            bill_id=created_bill_id,
-                            send_whatsapp=False,
-                            send_bill_pdf=False,
-                            session=session,
-                            deferred_alerts=deferred_alerts,
-                            defer_whatsapp=True,
-                        )
+                    invoice = await self.billing_service.create_invoice_from_appointment(
+                        appointment_id=str(appointment.id),
+                        salon_id=salon_id,
+                        salon_name=salon_name,
+                        salon_phone=salon_phone,
+                        salon_address=salon_address_str,
+                        customer_id=customer_id,
+                        customer_name=customer_name_str,
+                        customer_phone=customer_phone_str,
+                        services=service_payload,
+                        products=product_payload,
+                        payment_status=payment_status,
+                        payment_method=resolved_payment_type,
+                        total_amount=effective_total_amount,
+                        paid_amount=effective_paid,
+                        notes=appointment.notes,
+                        tips=validated_tips,
+                        payments=normalized_payments,
+                        idempotency_key=idempotency_key,
+                        bill_id=created_bill_id,
+                        send_whatsapp=False,
+                        send_bill_pdf=False,
+                        deduct_inventory=True,
+                        tenant_id=resolved_tenant_id,
+                        session=session,
+                        deferred_alerts=deferred_alerts,
+                        defer_whatsapp=True,
+                    )
                     if invoice and getattr(invoice, "id", None):
                         created_invoice_id = str(invoice.id)
                     if invoice and getattr(invoice, "tips", None):
@@ -1178,7 +1375,49 @@ class AppointmentService:
                     result_ids=[str(appointment.id)],
                     session=session,
                 )
+                await complete_idempotency_lock(
+                    appt_lock,
+                    resource_id=str(appointment.id),
+                    result_ids=[str(appointment.id)],
+                    session=session,
+                )
         except Exception:
+            if not used_session:
+                if invoice is not None:
+                    try:
+                        await self.billing_service.rollback_failed_frontdesk_invoice(
+                            invoice=invoice,
+                            salon_id=salon_id,
+                            reverse_inventory=(prev_invoice_state is None or was_existing_draft),
+                            prev_invoice_state=prev_invoice_state,
+                            pre_payment_ids=pre_invoice_payment_ids,
+                        )
+                    except Exception:
+                        pass
+                if bill is not None and getattr(bill, "id", None):
+                    try:
+                        if prev_bill_state is not None:
+                            for k, v in prev_bill_state.items():
+                                setattr(bill, k, v)
+                        else:
+                            bill.is_deleted = True
+                        await bill.save()
+                    except Exception:
+                        pass
+                if existing_appt is not None and prev_existing_state is not None:
+                    try:
+                        for k, v in prev_existing_state.items():
+                            setattr(existing_appt, k, v)
+                        await existing_appt.save()
+                    except Exception:
+                        pass
+                elif appointment is not None and getattr(appointment, "id", None):
+                    try:
+                        appointment.is_deleted = True
+                        await appointment.save()
+                    except Exception:
+                        pass
+            await release_idempotency_lock(appt_lock)
             await release_idempotency_lock(idem_lock)
             raise
 

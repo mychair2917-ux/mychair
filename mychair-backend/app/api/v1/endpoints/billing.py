@@ -185,7 +185,7 @@ async def list_bills(
         "is_deleted": False,
     }
     effective_tenant = tenant_context.get_tenant_id()
-    if effective_tenant:
+    if effective_tenant and effective_tenant != "system":
         query["tenant_id"] = effective_tenant
 
     if isinstance(appointment_id, str) and appointment_id.strip():

@@ -1240,6 +1240,8 @@ const Appointments: React.FC = () => {
   const inFlightDetailIdRef = useRef<string | null>(null);
   const completedDetailIdRef = useRef<string | null>(null);
   const lastAddSameStaffTimeRefMain = useRef<number>(0);
+  const submitIdempotencyKeyRef = useRef<string | null>(null);
+  const submitPayloadHashRef = useRef<string | null>(null);
 
   const { canRender: canFetchAppointmentsToday } = useFeatureLockAccess('appointments');
   const { data: todayRegisterData } = useGetRegisterTodayAppointmentsQuery(
@@ -1522,6 +1524,8 @@ const Appointments: React.FC = () => {
     hydratedAppointmentIdRef.current = null;
     inFlightDetailIdRef.current = null;
     completedDetailIdRef.current = null;
+    submitIdempotencyKeyRef.current = null;
+    submitPayloadHashRef.current = null;
     setSelectedAppointmentForBilling(null);
     setSelectedClient(null);
     setClientSearch('');
@@ -2223,6 +2227,8 @@ const Appointments: React.FC = () => {
     hydratedAppointmentIdRef.current = null;
     inFlightDetailIdRef.current = null;
     completedDetailIdRef.current = null;
+    submitIdempotencyKeyRef.current = null;
+    submitPayloadHashRef.current = null;
     setSelectedClient(null);
     setSelectedAppointmentForBilling(null);
     setServiceRows([createRow()]);
@@ -2333,7 +2339,7 @@ const Appointments: React.FC = () => {
       }
     }
 
-    const payload: CreateFrontDeskAppointmentRequest = {
+    const basePayload = {
       salon_id: salonId,
       customer_id: selectedClient.id,
       appointment_id: selectedAppointmentForBilling?.id || undefined,
@@ -2364,12 +2370,22 @@ const Appointments: React.FC = () => {
       payment_status: paymentStatus,
       paid_amount: resolvedPaidAmount,
       payments: splitPayload,
-      idempotency_key: crypto.randomUUID(),
       total_amount: finalTotal,
       booking_source: selectedAppointmentForBilling ? 'APPOINTMENT' : 'WALK_IN',
       notes: notes.trim() || undefined,
       send_whatsapp: sendWhatsApp,
       send_bill_pdf: sendWhatsApp ? sendBillPdf : false,
+    };
+
+    const payloadFingerprint = JSON.stringify(basePayload);
+    if (submitPayloadHashRef.current !== payloadFingerprint || !submitIdempotencyKeyRef.current) {
+      submitPayloadHashRef.current = payloadFingerprint;
+      submitIdempotencyKeyRef.current = crypto.randomUUID();
+    }
+
+    const payload: CreateFrontDeskAppointmentRequest = {
+      ...basePayload,
+      idempotency_key: submitIdempotencyKeyRef.current,
     };
 
     const oosProducts = productRowsToSubmit

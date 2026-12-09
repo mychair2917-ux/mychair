@@ -290,6 +290,8 @@ async def test_create_frontdesk_appointment_rejects_already_billed_or_cancelled(
 
     existing_appt = MagicMock(spec=Appointment)
     existing_appt.id = PydanticObjectId(appt_id)
+    existing_appt.salon_id = salon_id
+    existing_appt.tenant_id = None
     existing_appt.status = blocked_status
 
     with patch("app.services.appointment.Customer.find_one", new=AsyncMock(return_value=customer)), \

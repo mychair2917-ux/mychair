@@ -29,7 +29,7 @@ class BaseRepository(Generic[T]):
         # Enforce tenant isolation
         if hasattr(self.model, "tenant_id"):
             active_tenant = tenant_context.get_tenant_id()
-            if active_tenant:
+            if active_tenant and active_tenant != "system":
                 query["tenant_id"] = active_tenant
                 
         # Merge with other filters
@@ -114,7 +114,7 @@ class BaseRepository(Generic[T]):
         # Validate that the object belongs to the active tenant if applicable
         if hasattr(db_obj, "tenant_id"):
             active_tenant = tenant_context.get_tenant_id()
-            if active_tenant and db_obj.tenant_id != active_tenant:
+            if active_tenant and active_tenant != "system" and db_obj.tenant_id != active_tenant:
                 raise TenantAccessDeniedException()
                 
         if isinstance(schema_data, BaseModel):
@@ -135,7 +135,7 @@ class BaseRepository(Generic[T]):
         """
         if hasattr(db_obj, "tenant_id"):
             active_tenant = tenant_context.get_tenant_id()
-            if active_tenant and db_obj.tenant_id != active_tenant:
+            if active_tenant and active_tenant != "system" and db_obj.tenant_id != active_tenant:
                 raise TenantAccessDeniedException()
 
         sk = {"session": session} if session is not None else {}

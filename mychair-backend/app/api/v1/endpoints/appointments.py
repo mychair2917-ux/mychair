@@ -1612,6 +1612,72 @@ async def list_appointments(
         date_to=date_to_aware,
     )
 
+    # Also include billed appointments whose Invoice was finalized/created in this date window
+    # (e.g. an appointment scheduled in a prior month and billed via Open in Billing today).
+    norm_status_filter = status_filter.strip().upper() if isinstance(status_filter, str) and status_filter.strip() else None
+    if (date_from_aware or date_to_aware) and (not norm_status_filter or norm_status_filter in {"COMPLETED", "BILLED"}):
+        try:
+            date_bounds: Dict[str, Any] = {}
+            if date_from_aware:
+                date_bounds["$gte"] = date_from_aware
+            if date_to_aware:
+                date_bounds["$lt" if (month is not None or year is not None) else "$lte"] = date_to_aware
+            inv_window_query: Dict[str, Any] = {
+                "salon_id": salon_id,
+                "is_deleted": False,
+                "appointment_id": {"$ne": None},
+                "status": {"$nin": ["DRAFT", "VOIDED"]},
+                "$or": [
+                    {"finalized_at": date_bounds},
+                    {"finalized_at": None, "created_at": date_bounds},
+                ],
+            }
+            active_tenant = tenant_context.get_tenant_id()
+            if active_tenant and active_tenant != "system":
+                inv_window_query["tenant_id"] = active_tenant
+            window_invoices = await Invoice.find(inv_window_query).to_list()
+            seen_appt_ids = {str(a.id) for a in appointments if getattr(a, "id", None)}
+            missing_oids: List[PydanticObjectId] = []
+            for w_inv in window_invoices:
+                w_aid = getattr(w_inv, "appointment_id", None)
+                if w_aid and w_aid not in seen_appt_ids:
+                    try:
+                        missing_oids.append(PydanticObjectId(w_aid))
+                        seen_appt_ids.add(w_aid)
+                    except Exception:
+                        continue
+            if missing_oids:
+                extra_query: Dict[str, Any] = {
+                    "_id": {"$in": missing_oids},
+                    "salon_id": salon_id,
+                    "is_deleted": False,
+                }
+                if active_tenant and active_tenant != "system":
+                    extra_query["tenant_id"] = active_tenant
+                if norm_status_filter:
+                    extra_query["status"] = norm_status_filter
+                if isinstance(payment_status, str) and payment_status.strip():
+                    extra_query["payment_status"] = payment_status.strip().upper()
+                extra_appts = await Appointment.find(extra_query).to_list()
+                if extra_appts:
+                    appointments = list(appointments) + extra_appts
+                    reverse_sort = str(sort_order).lower() == "desc"
+                    sort_attr = sort_by if sort_by in {"start_datetime", "created_at", "status", "total_price", "payment_status"} else "start_datetime"
+                    epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+
+                    def _appt_sort_key(appt_item: Appointment) -> Any:
+                        raw_val = getattr(appt_item, sort_attr, None)
+                        if sort_attr in {"start_datetime", "created_at"}:
+                            dt_val = make_aware(raw_val) if isinstance(raw_val, datetime) else epoch_min
+                            return (dt_val, str(getattr(appt_item, "id", "") or ""))
+                        if sort_attr == "total_price":
+                            return (float(raw_val or 0.0), str(getattr(appt_item, "id", "") or ""))
+                        return (str(raw_val or ""), str(getattr(appt_item, "id", "") or ""))
+
+                    appointments.sort(key=_appt_sort_key, reverse=reverse_sort)
+        except Exception:
+            pass
+
     enriched = await _batch_appointment_responses(appointments)
     appt_by_id = {str(appt.id): appt for appt in appointments if getattr(appt, "id", None)}
 
@@ -1625,6 +1691,7 @@ async def list_appointments(
             await Invoice.find(
                 {
                     "appointment_id": {"$in": appointment_ids},
+                    "status": {"$nin": ["DRAFT", "VOIDED"]},
                     "is_deleted": False,
                 }
             )
@@ -1894,12 +1961,12 @@ async def get_appointment_by_id(
     current_user: User = Depends(get_current_user),
 ):
     """Retrieve full appointment detail by ID (or through linked Invoice/Bill ID)."""
-    appointment = await appointment_repo.get(id)
+    appointment = await appointment_repo.get_optional(id)
     if not appointment:
         try:
             inv = await Invoice.get(id)
             if inv and inv.appointment_id:
-                appointment = await appointment_repo.get(inv.appointment_id)
+                appointment = await appointment_repo.get_optional(inv.appointment_id)
         except Exception:
             pass
         if not appointment:
@@ -1907,7 +1974,7 @@ async def get_appointment_by_id(
                 from app.models.bill import Bill
                 b = await Bill.get(id)
                 if b and b.appointment_id:
-                    appointment = await appointment_repo.get(b.appointment_id)
+                    appointment = await appointment_repo.get_optional(b.appointment_id)
             except Exception:
                 pass
     if not appointment:

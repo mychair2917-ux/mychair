@@ -41,6 +41,7 @@ class BillService:
         notes: Optional[str] = None,
         tips: Optional[List[Dict[str, Any]]] = None,
         payments: Optional[List[Dict[str, Any]]] = None,
+        tenant_id: Optional[str] = None,
         session: Any = None,
     ) -> Bill:
         """
@@ -72,6 +73,7 @@ class BillService:
                     notes=notes,
                     tips=tips,
                     payments=payments,
+                    tenant_id=tenant_id,
                     session=session,
                 )
 
@@ -180,6 +182,7 @@ class BillService:
         )
 
         bill = Bill(
+            **({"tenant_id": tenant_id} if tenant_id and tenant_id != "system" else {}),
             salon_id=salon_id,
             appointment_id=appointment_id,
             salon_name=salon_name,
@@ -228,6 +231,7 @@ class BillService:
         notes: Optional[str] = None,
         tips: Optional[List[Dict[str, Any]]] = None,
         payments: Optional[List[Dict[str, Any]]] = None,
+        tenant_id: Optional[str] = None,
         session: Any = None,
     ) -> Optional[Bill]:
         """
@@ -258,6 +262,7 @@ class BillService:
                 notes=notes,
                 tips=tips,
                 payments=payments,
+                tenant_id=tenant_id,
                 session=session,
             )
 
@@ -392,6 +397,9 @@ class BillService:
             or (payments is not None and prev_breakdown != new_breakdown_pairs)
         )
 
+        bill.salon_id = salon_id
+        if tenant_id and tenant_id != "system" and (not getattr(bill, "tenant_id", None) or bill.tenant_id == "system"):
+            bill.tenant_id = tenant_id
         bill.items = items
         bill.subtotal = round(subtotal, 2)
         bill.tax_amount = round(tax_amount, 2)
