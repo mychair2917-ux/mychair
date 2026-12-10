@@ -7,6 +7,7 @@ import { WhyChooseSection } from './WhyChooseSection';
 import { ProductExperienceSection } from './ProductExperienceSection';
 import { UIPreviewSection } from './UIPreviewSection';
 import { AboutSection } from './AboutSection';
+import { ContactOwnerSection } from './ContactOwnerSection';
 import { ContactSection } from './ContactSection';
 import { LandingFooter } from './LandingFooter';
 import { PrivacyTermsModal } from './PrivacyTermsModal';
@@ -43,6 +44,7 @@ const LandingPage: React.FC = () => {
         <ProductExperienceSection />
         <UIPreviewSection />
         <AboutSection />
+        <ContactOwnerSection />
         <ContactSection />
       </main>
 
