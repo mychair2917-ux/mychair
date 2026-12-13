@@ -18,6 +18,10 @@ from app.auth.rbac_config import (
     normalize_role,
 )
 from app.core import tenant_context
+from app.core.branch_scope import (
+    assert_resource_branch_access,
+    resolve_branch_scope_or_raise,
+)
 from app.core.exceptions import PermissionDeniedException, ResourceNotFoundException
 from app.models.appointment import Appointment
 from app.models.audit import AuditLog
@@ -935,7 +939,10 @@ QUEUE_ALL_STATUSES = QUEUE_ACTIVE_STATUSES | {"COMPLETED", "CANCELLED", "NO_SHOW
 
 @router.get("/frontdesk/today", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def get_frontdesk_today(
-    salon_id: str,
+    salon_id: Optional[str] = Query(default=None),
+    salon_id_camel: Optional[str] = Query(default=None, alias="salonId"),
+    branch_id: Optional[str] = Query(default=None),
+    branch_id_camel: Optional[str] = Query(default=None, alias="branchId"),
     status_filter: Optional[str] = Query(default=None),
     include_completed: bool = Query(default=False, description="Include COMPLETED and CANCELLED appointments"),
     current_user: User = Depends(PermissionChecker("appointments.view")),
@@ -945,13 +952,22 @@ async def get_frontdesk_today(
     By default only returns active queue items (BOOKED, CHECKED_IN, IN_PROGRESS).
     Pass include_completed=true to also show COMPLETED/CANCELLED appointments.
     """
+    req_salon = salon_id or salon_id_camel
+    req_branch = branch_id or branch_id_camel
+    eff_tenant, eff_salon, _ = await resolve_branch_scope_or_raise(
+        current_user,
+        salon_id=req_salon,
+        branch_id=req_branch,
+        allow_consolidated_owner=True,
+    )
     now = datetime.now().astimezone()
     start_dt = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end_dt = start_dt + timedelta(days=1)
     appointments = await appointment_repo.get_branch_calendar(
-        salon_id=salon_id,
+        salon_id=eff_salon,
         start_range=start_dt,
         end_range=end_dt,
+        tenant_id=eff_tenant,
     )
 
     if status_filter:
@@ -978,8 +994,12 @@ async def create_frontdesk_booking(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(PermissionChecker("appointments.create")),
 ):
+    _, resolved_salon, _ = await resolve_branch_scope_or_raise(
+        current_user, salon_id=payload.salon_id, allow_consolidated_owner=False
+    )
+    target_salon_id = resolved_salon or payload.salon_id
     appt = await appointment_service.create_frontdesk_appointment(
-        salon_id=payload.salon_id,
+        salon_id=target_salon_id,
         customer_id=payload.customer_id,
         start_datetime=payload.start_datetime,
         services=[item.model_dump() for item in payload.services],
@@ -1085,9 +1105,14 @@ async def create_quick_appointment(
         
     end_dt = start_dt + timedelta(minutes=30)
     
+    _, resolved_salon, _ = await resolve_branch_scope_or_raise(
+        current_user, salon_id=payload.salon_id, allow_consolidated_owner=False
+    )
+    target_salon_id = resolved_salon or payload.salon_id
+
     appt = Appointment(
         tenant_id=effective_tenant,
-        salon_id=payload.salon_id,
+        salon_id=target_salon_id,
         customer_id=str(customer.id),
         customer_name=payload.customer_name.strip(),
         customer_phone=phone,
@@ -1137,7 +1162,10 @@ async def create_quick_appointment(
 
 @router.get("/today", dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def get_today_appointments(
-    salon_id: str = Query(..., description="Salon Branch ID"),
+    salon_id: Optional[str] = Query(default=None, description="Salon Branch ID"),
+    salon_id_camel: Optional[str] = Query(default=None, alias="salonId", description="Salon Branch ID alias"),
+    branch_id: Optional[str] = Query(default=None),
+    branch_id_camel: Optional[str] = Query(default=None, alias="branchId"),
     search: Optional[str] = Query(default=None, description="Search by name, phone or date"),
     date: Optional[str] = Query(default=None, description="Client local date in YYYY-MM-DD"),
     current_user: User = Depends(get_current_user),
@@ -1146,7 +1174,21 @@ async def get_today_appointments(
     Returns today's active appointments and summary metrics for the salon dashboard register.
     """
     from datetime import timezone
-    effective_tenant = _effective_tenant_id(current_user)
+    req_salon = (
+        salon_id if isinstance(salon_id, str) and salon_id.strip()
+        else (salon_id_camel if isinstance(salon_id_camel, str) and salon_id_camel.strip() else None)
+    )
+    req_branch = (
+        branch_id if isinstance(branch_id, str) and branch_id.strip()
+        else (branch_id_camel if isinstance(branch_id_camel, str) and branch_id_camel.strip() else None)
+    )
+    eff_tenant, eff_salon, _ = await resolve_branch_scope_or_raise(
+        current_user,
+        salon_id=req_salon,
+        branch_id=req_branch,
+        allow_consolidated_owner=True,
+    )
+    effective_tenant = eff_tenant or _effective_tenant_id(current_user)
     
     if date:
         try:
@@ -1170,7 +1212,6 @@ async def get_today_appointments(
     legacy_utc_end = datetime.combine(parsed_date, datetime.max.time()).replace(tzinfo=timezone.utc)
     
     base_query: dict = {
-        "salon_id": salon_id,
         "is_deleted": False,
         "$or": [
             {"appointment_date": today_str},
@@ -1188,6 +1229,8 @@ async def get_today_appointments(
             }
         ]
     }
+    if eff_salon:
+        base_query["salon_id"] = eff_salon
     if effective_tenant:
         base_query["tenant_id"] = effective_tenant
         
@@ -1352,11 +1395,14 @@ async def update_frontdesk_booking(
                     detail="You do not have permission to edit bills from another salon"
                 )
 
-        if user_role == ROLE_SALON_MANAGER and user_branch_str and appt_salon_str:
+        if user_role != ROLE_SUPER_ADMIN and user_branch_str and user_branch_str != user_tenant and appt_salon_str:
             if appt_salon_str != user_branch_str:
                 raise PermissionDeniedException(
                     detail="You do not have permission to edit bills from another branch"
                 )
+        await resolve_branch_scope_or_raise(
+            current_user, salon_id=payload.salon_id, allow_consolidated_owner=False
+        )
 
     prev_total = float(existing_appt.total_price or 0.0)
     prev_payment_status = existing_appt.payment_status
@@ -1391,6 +1437,7 @@ async def update_frontdesk_booking(
         notes=payload.notes,
         booking_source=payload.booking_source,
         payments=[p.model_dump() for p in payload.payments] if payload.payments is not None else None,
+        idempotency_key=payload.idempotency_key,
     )
 
     # If updated by a Manager, generate audit record and role-targeted notification (Manager role only)
@@ -1557,7 +1604,10 @@ async def update_frontdesk_booking(
 
 @router.get("/list", dependencies=[Depends(require_feature_unlocked("billing"))])
 async def list_appointments(
-    salon_id: str = Query(..., description="Salon branch ID"),
+    salon_id: Optional[str] = Query(default=None, description="Salon branch ID"),
+    salon_id_camel: Optional[str] = Query(default=None, alias="salonId", description="Salon branch ID alias"),
+    branch_id: Optional[str] = Query(default=None, description="Optional branch override"),
+    branch_id_camel: Optional[str] = Query(default=None, alias="branchId", description="Optional branch override alias"),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     search: Optional[str] = Query(default=None, description="Search by client name or phone"),
@@ -1579,12 +1629,26 @@ async def list_appointments(
     current_user: User = Depends(PermissionChecker("appointments.view")),
 ):
     """
-    Paginated appointment list for a salon with search, filter, and sort support.
+    Paginated appointment list for a salon/branch with search, filter, and sort support.
 
     Each appointment is expanded into staff-wise representation rows
     (services + products grouped by assigned staff) before pagination so
     page boundaries never split a staff group incorrectly.
     """
+    req_salon = (
+        salon_id if isinstance(salon_id, str) and salon_id.strip()
+        else (salon_id_camel if isinstance(salon_id_camel, str) and salon_id_camel.strip() else None)
+    )
+    req_branch = (
+        branch_id if isinstance(branch_id, str) and branch_id.strip()
+        else (branch_id_camel if isinstance(branch_id_camel, str) and branch_id_camel.strip() else None)
+    )
+    eff_tenant, eff_salon, _ = await resolve_branch_scope_or_raise(
+        current_user,
+        salon_id=req_salon,
+        branch_id=req_branch,
+        allow_consolidated_owner=True,
+    )
     if month is not None or year is not None:
         now_local = datetime.now(KOLKATA_TZ)
         filter_year = year if year is not None else now_local.year
@@ -1602,7 +1666,7 @@ async def list_appointments(
         date_to_aware = make_aware(date_to) if date_to else None
 
     appointments = await appointment_repo.list_filtered(
-        salon_id=salon_id,
+        salon_id=eff_salon,
         search=search,
         status=status_filter,
         payment_status=payment_status,
@@ -1610,6 +1674,7 @@ async def list_appointments(
         sort_order=sort_order,
         date_from=date_from_aware,
         date_to=date_to_aware,
+        tenant_id=eff_tenant,
     )
 
     # Also include billed appointments whose Invoice was finalized/created in this date window
@@ -1623,7 +1688,6 @@ async def list_appointments(
             if date_to_aware:
                 date_bounds["$lt" if (month is not None or year is not None) else "$lte"] = date_to_aware
             inv_window_query: Dict[str, Any] = {
-                "salon_id": salon_id,
                 "is_deleted": False,
                 "appointment_id": {"$ne": None},
                 "status": {"$nin": ["DRAFT", "VOIDED"]},
@@ -1632,7 +1696,9 @@ async def list_appointments(
                     {"finalized_at": None, "created_at": date_bounds},
                 ],
             }
-            active_tenant = tenant_context.get_tenant_id()
+            if eff_salon:
+                inv_window_query["salon_id"] = eff_salon
+            active_tenant = eff_tenant or tenant_context.get_tenant_id()
             if active_tenant and active_tenant != "system":
                 inv_window_query["tenant_id"] = active_tenant
             window_invoices = await Invoice.find(inv_window_query).to_list()
@@ -1649,9 +1715,10 @@ async def list_appointments(
             if missing_oids:
                 extra_query: Dict[str, Any] = {
                     "_id": {"$in": missing_oids},
-                    "salon_id": salon_id,
                     "is_deleted": False,
                 }
+                if eff_salon:
+                    extra_query["salon_id"] = eff_salon
                 if active_tenant and active_tenant != "system":
                     extra_query["tenant_id"] = active_tenant
                 if norm_status_filter:
@@ -1784,8 +1851,12 @@ async def create_booking(
     Creates a new Appointment booking.
     Performs conflict checks and sends live socket updates to the receptionist screen.
     """
+    _, resolved_salon, _ = await resolve_branch_scope_or_raise(
+        current_user, salon_id=payload.salon_id, allow_consolidated_owner=False
+    )
+    target_salon_id = resolved_salon or payload.salon_id
     appt = await appointment_service.create_appointment(
-        salon_id=payload.salon_id,
+        salon_id=target_salon_id,
         customer_id=payload.customer_id,
         staff_id=payload.staff_id,
         start_datetime=payload.start_datetime,
@@ -1845,6 +1916,13 @@ async def update_booking_status(
         from app.auth.permissions import verify_role_has_permission
         verify_role_has_permission(current_user.role, "appointments.cancel")
 
+    existing_appt = await appointment_repo.get(id)
+    assert_resource_branch_access(
+        current_user,
+        getattr(existing_appt, "salon_id", None),
+        getattr(existing_appt, "tenant_id", None),
+    )
+
     appt = await appointment_service.change_status(
         appointment_id=id,
         new_status=payload.status,
@@ -1899,6 +1977,12 @@ async def update_appointment_payment(
     Allowed: PENDING → PARTIALLY_PAID | PAID, and PARTIALLY_PAID → PAID.
     Syncs appointment, bill, and invoice payment fields.
     """
+    existing_appt = await appointment_repo.get(id)
+    assert_resource_branch_access(
+        current_user,
+        getattr(existing_appt, "salon_id", None),
+        getattr(existing_appt, "tenant_id", None),
+    )
     appt = await appointment_service.update_payment_status(
         appointment_id=id,
         payment_status=payload.payment_status,
@@ -1928,24 +2012,34 @@ async def update_appointment_payment(
 
 @router.get("/calendar", response_model=List[AppointmentResponse], dependencies=[Depends(require_feature_unlocked("appointments"))])
 async def get_salon_calendar(
-    salon_id: str,
     start_range: datetime,
     end_range: datetime,
+    salon_id: Optional[str] = Query(default=None),
+    salon_id_camel: Optional[str] = Query(default=None, alias="salonId"),
+    branch_id: Optional[str] = Query(default=None),
+    branch_id_camel: Optional[str] = Query(default=None, alias="branchId"),
     staff_id: Optional[str] = None,
     current_user: User = Depends(PermissionChecker("appointments.view"))
 ) -> List[Appointment]:
     """
     Queries calendar schedules within a specified timeframe.
-    Fully isolated to the logged-in tenant.
+    Fully isolated to the logged-in tenant/branch.
     """
+    eff_tenant, eff_salon, _ = await resolve_branch_scope_or_raise(
+        current_user,
+        salon_id=salon_id or salon_id_camel,
+        branch_id=branch_id or branch_id_camel,
+        allow_consolidated_owner=True,
+    )
     start_dt = make_aware(start_range)
     end_dt = make_aware(end_range)
 
     return await appointment_repo.get_branch_calendar(
-        salon_id=salon_id,
+        salon_id=eff_salon,
         start_range=start_dt,
         end_range=end_dt,
-        staff_id=staff_id
+        staff_id=staff_id,
+        tenant_id=eff_tenant,
     )
 
 
@@ -1979,6 +2073,11 @@ async def get_appointment_by_id(
                 pass
     if not appointment:
         raise ResourceNotFoundException("Appointment not found")
+    assert_resource_branch_access(
+        current_user,
+        getattr(appointment, "salon_id", None),
+        getattr(appointment, "tenant_id", None),
+    )
     return success_response(
         "Appointment retrieved successfully",
         data=await _appointment_response(appointment),

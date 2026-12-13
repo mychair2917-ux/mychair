@@ -35,23 +35,28 @@ class AppointmentRepository(BaseRepository[Appointment]):
 
     async def get_branch_calendar(
         self,
-        salon_id: str,
+        salon_id: Optional[str],
         start_range: datetime,
         end_range: datetime,
-        staff_id: Optional[str] = None
+        staff_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[Appointment]:
         """
-        Fetches calendar items for a salon branch within a specified datetime window.
+        Fetches calendar items for a salon branch (or consolidated tenant when salon_id is None)
+        within a specified datetime window.
         """
-        filters = {
-            "salon_id": salon_id,
+        filters: Dict[str, Any] = {
             "start_datetime": {"$gte": start_range},
             "end_datetime": {"$lte": end_range},
         }
-        
+        if salon_id:
+            filters["salon_id"] = salon_id
+        elif tenant_id and tenant_id != "system":
+            filters["tenant_id"] = tenant_id
+
         if staff_id:
             filters["staff_id"] = staff_id
-            
+
         return await self.list(filters=filters, limit=1000, sort="start_datetime")
 
     async def get_customer_history(self, customer_id: str, limit: int = 50) -> List[Appointment]:
@@ -91,7 +96,7 @@ class AppointmentRepository(BaseRepository[Appointment]):
 
     async def list_filtered(
         self,
-        salon_id: str,
+        salon_id: Optional[str],
         search: Optional[str] = None,
         status: Optional[str] = None,
         payment_status: Optional[str] = None,
@@ -100,6 +105,7 @@ class AppointmentRepository(BaseRepository[Appointment]):
         date_from: Optional[datetime] = None,
         date_to: Optional[datetime] = None,
         limit: int = 5000,
+        tenant_id: Optional[str] = None,
     ) -> List[Appointment]:
         """
         Fetch filtered appointments without pagination.
@@ -107,7 +113,11 @@ class AppointmentRepository(BaseRepository[Appointment]):
         Used by the Appointment List when staff-wise row expansion must happen
         before page slicing.
         """
-        filters: Dict[str, Any] = {"salon_id": salon_id, "is_deleted": False}
+        filters: Dict[str, Any] = {"is_deleted": False}
+        if salon_id:
+            filters["salon_id"] = salon_id
+        elif tenant_id and tenant_id != "system":
+            filters["tenant_id"] = tenant_id
 
         if status:
             filters["status"] = status.upper()

@@ -33,6 +33,7 @@ from app.services.incentive import IncentiveCalculationService, StaffIncentiveCo
 from app.services.payment_summary import (
     accumulate_method_amount,
     finalize_method_bucket,
+    invoice_has_additive_tax,
     matches_payment_method_filter,
     new_method_bucket,
     resolve_payment_breakdown,
@@ -263,15 +264,19 @@ class SalonEarningsService:
                 continue
         if not object_ids:
             return {}
+        # Intentionally include soft-deleted appointments so their orphan invoices are excluded.
         appointments = await Appointment.find(
-            {"_id": {"$in": object_ids}, "is_deleted": False}
+            {"_id": {"$in": object_ids}}
         ).to_list()
         return {str(appointment.id): appointment for appointment in appointments}
 
     def _eligible_invoice(self, invoice: Invoice, appointment: Optional[Appointment]) -> bool:
-        if invoice.status == "VOIDED":
+        if (invoice.status or "").upper() in {"VOIDED", "DRAFT"}:
             return False
-        if appointment and appointment.status == "CANCELLED":
+        if appointment and (
+            getattr(appointment, "is_deleted", False)
+            or (appointment.status or "").upper() == "CANCELLED"
+        ):
             return False
         return True
 
@@ -322,6 +327,7 @@ class SalonEarningsService:
         query: Dict = {
             "tenant_id": tenant_id,
             "is_deleted": False,
+            "status": {"$nin": ["VOIDED", "DRAFT"]},
             "$or": [
                 {"finalized_at": {"$gte": start, "$lt": end}},
                 {"finalized_at": None, "created_at": {"$gte": start, "$lt": end}},
@@ -329,7 +335,10 @@ class SalonEarningsService:
         }
         salon_id = self._resolve_salon_id(actor)
         if salon_id:
-            query["salon_id"] = {"$in": list({salon_id, tenant_id})}
+            if salon_id != tenant_id:
+                query["salon_id"] = salon_id
+            else:
+                query["salon_id"] = {"$in": list({salon_id, tenant_id})}
         return await Invoice.find(query).sort("+created_at").to_list()
 
     def _passes_filters(
@@ -646,6 +655,8 @@ class SalonEarningsService:
             if inv_contributed_collection:
                 collection_tx_count += 1
             invoice_line_refund = 0.0
+            is_realized = bool(summary.is_eligible and summary.net_collection_ratio > 0)
+            has_additive_tax = invoice_has_additive_tax(invoice)
 
             for idx in matching_indices:
                 item = invoice.items[idx]
@@ -654,22 +665,26 @@ class SalonEarningsService:
                 line_gross = line.line_gross if line else round(max(item.unit_price * item.quantity, 0.0), 2)
                 line_discount = line.total_line_discount if line else float(item.discount or 0.0)
                 sales_subtotal = line.sales_subtotal if line else round(max(line_gross - line_discount, 0.0), 2)
-                tax_amount = self._line_tax(sales_subtotal, item.tax_rate)
+                tax_amount = self._line_tax(sales_subtotal, item.tax_rate) if has_additive_tax else 0.0
                 refund_on_sales = line.refund_amount if line else round(sales_subtotal * refund_ratio, 2)
                 net_sales = line.net_collected_sales if line else round(max(sales_subtotal - refund_on_sales, 0.0), 2)
                 tax_after_refund = round(tax_amount * (1.0 - refund_ratio), 2)
                 incentive = line.incentive_amount if line else 0.0
+                invoice_line_refund += refund_on_sales
+
+                if not is_realized:
+                    continue
 
                 inv_agg.line_gross += line_gross
                 inv_agg.line_discount += line_discount
                 inv_agg.line_tax += tax_after_refund
                 inv_agg.line_net += net_sales
                 inv_agg.incentives += incentive
-                invoice_line_refund += refund_on_sales
 
                 if item.staff_name:
                     inv_agg.staff_names.add(item.staff_name)
 
+                qty = max(int(getattr(item, "quantity", 1) or 1), 1)
                 if item.item_type == "SERVICE":
                     inv_agg.service_names.append(item.name)
                     total_service_net += net_sales
@@ -681,7 +696,7 @@ class SalonEarningsService:
                         )
                     agg = service_aggs[key]
                     agg.times += 1
-                    agg.quantity += item.quantity
+                    agg.quantity += qty
                     agg.gross += line_gross
                     agg.discounts += line_discount
                     agg.refunds += refund_on_sales
@@ -701,7 +716,7 @@ class SalonEarningsService:
                         )
                     agg = product_aggs[key]
                     agg.times += 1
-                    agg.quantity += item.quantity
+                    agg.quantity += qty
                     agg.gross += line_gross
                     agg.discounts += line_discount
                     agg.refunds += refund_on_sales
@@ -711,7 +726,7 @@ class SalonEarningsService:
                     if cost_unit is not None and cost_unit > 0:
                         agg.has_product_cost = True
                         agg.buying_price_unit = cost_unit
-                        effective_cost = round(cost_unit * item.quantity * (1.0 - refund_ratio), 2)
+                        effective_cost = round(cost_unit * qty * (1.0 - refund_ratio), 2)
                         agg.product_cost += effective_cost
                         day_aggs[day_key].product_cost += effective_cost
                         total_product_cost_accum += effective_cost
@@ -731,7 +746,7 @@ class SalonEarningsService:
                     staff_aggs[sid] = _StaffAgg(staff_id=sid, staff_name=sname)
                 staff = staff_aggs[sid]
                 if item.item_type == "SERVICE":
-                    staff.services_performed += item.quantity
+                    staff.services_performed += qty
                     staff.service_revenue += net_sales
                 else:
                     staff.product_sales += net_sales
@@ -773,7 +788,7 @@ class SalonEarningsService:
             product_staff_incentives=product_incentives_final,
             total_product_profit=total_product_profit_final,
             net_salon_earnings=net_salon_earnings,
-            invoice_count=len(invoice_aggs),
+            invoice_count=sum(1 for a in invoice_aggs if a.line_net > 0),
             payment_collections=finalize_method_bucket(collection_bucket, collection_tx_count),
         )
 
@@ -798,7 +813,7 @@ class SalonEarningsService:
             ServiceEarningsRow(
                 service_id=agg.item_id,
                 service_name=agg.item_name,
-                times_performed=agg.times,
+                times_performed=agg.quantity,
                 gross_revenue=self._safe_round(agg.gross),
                 discounts=self._safe_round(agg.discounts),
                 net_revenue=self._safe_round(agg.net),

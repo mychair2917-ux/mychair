@@ -211,16 +211,18 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
   const [splitAmounts, setSplitAmounts] = useState<SplitAmountsState>(EMPTY_SPLIT_AMOUNTS);
   const [paymentStatus, setPaymentStatus] = useState('PAID');
   const [paidAmount, setPaidAmount] = useState('');
-  const [totalAmount, setTotalAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [invalidServiceRowIds, setInvalidServiceRowIds] = useState<string[]>([]);
   const [invalidProductRowIds, setInvalidProductRowIds] = useState<string[]>([]);
   const [invalidTipRowIds, setInvalidTipRowIds] = useState<string[]>([]);
-  const prevCalculatedTotalRef = useRef<number | null>(null);
+  const submitIdempotencyKeyRef = useRef<string | null>(null);
+  const submitPayloadHashRef = useRef<string | null>(null);
 
   // Initialize modal state on open or appointment change
   useEffect(() => {
     if (!open || !appointment) return;
+    submitIdempotencyKeyRef.current = null;
+    submitPayloadHashRef.current = null;
 
     try {
       const parsedDate = new Date(appointment.start_datetime);
@@ -344,15 +346,6 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
         : [];
     setTipRows(initialTipRows);
     setInvalidTipRowIds([]);
-
-    const initialCalcTotal =
-      initialServiceRows.reduce((sum, row) => sum + Number(row.price || 0), 0) +
-      initialProductRows.reduce((sum, row) => sum + productLineTotal(row.price, row.quantity), 0) +
-      initialTipRows.reduce((sum, row) => sum + Math.max(0, Number(row.amount || 0)), 0);
-    prevCalculatedTotalRef.current = initialCalcTotal;
-    setTotalAmount(
-      appointment.total_price != null ? String(appointment.total_price) : String(initialCalcTotal)
-    );
   }, [open, appointment]);
 
   // Backfill staff_id when staff options finish loading if any row is missing staff
@@ -430,16 +423,6 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       tipsTotal,
     [productRows, serviceRows, tipsTotal]
   );
-
-  useEffect(() => {
-    if (!open) return;
-    if (prevCalculatedTotalRef.current === null || prevCalculatedTotalRef.current === calculatedTotal) {
-      prevCalculatedTotalRef.current = calculatedTotal;
-      return;
-    }
-    prevCalculatedTotalRef.current = calculatedTotal;
-    setTotalAmount(String(calculatedTotal));
-  }, [open, calculatedTotal]);
 
   const updateServiceRow = (rowId: string, field: keyof ServiceRow, value: string) => {
     setInvalidServiceRowIds((ids) => ids.filter((id) => id !== rowId));
@@ -554,7 +537,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       return;
     }
 
-    const finalTotal = Number(totalAmount || calculatedTotal);
+    const finalTotal = calculatedTotal;
 
     let splitPayload: PaymentBreakdownItem[] | undefined;
     let resolvedPaidAmount = paymentStatus === 'PARTIALLY_PAID' ? Number(paidAmount) : undefined;
@@ -583,7 +566,7 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       }
     }
 
-    const payload = {
+    const basePayload = {
       id: appointment.id,
       salon_id: salonId,
       customer_id: appointment.customer_id,
@@ -617,6 +600,17 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
       total_amount: finalTotal,
       booking_source: appointment.booking_source || 'WALK_IN',
       notes: notes.trim() || undefined,
+    };
+
+    const payloadFingerprint = JSON.stringify(basePayload);
+    if (submitPayloadHashRef.current !== payloadFingerprint || !submitIdempotencyKeyRef.current) {
+      submitPayloadHashRef.current = payloadFingerprint;
+      submitIdempotencyKeyRef.current = crypto.randomUUID();
+    }
+
+    const payload = {
+      ...basePayload,
+      idempotency_key: submitIdempotencyKeyRef.current,
     };
 
     try {
@@ -915,12 +909,13 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
             <Input
               type="number"
               min="0"
+              readOnly
+              className="bg-gray-50 cursor-not-allowed"
               placeholder={String(calculatedTotal)}
-              value={totalAmount}
-              onChange={(event: React.ChangeEvent<HTMLInputElement>) => setTotalAmount(event.target.value)}
+              value={String(calculatedTotal)}
             />
             <p className="mt-1 text-xs text-gray-500">
-              Calculated: ₹{calculatedTotal}
+              Auto-calculated: ₹{calculatedTotal}
               {tipsTotal > 0 ? ` (incl. ₹${tipsTotal} tips)` : ''}
             </p>
           </div>
@@ -940,11 +935,11 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
 
         {paymentMethod === 'SPLIT' && paymentStatus !== 'PENDING' && (
           <SplitPaymentSection
-            billTotal={Number(totalAmount || calculatedTotal)}
+            billTotal={calculatedTotal}
             amounts={splitAmounts}
             onChange={(next) => {
               setSplitAmounts(next);
-              const totalVal = Number(totalAmount || calculatedTotal);
+              const totalVal = calculatedTotal;
               const splitCheck = validateSplitPaymentAllocation(next, totalVal, paymentStatus);
               if (paymentStatus === 'PARTIALLY_PAID') {
                 setPaidAmount(splitCheck.allocatedTotal > 0 ? String(splitCheck.allocatedTotal) : '');

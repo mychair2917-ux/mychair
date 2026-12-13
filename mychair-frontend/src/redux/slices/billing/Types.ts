@@ -416,3 +416,23 @@ export interface PaginatedBulkBatches {
   pages: number;
 }
 
+export interface RefundPaymentPayload {
+  payment_id: string;
+  amount: number;
+  reason?: string;
+  idempotency_key: string;
+}
+
+export interface RefundPaymentRecord {
+  id: string;
+  invoice_id: string;
+  salon_id: string;
+  tenant_id?: string | null;
+  amount: number;
+  refunded_amount: number;
+  refund_reason?: string | null;
+  payment_method: string;
+  status: string;
+  payment_date?: string | null;
+}
+

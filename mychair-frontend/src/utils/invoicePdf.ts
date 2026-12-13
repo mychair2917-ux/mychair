@@ -241,19 +241,21 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
           ...tipRows,
         ]
       : [
-          ...(bill.items || []).map((item) => ({
-            name: item.name,
-            quantity: item.quantity,
-            unit_price: item.unit_price,
-            discount: item.discount,
-            tax_amount: ((item.unit_price * item.quantity - item.discount) * item.tax_rate) / 100,
-            line_total:
-              item.unit_price * item.quantity -
-              item.discount +
-              ((item.unit_price * item.quantity - item.discount) * item.tax_rate) / 100,
-            type: item.item_type === 'SERVICE' ? 'Service' : 'Product',
-            staff_name: item.staff_name,
-          })),
+          ...(bill.items || []).map((item) => {
+            const lineBase = item.unit_price * item.quantity - item.discount;
+            const hasAdditiveTax = Number(bill.tax_amount || 0) > 0.005;
+            const itemTax = hasAdditiveTax ? (lineBase * item.tax_rate) / 100 : 0;
+            return {
+              name: item.name,
+              quantity: item.quantity,
+              unit_price: item.unit_price,
+              discount: item.discount,
+              tax_amount: itemTax,
+              line_total: lineBase + itemTax,
+              type: item.item_type === 'SERVICE' ? 'Service' : 'Product',
+              staff_name: item.staff_name,
+            };
+          }),
           ...tipRows,
         ];
 

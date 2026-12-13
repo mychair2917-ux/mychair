@@ -1222,7 +1222,6 @@ const Appointments: React.FC = () => {
   const [paymentStatus, setPaymentStatus] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
   const [splitAmounts, setSplitAmounts] = useState<SplitAmountsState>(EMPTY_SPLIT_AMOUNTS);
-  const [totalAmount, setTotalAmount] = useState('');
   const [startDateTime, setStartDateTime] = useState(defaultStart);
   const [notes, setNotes] = useState('');
   const [showOosConfirmModal, setShowOosConfirmModal] = useState(false);
@@ -1397,7 +1396,6 @@ const Appointments: React.FC = () => {
       }
 
       setNotes(appt.notes || '');
-      setTotalAmount('');
       setPaidAmount('');
       setPaymentMethod(appt.payment_type || '');
       setSplitAmounts(
@@ -1536,7 +1534,6 @@ const Appointments: React.FC = () => {
     setServiceRows([createRow()]);
     setProductRows([]);
     setTipRows([]);
-    setTotalAmount('');
     setPaidAmount('');
     setPaymentMethod('');
     setSplitAmounts(EMPTY_SPLIT_AMOUNTS);
@@ -1963,7 +1960,7 @@ const Appointments: React.FC = () => {
 
     if (!paymentMethod || !paymentStatus) return false;
 
-    const finalTotal = Number(totalAmount || calculatedTotal);
+    const finalTotal = calculatedTotal;
     if (paymentMethod === 'SPLIT') {
       if (paymentStatus !== 'PENDING') {
         const splitCheck = validateSplitPaymentAllocation(splitAmounts, finalTotal, paymentStatus);
@@ -1992,7 +1989,6 @@ const Appointments: React.FC = () => {
     paymentStatus,
     paidAmount,
     splitAmounts,
-    totalAmount,
     calculatedTotal,
   ]);
 
@@ -2216,7 +2212,7 @@ const Appointments: React.FC = () => {
     setInvalidTipRowIds((ids) => ids.filter((id) => id !== rowId));
   };
 
-  const effectiveTotal = Number(totalAmount || calculatedTotal);
+  const effectiveTotal = calculatedTotal;
   const remainingAmount =
     paymentStatus === 'PARTIALLY_PAID' && paidAmount
       ? Math.max(0, effectiveTotal - Number(paidAmount))
@@ -2234,7 +2230,6 @@ const Appointments: React.FC = () => {
     setServiceRows([createRow()]);
     setProductRows([]);
     setTipRows([]);
-    setTotalAmount('');
     setPaidAmount('');
     setPaymentStatus('');
     setPaymentMethod('');
@@ -2310,7 +2305,7 @@ const Appointments: React.FC = () => {
       return;
     }
 
-    const finalTotal = Number(totalAmount || calculatedTotal);
+    const finalTotal = calculatedTotal;
 
     let splitPayload: PaymentBreakdownItem[] | undefined;
     let resolvedPaidAmount = paymentStatus === 'PARTIALLY_PAID' ? Number(paidAmount) : undefined;
@@ -3294,11 +3289,12 @@ const Appointments: React.FC = () => {
                     <Input
                       type="number"
                       min="0"
+                      readOnly
+                      className="bg-gray-50 cursor-not-allowed"
                       placeholder={String(calculatedTotal)}
-                      value={totalAmount}
-                      onChange={(event) => setTotalAmount(event.target.value)}
+                      value={String(calculatedTotal)}
                     />
-                    <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Calculated: ₹{calculatedTotal}</p>
+                    <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Auto-calculated: ₹{calculatedTotal}</p>
                   </div>
                   {paymentMethod === 'SPLIT' && paymentStatus !== 'PENDING' && (
                     <SplitPaymentSection

@@ -54,6 +54,12 @@ except Exception:
 
     stub_mod.PlanService = _MockPlanService  # type: ignore[attr-defined]
     sys.modules["app.services.plan_service"] = stub_mod
+    import app.services as _app_services_pkg
+    _app_services_pkg.plan_service = stub_mod  # type: ignore[attr-defined]
+else:
+    import app.services as _app_services_pkg
+    if not hasattr(_app_services_pkg, "plan_service") and "app.services.plan_service" in sys.modules:
+        _app_services_pkg.plan_service = sys.modules["app.services.plan_service"]  # type: ignore[attr-defined]
 
 try:
     from app.api.dependencies.feature_lock import require_any_feature_unlocked, require_feature_unlocked
@@ -86,6 +92,8 @@ except TypeError:
 
     sub_mod.SubscriptionService = _MockSubscriptionService  # type: ignore[attr-defined]
     sys.modules["app.services.subscription_service"] = sub_mod
+    import app.services as _app_services_pkg2
+    _app_services_pkg2.subscription_service = sub_mod  # type: ignore[attr-defined]
 
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.rbac import get_merged_permissions

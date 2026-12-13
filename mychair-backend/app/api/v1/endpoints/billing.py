@@ -1,10 +1,15 @@
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from typing import Any, Dict, List, Optional
 from beanie import PydanticObjectId
 from app.api.dependencies.auth import PermissionChecker
 from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.core import tenant_context
+from app.core.branch_scope import (
+    assert_resource_branch_access,
+    is_branch_restricted_user,
+    resolve_branch_scope_or_raise,
+)
 from app.models.user import User
 from app.models.billing import Invoice, Payment
 from app.models.customer import Customer
@@ -36,6 +41,7 @@ from app.services.notifications import notification_service
 from app.services.payment_summary import (
     collected_amount_for_filter,
     fetch_payments_by_invoice_ids,
+    invoice_has_additive_tax,
     matches_payment_method_filter,
     resolve_payment_breakdown,
 )
@@ -77,6 +83,11 @@ def _invoice_to_dict(
         fallback_paid=float(invoice.paid_amount or 0.0),
         payment_status=invoice.payment_status,
     )
+    from app.services.payment_summary import invoice_has_additive_tax
+
+    has_additive_tax = invoice_has_additive_tax(invoice)
+    eff_tax_amount = float(invoice.tax_amount or 0.0) if has_additive_tax else 0.0
+
     return {
         "id": str(invoice.id),
         "invoice_number": invoice.invoice_number,
@@ -97,7 +108,7 @@ def _invoice_to_dict(
         "notes": getattr(invoice, "notes", None),
         "status": invoice.status,
         "subtotal": invoice.subtotal,
-        "tax_amount": invoice.tax_amount,
+        "tax_amount": eff_tax_amount,
         "discount_amount": invoice.discount_amount,
         "tip_amount": tip_amount,
         "total_amount": invoice.total_amount,
@@ -124,7 +135,7 @@ def _invoice_to_dict(
                 "name": item.name,
                 "quantity": item.quantity,
                 "unit_price": item.unit_price,
-                "tax_rate": item.tax_rate,
+                "tax_rate": item.tax_rate if has_additive_tax else 0.0,
                 "discount": item.discount,
                 "staff_id": item.staff_id,
                 "staff_name": item.staff_name,
@@ -153,8 +164,10 @@ def _parse_date_yyyy_mm_dd(value: Optional[str]) -> Optional[datetime]:
 @router.get("/bills")
 @router.get("/history")
 async def list_bills(
-    salon_id: str = Query(..., description="Salon branch ID"),
+    salon_id: Optional[str] = Query(default=None, description="Salon branch ID"),
+    salon_id_camel: Optional[str] = Query(default=None, alias="salonId", description="Salon branch ID alias"),
     branch_id: Optional[str] = Query(default=None, description="Optional branch override"),
+    branch_id_camel: Optional[str] = Query(default=None, alias="branchId", description="Optional branch override alias"),
     appointment_id: Optional[str] = Query(default=None, description="Filter by appointment ID"),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
@@ -178,15 +191,31 @@ async def list_bills(
     search: Optional[str] = Query(default=None),
     current_user: User = Depends(PermissionChecker("billing.view")),
 ):
-    """Returns paginated bills (invoices) for a salon, latest first, with month-wise filtering."""
-    effective_salon_id = branch_id if isinstance(branch_id, str) and branch_id else salon_id
-    query: Dict[str, Any] = {
-        "salon_id": effective_salon_id,
-        "is_deleted": False,
-    }
-    effective_tenant = tenant_context.get_tenant_id()
-    if effective_tenant and effective_tenant != "system":
+    """Returns paginated bills (invoices) for a salon/branch with branch-enforced authorization."""
+    req_salon = (
+        salon_id if isinstance(salon_id, str) and salon_id.strip()
+        else (salon_id_camel if isinstance(salon_id_camel, str) and salon_id_camel.strip() else None)
+    )
+    req_branch = (
+        branch_id if isinstance(branch_id, str) and branch_id.strip()
+        else (branch_id_camel if isinstance(branch_id_camel, str) and branch_id_camel.strip() else None)
+    )
+    scope_tenant, effective_salon_id, tz_scope_id = await resolve_branch_scope_or_raise(
+        current_user,
+        salon_id=req_salon,
+        branch_id=req_branch,
+        allow_consolidated_owner=True,
+    )
+    query: Dict[str, Any] = {"is_deleted": False}
+    if effective_salon_id:
+        query["salon_id"] = effective_salon_id
+    ctx_tenant = tenant_context.get_tenant_id()
+    effective_tenant = scope_tenant or (
+        ctx_tenant if isinstance(ctx_tenant, str) and ctx_tenant and ctx_tenant != "system" else None
+    )
+    if effective_tenant:
         query["tenant_id"] = effective_tenant
+    tz_target_id = tz_scope_id or effective_salon_id or effective_tenant or ""
 
     if isinstance(appointment_id, str) and appointment_id.strip():
         query["appointment_id"] = appointment_id.strip()
@@ -250,24 +279,29 @@ async def list_bills(
         start_dt = _parse_date_yyyy_mm_dd(start_date_str)
         end_dt = _parse_date_yyyy_mm_dd(end_date_str)
         if start_dt or end_dt:
+            from app.services.payment_summary import resolve_salon_timezone
+
+            salon_tz = await resolve_salon_timezone(tz_target_id)
             query["created_at"] = {}
             if start_dt:
                 query["created_at"]["$gte"] = datetime.combine(
-                    start_dt.date(), time.min, tzinfo=timezone.utc
+                    start_dt.date(), time.min, tzinfo=salon_tz
                 )
             if end_dt:
-                query["created_at"]["$lte"] = datetime.combine(
-                    end_dt.date(), time.max, tzinfo=timezone.utc
-                )
+                end_exclusive = datetime.combine(
+                    end_dt.date(), time.min, tzinfo=salon_tz
+                ) + timedelta(days=1)
+                query["created_at"]["$lt"] = end_exclusive
             if (
                 query["created_at"].get("$gte")
-                and query["created_at"].get("$lte")
-                and query["created_at"]["$gte"] > query["created_at"]["$lte"]
+                and query["created_at"].get("$lt")
+                and query["created_at"]["$gte"] >= query["created_at"]["$lt"]
             ):
-                query["created_at"]["$gte"], query["created_at"]["$lte"] = (
-                    query["created_at"]["$lte"],
-                    query["created_at"]["$gte"],
-                )
+                s_date = start_dt.date() if start_dt else None
+                e_date = end_dt.date() if end_dt else None
+                if s_date and e_date and s_date > e_date:
+                    query["created_at"]["$gte"] = datetime.combine(e_date, time.min, tzinfo=salon_tz)
+                    query["created_at"]["$lt"] = datetime.combine(s_date, time.min, tzinfo=salon_tz) + timedelta(days=1)
 
     if search_str and search_str.strip():
         term = search_str.strip()
@@ -308,14 +342,22 @@ async def list_bills(
             if matches_payment_method_filter(payment_info, payment_method_filter):
                 matched_pairs.append((inv, inv_payments, payment_info))
 
+        include_inactive_in_totals = isinstance(bill_status, str) and bool(bill_status.strip())
+        eligible_pairs = [
+            (inv, inv_pmts, payment_info)
+            for inv, inv_pmts, payment_info in matched_pairs
+            if include_inactive_in_totals or (getattr(inv, "status", "") or "").upper() not in {"VOIDED", "DRAFT"}
+        ]
         total = len(matched_pairs)
-        for inv, _, payment_info in matched_pairs:
+        total_bills_in_totals = len(eligible_pairs)
+        for inv, _, payment_info in eligible_pairs:
             total_amount = round(total_amount + float(inv.total_amount or 0.0), 2)
             total_paid = round(
                 total_paid + collected_amount_for_filter(payment_info, payment_method_filter), 2
             )
             total_pending = round(total_pending + float(inv.remaining_amount or 0.0), 2)
-            total_tax = round(total_tax + float(inv.tax_amount or 0.0), 2)
+            inv_eff_tax = float(inv.tax_amount or 0.0) if invoice_has_additive_tax(inv) else 0.0
+            total_tax = round(total_tax + inv_eff_tax, 2)
             total_discount = round(total_discount + float(inv.discount_amount or 0.0), 2)
             total_tips = round(total_tips + float(getattr(inv, "tip_amount", 0.0) or 0.0), 2)
 
@@ -328,17 +370,64 @@ async def list_bills(
         }
     else:
         total = await Invoice.find(query).count()
+        total_bills_in_totals = total
+        include_inactive_in_totals = isinstance(bill_status, str) and bool(bill_status.strip())
+        totals_query = (
+            query
+            if include_inactive_in_totals
+            else {**query, "status": {"$nin": ["VOIDED", "DRAFT"]}}
+        )
         if total > 0:
             try:
+                effective_tax_expr = {
+                    "$cond": [
+                        {
+                            "$and": [
+                                {"$gt": [{"$ifNull": ["$tax_amount", 0]}, 0.005]},
+                                {
+                                    "$gt": [
+                                        {
+                                            "$abs": {
+                                                "$subtract": [
+                                                    {"$ifNull": ["$total_amount", 0]},
+                                                    {
+                                                        "$add": [
+                                                            {
+                                                                "$max": [
+                                                                    {
+                                                                        "$subtract": [
+                                                                            {"$ifNull": ["$subtotal", 0]},
+                                                                            {"$ifNull": ["$discount_amount", 0]},
+                                                                        ]
+                                                                    },
+                                                                    0,
+                                                                ]
+                                                            },
+                                                            {"$ifNull": ["$tip_amount", 0]},
+                                                        ]
+                                                    },
+                                                ]
+                                            }
+                                        },
+                                        0.01,
+                                    ]
+                                },
+                            ]
+                        },
+                        {"$ifNull": ["$tax_amount", 0]},
+                        0,
+                    ]
+                }
                 pipeline = [
-                    {"$match": query},
+                    {"$match": totals_query},
                     {
                         "$group": {
                             "_id": None,
+                            "total_bills": {"$sum": 1},
                             "total_amount": {"$sum": "$total_amount"},
                             "total_paid": {"$sum": "$paid_amount"},
                             "total_pending": {"$sum": "$remaining_amount"},
-                            "total_tax": {"$sum": "$tax_amount"},
+                            "total_tax": {"$sum": effective_tax_expr},
                             "total_discount": {"$sum": "$discount_amount"},
                             "total_tips": {"$sum": {"$ifNull": ["$tip_amount", 0]}},
                         }
@@ -347,6 +436,8 @@ async def list_bills(
                 agg_result = await Invoice.aggregate(pipeline).to_list()
                 if agg_result:
                     agg_data = agg_result[0]
+                    if agg_data.get("total_bills") is not None:
+                        total_bills_in_totals = int(agg_data["total_bills"])
                     total_amount = round(float(agg_data.get("total_amount") or 0.0), 2)
                     total_paid = round(float(agg_data.get("total_paid") or 0.0), 2)
                     total_pending = round(float(agg_data.get("total_pending") or 0.0), 2)
@@ -354,7 +445,8 @@ async def list_bills(
                     total_discount = round(float(agg_data.get("total_discount") or 0.0), 2)
                     total_tips = round(float(agg_data.get("total_tips") or 0.0), 2)
             except Exception:
-                fallback_invoices = await invoices_query.to_list()
+                fallback_invoices = await Invoice.find(totals_query).to_list()
+                total_bills_in_totals = len(fallback_invoices)
                 total_amount = round(
                     sum(float(getattr(inv, "total_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
                 )
@@ -365,7 +457,13 @@ async def list_bills(
                     sum(float(getattr(inv, "remaining_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
                 )
                 total_tax = round(
-                    sum(float(getattr(inv, "tax_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
+                    sum(
+                        float(getattr(inv, "tax_amount", 0.0) or 0.0)
+                        if invoice_has_additive_tax(inv)
+                        else 0.0
+                        for inv in fallback_invoices
+                    ),
+                    2,
                 )
                 total_discount = round(
                     sum(float(getattr(inv, "discount_amount", 0.0) or 0.0) for inv in fallback_invoices), 2
@@ -398,7 +496,7 @@ async def list_bills(
             "limit": limit_num,
             "pages": pages,
             "totals": {
-                "total_bills": total,
+                "total_bills": total_bills_in_totals,
                 "total_amount": total_amount,
                 "total_paid": total_paid,
                 "total_pending": total_pending,
@@ -430,6 +528,7 @@ async def get_bill_detail(
     invoice = await Invoice.find_one(invoice_query)
     if not invoice:
         raise ResourceNotFoundException("Invoice not found")
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
 
     invoice_data = _invoice_to_dict(invoice)
     invoice_data["whatsapp_status"] = await whatsapp_service.latest_status_for_invoice(str(invoice.id))
@@ -565,14 +664,22 @@ async def get_bill_detail(
                 }
             )
 
+    from app.services.payment_summary import invoice_has_additive_tax
+
+    has_additive_tax = invoice_has_additive_tax(invoice)
+    if not has_additive_tax and float(invoice_data.get("tax_amount") or 0.0) > 0:
+        invoice_data["tax_amount"] = 0.0
+
     tax_buckets: Dict[str, float] = {}
     services: List[Dict[str, Any]] = []
     products: List[Dict[str, Any]] = []
     for item in invoice.items:
         taxable = (item.unit_price * item.quantity) - item.discount
-        item_tax = round(taxable * (item.tax_rate / 100.0), 2)
-        tax_key = f"{item.tax_rate:.2f}%"
-        tax_buckets[tax_key] = round(tax_buckets.get(tax_key, 0.0) + item_tax, 2)
+        item_tax = round(taxable * (item.tax_rate / 100.0), 2) if has_additive_tax else 0.0
+        eff_tax_rate = item.tax_rate if has_additive_tax else 0.0
+        if has_additive_tax:
+            tax_key = f"{item.tax_rate:.2f}%"
+            tax_buckets[tax_key] = round(tax_buckets.get(tax_key, 0.0) + item_tax, 2)
 
         item_payload = {
             "item_id": item.item_id,
@@ -580,7 +687,7 @@ async def get_bill_detail(
             "quantity": item.quantity,
             "unit_price": item.unit_price,
             "discount": item.discount,
-            "tax_rate": item.tax_rate,
+            "tax_rate": eff_tax_rate,
             "tax_amount": item_tax,
             "staff_id": item.staff_id,
             "staff_name": item.staff_name,
@@ -650,8 +757,11 @@ async def create_draft_invoice(
     current_user: User = Depends(PermissionChecker("billing.create"))
 ) -> Invoice:
     """Creates a fresh billing Invoice in DRAFT status, allowing subsequent modifications."""
+    _, resolved_salon, _ = await resolve_branch_scope_or_raise(
+        current_user, salon_id=payload.salon_id, allow_consolidated_owner=False
+    )
     return await billing_service.create_draft_invoice(
-        salon_id=payload.salon_id,
+        salon_id=resolved_salon or payload.salon_id,
         customer_id=payload.customer_id,
         appointment_id=payload.appointment_id,
         items_payload=[item.model_dump() for item in payload.items],
@@ -741,6 +851,8 @@ async def finalize_invoice(
     current_user: User = Depends(PermissionChecker("billing.create"))
 ) -> Invoice:
     """Finalizes invoice details, making prices, line items, and totals immutable."""
+    invoice = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, invoice.salon_id, getattr(invoice, "tenant_id", None))
     return await billing_service.finalize_invoice(invoice_id=id)
 
 
@@ -755,6 +867,8 @@ async def record_invoice_payment(
     Automatically closes invoice to PAID state on full settlement and prevents
     duplicate payment notifications on idempotent retries.
     """
+    target_inv = await billing_service.invoice_repo.get(id)
+    _assert_salon_scope(current_user, target_inv.salon_id, getattr(target_inv, "tenant_id", None))
     recorded_payments, invoice, was_replayed = await billing_service.record_payment_detailed(
         invoice_id=id,
         amount=payload.amount,
@@ -825,10 +939,13 @@ async def process_refund(
     current_user: User = Depends(PermissionChecker("billing.refund"))
 ) -> Payment:
     """Processes full or partial transaction refunds, balancing outstanding invoice aggregates."""
+    payment = await billing_service.payment_repo.get(id)
+    _assert_salon_scope(current_user, payment.salon_id, getattr(payment, "tenant_id", None))
     return await billing_service.record_refund(
         payment_id=id,
         amount=payload.amount,
-        reason=payload.reason
+        reason=payload.reason,
+        idempotency_key=payload.idempotency_key,
     )
 
 
@@ -844,8 +961,10 @@ async def _resolve_tips_tenant_scope(
         if not resolved or resolved == "system":
             raise HTTPException(status_code=400, detail="salon_id is required")
         return resolved
-    user_tenant = str(getattr(current_user, "tenant_id", "") or "").strip()
+    restricted, user_tenant, user_branch = is_branch_restricted_user(current_user)
     cleaned_salon = (salon_id or "").strip()
+    if restricted and cleaned_salon and cleaned_salon != user_branch and cleaned_salon != user_tenant:
+        raise PermissionDeniedException(detail="Cross-branch access is not allowed")
     if cleaned_salon and user_tenant and cleaned_salon != user_tenant:
         branch_ok = False
         try:
@@ -869,16 +988,7 @@ def _assert_salon_scope(
     resource_salon_id: Optional[str],
     resource_tenant_id: Optional[str],
 ) -> None:
-    norm_role = normalize_role(current_user.role)
-    if norm_role == ROLE_SUPER_ADMIN:
-        return
-    user_tenant = str(getattr(current_user, "tenant_id", "") or "").strip()
-    res_tenant = (resource_tenant_id or "").strip()
-    res_salon = (resource_salon_id or "").strip()
-    if user_tenant and res_tenant and res_tenant != "system" and res_tenant != user_tenant:
-        raise PermissionDeniedException(detail="Cross-salon access is not allowed")
-    if user_tenant and not res_tenant and res_salon and res_salon != user_tenant:
-        raise PermissionDeniedException(detail="Cross-salon access is not allowed")
+    assert_resource_branch_access(current_user, resource_salon_id, resource_tenant_id)
 
 
 def _assert_can_payout_tips(current_user: User) -> None:

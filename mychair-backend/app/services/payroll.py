@@ -241,7 +241,7 @@ class PayrollService:
             {
                 "tenant_id": salon_id,
                 "is_deleted": False,
-                "status": {"$ne": "VOIDED"},
+                "status": {"$nin": ["VOIDED", "DRAFT"]},
                 "$or": [
                     {"finalized_at": {"$gte": start, "$lt": end}},
                     {"finalized_at": None, "created_at": {"$gte": start, "$lt": end}},
@@ -252,7 +252,7 @@ class PayrollService:
         appointment_ids = [invoice.appointment_id for invoice in invoices if invoice.appointment_id]
         cancelled_ids = set()
         if appointment_ids:
-            cancelled_appointments = await Appointment.find(
+            appts = await Appointment.find(
                 {
                     "_id": {
                         "$in": [
@@ -261,11 +261,14 @@ class PayrollService:
                             if app_id
                         ]
                     },
-                    "status": "CANCELLED",
-                    "is_deleted": False,
                 }
             ).to_list()
-            cancelled_ids = {str(appointment.id) for appointment in cancelled_appointments}
+            cancelled_ids = {
+                str(appointment.id)
+                for appointment in appts
+                if getattr(appointment, "is_deleted", False)
+                or (getattr(appointment, "status", "") or "").upper() == "CANCELLED"
+            }
 
         payments = await Payment.find(
             {
@@ -815,3 +818,103 @@ class PayrollService:
             "limit": limit,
             "pages": pages,
         }
+
+    async def recalculate_unpaid_payroll_for_period(
+        self,
+        tenant_id: str,
+        month: int,
+        year: int,
+    ) -> int:
+        """
+        Refresh unpaid Payroll snapshots for (tenant_id, month, year) from the latest
+        persisted bills without modifying historical PAID payroll records.
+        """
+        if not tenant_id or tenant_id == "system":
+            return 0
+        try:
+            unpaid_rows = await Payroll.find(
+                {
+                    "tenant_id": tenant_id,
+                    "month": month,
+                    "year": year,
+                    "is_deleted": False,
+                    "payment_status": {"$ne": PAYMENT_STATUS_PAID},
+                }
+            ).to_list()
+        except Exception:
+            return 0
+
+        if not unpaid_rows:
+            return 0
+
+        sales, eligible_count, cancelled_count = await self._sales_by_staff(tenant_id, month, year)
+        updated = 0
+        now_dt = now_utc()
+        for row in unpaid_rows:
+            emp_sales = sales.get(row.employee_id, {"service": 0.0, "product": 0.0})
+            svc_sales = round(float(emp_sales.get("service", 0.0) or 0.0), 2)
+            prod_sales = round(float(emp_sales.get("product", 0.0) or 0.0), 2)
+            svc_pct = float(row.service_incentive_percent or 0.0)
+            prod_pct = float(row.product_incentive_percent or 0.0)
+            svc_inc = round(svc_sales * svc_pct / 100.0, 2)
+            prod_inc = round(prod_sales * prod_pct / 100.0, 2)
+            base = float(row.base_salary or 0.0)
+            mgr_inc = float(getattr(row, "manager_incentive", 0.0) or 0.0)
+            bonus = float(getattr(row, "bonus", 0.0) or 0.0)
+            deduction = float(getattr(row, "deduction", 0.0) or 0.0)
+            gross_salary = round(max(base + svc_inc + prod_inc + mgr_inc + bonus - deduction, 0.0), 2)
+
+            if (
+                abs(float(row.service_sales_total or 0.0) - svc_sales) <= 0.005
+                and abs(float(row.product_sales_total or 0.0) - prod_sales) <= 0.005
+                and abs(float(row.service_incentive or 0.0) - svc_inc) <= 0.005
+                and abs(float(row.product_incentive or 0.0) - prod_inc) <= 0.005
+                and abs(float(row.final_salary or 0.0) - gross_salary) <= 0.005
+            ):
+                continue
+
+            row.service_sales_total = svc_sales
+            row.product_sales_total = prod_sales
+            row.service_incentive = svc_inc
+            row.product_incentive = prod_inc
+            row.final_salary = gross_salary
+            calc_log = dict(row.calculation_log or {})
+            calc_log.update(
+                {
+                    "service_sales_total": svc_sales,
+                    "product_sales_total": prod_sales,
+                    "service_incentive": svc_inc,
+                    "product_incentive": prod_inc,
+                    "gross_salary": gross_salary,
+                    "eligible_invoices_count": eligible_count,
+                    "cancelled_appointments_excluded": cancelled_count,
+                    "reconciled_at": now_dt.isoformat(),
+                }
+            )
+            row.calculation_log = calc_log
+            row.updated_at = now_dt
+            await row.save()
+            updated += 1
+        return updated
+
+    async def recalculate_unpaid_payroll_for_invoice(self, invoice: Any) -> int:
+        """Recalculate unpaid payroll for an edited/cancelled/refunded invoice's ledger month."""
+        if not invoice:
+            return 0
+        tenant_id = getattr(invoice, "tenant_id", None) or getattr(invoice, "salon_id", None)
+        if not tenant_id or tenant_id == "system":
+            return 0
+        raw_dt = getattr(invoice, "finalized_at", None) or getattr(invoice, "created_at", None)
+        if not raw_dt:
+            return 0
+        try:
+            from app.services.payment_summary import resolve_salon_timezone
+            from app.utils.timezone import make_aware
+
+            salon_tz = await resolve_salon_timezone(str(tenant_id))
+            local_dt = make_aware(raw_dt).astimezone(salon_tz)
+            return await self.recalculate_unpaid_payroll_for_period(
+                str(tenant_id), local_dt.month, local_dt.year
+            )
+        except Exception:
+            return 0

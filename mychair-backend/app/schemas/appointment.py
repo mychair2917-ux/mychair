@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 from app.schemas.billing import PaymentSplitInput, merge_split_payments, quantize_currency
 from app.schemas.tip import TipEntryInput, TipLineResponse
@@ -313,7 +313,7 @@ class AppointmentResponse(BaseModel):
     id: str
     salon_id: str
     customer_id: str
-    staff_id: str
+    staff_id: Optional[str] = None
     start_datetime: datetime
     end_datetime: datetime
     total_price: float
@@ -327,3 +327,8 @@ class AppointmentResponse(BaseModel):
     payment_type: Optional[str] = None
     payment_status: str = "PENDING"
     paid_amount: float = 0.0
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def coerce_id_to_str(cls, v: Any) -> str:
+        return str(v) if v is not None else ""

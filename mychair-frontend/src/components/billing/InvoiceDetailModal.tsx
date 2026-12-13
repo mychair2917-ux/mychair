@@ -72,7 +72,9 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
         ]
       : fallbackItems.map((item) => {
           const base = Number(item.unit_price || 0) * Number(item.quantity || 1) - Number(item.discount || 0);
-          const tax = (base * Number(item.tax_rate || 0)) / 100;
+          // POS prices are tax-inclusive; only add per-item tax when invoice carries additive tax_amount.
+          const hasAdditiveTax = Number(detail.tax_amount || 0) > 0.005;
+          const tax = hasAdditiveTax ? (base * Number(item.tax_rate || 0)) / 100 : 0;
           return {
             type: item.item_type === 'SERVICE' ? 'Service' : 'Product',
             name: item.name,

@@ -1459,6 +1459,16 @@ class AppointmentService:
         except Exception:
             pass
 
+        # When running inside a MongoDB replica-set transaction, BillingService skips
+        # payroll recalculation until commit; run it once here post-commit.
+        if invoice is not None and used_session:
+            try:
+                from app.services.payroll import PayrollService
+
+                await PayrollService().recalculate_unpaid_payroll_for_invoice(invoice)
+            except Exception:
+                pass
+
         return appointment
 
     async def update_frontdesk_appointment(
@@ -1477,6 +1487,71 @@ class AppointmentService:
         booking_source: str = "WALK_IN",
         tips: Optional[List[dict]] = None,
         payments: Optional[List[dict]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Appointment:
+        idem_lock = None
+        if idempotency_key:
+            idem_lock, existing_edit = await acquire_idempotency_lock(
+                scope_key=f"appt_edit:{appointment_id}:{idempotency_key}",
+                operation="update_frontdesk_appointment",
+                salon_id=salon_id,
+            )
+            if existing_edit is not None:
+                replayed = await self.appointment_repo.get(appointment_id)
+                if replayed:
+                    return replayed
+
+        mutex_lock = None
+        try:
+            mutex_lock, _ = await acquire_idempotency_lock(
+                scope_key=f"appt_edit_mutex:{appointment_id}",
+                operation="update_frontdesk_appointment_mutex",
+                salon_id=salon_id,
+                wait_seconds=2.0,
+            )
+            return await self._update_frontdesk_appointment_locked(
+                appointment_id=appointment_id,
+                salon_id=salon_id,
+                customer_id=customer_id,
+                start_datetime=start_datetime,
+                services=services,
+                products=products,
+                payment_type=payment_type,
+                payment_status=payment_status,
+                paid_amount=paid_amount,
+                total_amount=total_amount,
+                notes=notes,
+                booking_source=booking_source,
+                tips=tips,
+                payments=payments,
+                idempotency_key=idempotency_key,
+                idem_lock=idem_lock,
+            )
+        except Exception:
+            await release_idempotency_lock(idem_lock)
+            raise
+        finally:
+            await release_idempotency_lock(mutex_lock)
+
+    async def _update_frontdesk_appointment_locked(
+        self,
+        *,
+        appointment_id: str,
+        salon_id: str,
+        customer_id: str,
+        start_datetime: datetime,
+        services: List[dict],
+        products: List[dict],
+        payment_type: str,
+        payment_status: str,
+        paid_amount: Optional[float],
+        total_amount: Optional[float] = None,
+        notes: Optional[str] = None,
+        booking_source: str = "WALK_IN",
+        tips: Optional[List[dict]] = None,
+        payments: Optional[List[dict]] = None,
+        idempotency_key: Optional[str] = None,
+        idem_lock: Any = None,
     ) -> Appointment:
         appointment = await self.appointment_repo.get(appointment_id)
         if not appointment:
@@ -1484,8 +1559,15 @@ class AppointmentService:
 
         start_dt = make_aware(start_datetime)
         existing_status = (appointment.status or "").upper()
-        if existing_status == "CANCELLED":
+        if existing_status == "CANCELLED" or getattr(appointment, "is_deleted", False):
             raise ImmutableResourceException("Cancelled appointments cannot be edited")
+
+        try:
+            existing_inv_chk = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
+            if existing_inv_chk and (getattr(existing_inv_chk, "status", "") or "").upper() == "VOIDED":
+                raise ImmutableResourceException("Voided invoices cannot be edited")
+        except CollectionWasNotInitialized:
+            existing_inv_chk = None
 
         effective_salon_id = (getattr(appointment, "salon_id", None) or salon_id or "").strip() or salon_id
 
@@ -1603,6 +1685,18 @@ class AppointmentService:
                 staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
                 if not staff:
                     raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found")
+                if getattr(staff, "user_id", None):
+                    try:
+                        linked = await User.find_one(
+                            User.id == PydanticObjectId(staff.user_id),
+                            User.is_deleted == False,
+                        )
+                        if linked:
+                            staff_name = user_display_name(linked)
+                    except Exception:
+                        staff_name = None
+                if not staff_name:
+                    staff_name = getattr(staff, "name", None)
 
             duration_minutes = svc.duration_minutes if svc else 30
             tax_rate = svc.tax_rate if svc else 0.0
@@ -1716,6 +1810,18 @@ class AppointmentService:
                 staff = await Staff.find_one(Staff.id == staff_obj_id, Staff.is_deleted == False)
                 if not staff:
                     raise ResourceNotFoundException(f"Staff ID '{item['staff_id']}' not found")
+                if getattr(staff, "user_id", None):
+                    try:
+                        linked = await User.find_one(
+                            User.id == PydanticObjectId(staff.user_id),
+                            User.is_deleted == False,
+                        )
+                        if linked:
+                            staff_name = user_display_name(linked)
+                    except Exception:
+                        staff_name = None
+                if not staff_name:
+                    staff_name = getattr(staff, "name", None)
 
             product_name = product.name if product else custom_product_name or "Custom Product"
             if brand_id and not brand_name:
@@ -1799,7 +1905,9 @@ class AppointmentService:
             )
         )
 
+        prev_customer_id = str(getattr(appointment, "customer_id", "") or "").strip()
         prev_total = float(getattr(appointment, "total_price", 0.0) or 0.0)
+        prev_tip_amount = float(getattr(appointment, "tip_amount", 0.0) or 0.0)
         prev_paid = float(getattr(appointment, "paid_amount", 0.0) or 0.0)
         prev_payment_status = (getattr(appointment, "payment_status", None) or "PENDING").upper()
         prev_payment_type = (getattr(appointment, "payment_type", None) or "").upper()
@@ -1938,7 +2046,13 @@ class AppointmentService:
         customer_name_str = customer.full_name.strip() if customer.full_name else ""
         customer_phone_str = customer.phone or ""
 
+        prev_non_tip_total = round(max(prev_total - prev_tip_amount, 0.0), 2)
+        new_non_tip_total = float(
+            applied_lines_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        )
+
         deferred_edit_alerts: List[Dict[str, Any]] = []
+        updated_invoice = None
         async with optional_mongo_transaction() as session:
             sk = {"session": session} if session is not None else {}
             await appointment.save(**sk)
@@ -2028,6 +2142,7 @@ class AppointmentService:
                     tips=validated_tips,
                     payments=normalized_payments,
                     bill_id=str(updated_bill.id) if updated_bill else None,
+                    idempotency_key=idempotency_key,
                     session=session,
                     deferred_alerts=deferred_edit_alerts,
                     defer_whatsapp=True,
@@ -2041,12 +2156,56 @@ class AppointmentService:
             except CollectionWasNotInitialized:
                 pass
 
+            await complete_idempotency_lock(
+                idem_lock,
+                resource_id=str(appointment.id),
+                result_ids=[str(appointment.id)],
+                session=session,
+            )
+
         if deferred_edit_alerts:
             await self.inventory_service.dispatch_deferred_alerts(deferred_edit_alerts)
 
+        # Reconcile customer spend/rewards & unpaid payroll after edit commits
+        try:
+            from app.services.reward import RewardService
+
+            eff_tenant = str(getattr(appointment, "tenant_id", None) or getattr(customer, "tenant_id", None) or effective_salon_id).strip()
+            inv_id_for_reward = str(updated_invoice.id) if updated_invoice and getattr(updated_invoice, "id", None) else str(appointment.id)
+            effective_old_spend = (
+                await self.billing_service._remaining_non_tip_spend(updated_invoice)
+                if updated_invoice and prev_customer_id and prev_customer_id != customer_id and abs(new_non_tip_total - prev_non_tip_total) <= 0.005
+                else prev_non_tip_total
+            )
+            if prev_customer_id and prev_customer_id != customer_id:
+                await RewardService().reassign_invoice_customer(
+                    old_customer_id=prev_customer_id,
+                    new_customer_id=customer_id,
+                    invoice_id=inv_id_for_reward,
+                    old_bill_amount=effective_old_spend,
+                    new_bill_amount=new_non_tip_total,
+                    tenant_id=eff_tenant,
+                )
+            elif abs(new_non_tip_total - prev_non_tip_total) > 0.005:
+                await RewardService().reconcile_invoice_edit(
+                    customer_id=customer_id,
+                    invoice_id=inv_id_for_reward,
+                    old_bill_amount=prev_non_tip_total,
+                    new_bill_amount=new_non_tip_total,
+                    tenant_id=eff_tenant,
+                )
+        except Exception:
+            pass
+
+        if updated_invoice is not None:
+            try:
+                from app.services.payroll import PayrollService
+
+                await PayrollService().recalculate_unpaid_payroll_for_invoice(updated_invoice)
+            except Exception:
+                pass
+
         return appointment
-
-
 
     async def change_status(self, appointment_id: str, new_status: str, reason: Optional[str] = None) -> Appointment:
         """Changes the status of an appointment with audited tracking."""
@@ -2072,10 +2231,23 @@ class AppointmentService:
                 except Exception:
                     pass
             try:
-                invoice = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
-                if invoice:
+                invoices = await Invoice.find(
+                    {"appointment_id": str(appointment.id), "is_deleted": False}
+                ).to_list()
+            except Exception:
+                inv_single = await self.appointment_repo.get_appointment_invoice(str(appointment.id))
+                invoices = [inv_single] if inv_single else []
+
+            for invoice in invoices:
+                try:
                     if invoice.status != "VOIDED":
                         invoice.status = "VOIDED"
+                        if reason:
+                            invoice.notes = (
+                                f"{invoice.notes} | Cancelled: {reason}".strip(" |")
+                                if invoice.notes
+                                else f"Cancelled: {reason}"
+                            )
                         await invoice.save()
                     await tip_service.reconcile_invoice_tip_collections(
                         invoice=invoice,
@@ -2083,8 +2255,43 @@ class AppointmentService:
                         actor_id=user_id,
                         reason=reason or "Appointment cancelled",
                     )
+                except Exception:
+                    pass
+
+            try:
+                bill = await Bill.find_one(
+                    {"appointment_id": str(appointment.id), "is_deleted": False}
+                )
+                if bill:
+                    bill.payment_status = "VOIDED"
+                    if reason:
+                        bill.notes = (
+                            f"{bill.notes} | Cancelled: {reason}".strip(" |")
+                            if bill.notes
+                            else f"Cancelled: {reason}"
+                        )
+                    await bill.save()
             except Exception:
                 pass
+
+            for invoice in invoices:
+                try:
+                    from app.services.reward import RewardService
+                    from app.services.payroll import PayrollService
+
+                    old_spend = await self.billing_service._remaining_non_tip_spend(invoice)
+                    eff_tenant = getattr(invoice, "tenant_id", None) or appointment.tenant_id or appointment.salon_id
+                    await RewardService().reconcile_invoice_edit(
+                        customer_id=str(appointment.customer_id),
+                        invoice_id=str(invoice.id),
+                        old_bill_amount=old_spend,
+                        new_bill_amount=0.0,
+                        tenant_id=str(eff_tenant),
+                        is_cancelled=True,
+                    )
+                    await PayrollService().recalculate_unpaid_payroll_for_invoice(invoice)
+                except Exception:
+                    pass
 
         return appointment
 
@@ -2432,6 +2639,13 @@ class AppointmentService:
                     result_ids=created_payment_ids,
                     session=session,
                 )
+            if invoice:
+                try:
+                    from app.services.payroll import PayrollService
+
+                    await PayrollService().recalculate_unpaid_payroll_for_invoice(invoice)
+                except Exception:
+                    pass
             return appointment
         except Exception:
             await release_idempotency_lock(idem_lock)

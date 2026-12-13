@@ -373,15 +373,40 @@ def _finalize_bucket(bucket: Dict[str, float], tx_count: int) -> PaymentMethodTo
     return finalize_method_bucket(bucket, tx_count)
 
 
+def invoice_has_additive_tax(invoice: Any) -> bool:
+    """
+    MyChair Frontdesk POS service/product prices are tax-inclusive
+    (effective total == (subtotal - discount_amount) + tip_amount).
+    Draft/manual/bulk tax-exclusive invoices add tax on top of line subtotals.
+    Returns True only when persisted tax_amount is positive AND total_amount
+    reflects additive tax rather than a tax-inclusive POS total.
+    """
+    tax_amt = float(getattr(invoice, "tax_amount", 0.0) or 0.0)
+    if tax_amt <= 0.005:
+        return False
+    subtotal = float(getattr(invoice, "subtotal", 0.0) or 0.0)
+    discount = float(getattr(invoice, "discount_amount", 0.0) or 0.0)
+    tips = float(getattr(invoice, "tip_amount", 0.0) or 0.0)
+    total = float(getattr(invoice, "total_amount", 0.0) or 0.0)
+    pre_tax_total = round(max(subtotal - discount, 0.0) + tips, 2)
+    if abs(total - pre_tax_total) <= 0.01:
+        return False
+    return True
+
+
 async def compute_salon_payment_summary(
     tenant_id: str,
     *,
+    salon_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> DashboardPaymentSummary:
     """
     Compute today's and current calendar month's Cash, UPI, Other, and Total
-    collections for one salon tenant from actual payment transaction records.
+    collections for one salon tenant (or one specific branch when salon_id != tenant_id)
+    from actual payment transaction records.
     """
+    branch_filter = str(salon_id or "").strip()
+    is_branch_scoped = bool(branch_filter and branch_filter != tenant_id)
     salon_tz = await resolve_salon_timezone(tenant_id)
     now_utc_dt = make_aware(now) if now else now_utc()
     now_local = now_utc_dt.astimezone(salon_tz)
@@ -403,16 +428,21 @@ async def compute_salon_payment_summary(
     month_utc_end = month_local_end.astimezone(timezone.utc)
 
     # Query payments within current local calendar month (includes today).
+    payment_scope_clause: Dict[str, Any] = (
+        {"tenant_id": tenant_id, "salon_id": branch_filter}
+        if is_branch_scoped
+        else {
+            "$or": [
+                {"tenant_id": tenant_id},
+                {"tenant_id": None, "salon_id": tenant_id},
+            ]
+        }
+    )
     month_payments = await Payment.find(
         {
             "is_deleted": False,
             "$and": [
-                {
-                    "$or": [
-                        {"tenant_id": tenant_id},
-                        {"tenant_id": None, "salon_id": tenant_id},
-                    ]
-                },
+                payment_scope_clause,
                 {
                     "$or": [
                         {"payment_date": {"$gte": month_utc_start, "$lt": month_utc_end}},
@@ -426,16 +456,23 @@ async def compute_salon_payment_summary(
         }
     ).to_list()
 
-    # Load all non-voided invoices for the month so we can validate payments and
+    # Load all eligible non-voided, non-draft invoices for the month so we can validate payments and
     # optionally fall back only for legacy invoices that lack Payment documents.
-    month_invoices = await Invoice.find(
-        {
-            "tenant_id": tenant_id,
-            "is_deleted": False,
-            "status": {"$ne": "VOIDED"},
-            "created_at": {"$gte": month_utc_start, "$lt": month_utc_end},
-        }
-    ).to_list()
+    invoice_query: Dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "is_deleted": False,
+        "status": {"$nin": ["VOIDED", "DRAFT"]},
+        "$or": [
+            {"finalized_at": {"$gte": month_utc_start, "$lt": month_utc_end}},
+            {
+                "finalized_at": None,
+                "created_at": {"$gte": month_utc_start, "$lt": month_utc_end},
+            },
+        ],
+    }
+    if is_branch_scoped:
+        invoice_query["salon_id"] = branch_filter
+    month_invoices = await Invoice.find(invoice_query).to_list()
 
     invoice_map: Dict[str, Invoice] = {str(inv.id): inv for inv in month_invoices if getattr(inv, "id", None)}
 
@@ -492,10 +529,12 @@ async def compute_salon_payment_summary(
         if inv is not None:
             if getattr(inv, "is_deleted", False):
                 continue
-            if (getattr(inv, "status", "") or "").strip().upper() == "VOIDED":
+            if (getattr(inv, "status", "") or "").strip().upper() in {"VOIDED", "DRAFT"}:
                 continue
             inv_tenant = getattr(inv, "tenant_id", None)
             if inv_tenant and inv_tenant != tenant_id:
+                continue
+            if is_branch_scoped and getattr(inv, "salon_id", None) and str(inv.salon_id) != branch_filter:
                 continue
             if getattr(inv, "appointment_id", None):
                 appt = appointment_map.get(str(inv.appointment_id))
@@ -504,6 +543,8 @@ async def compute_salon_payment_summary(
                     or (getattr(appt, "status", "") or "").strip().upper() == "CANCELLED"
                 ):
                     continue
+        elif is_branch_scoped and getattr(payment, "salon_id", None) != branch_filter:
+            continue
 
         net = payment_net_amount(payment)
         if net <= 0:

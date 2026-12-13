@@ -629,7 +629,7 @@ const BillsSection: React.FC<{
   const handlePrint = async (billId: string) => {
     setPrintingBillId(billId);
     try {
-      const res = await fetchBillDetail(billId).unwrap();
+      const res = await fetchBillDetail(billId, false).unwrap();
       if (res?.data) {
         downloadInvoicePDF(res.data);
       } else {
@@ -645,7 +645,7 @@ const BillsSection: React.FC<{
   const handleViewInvoice = async (billId: string) => {
     setViewingBillId(billId);
     try {
-      const res = await fetchBillDetail(billId).unwrap();
+      const res = await fetchBillDetail(billId, false).unwrap();
       if (res?.data) {
         setViewingInvoiceDetail(res.data);
       } else {

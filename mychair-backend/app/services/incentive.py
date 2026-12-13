@@ -85,7 +85,7 @@ class IncentiveCalculationService:
         paid_amount: float,
         appointment_status: Optional[str] = None,
     ) -> bool:
-        if (invoice_status or "").upper() == "VOIDED":
+        if (invoice_status or "").upper() in {"VOIDED", "DRAFT"}:
             return False
         if appointment_status and appointment_status.upper() == "CANCELLED":
             return False

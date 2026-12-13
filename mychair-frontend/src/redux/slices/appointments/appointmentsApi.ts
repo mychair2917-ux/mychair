@@ -42,7 +42,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body,
       }),
-      invalidatesTags: ['Appointments', 'Dashboard', 'MyEarnings', 'Bills'],
+      invalidatesTags: ['Appointments', 'Dashboard', 'MyEarnings', 'Bills', 'Payroll', 'PayrollHistory'],
     }),
     getTodayAppointments: builder.query<ApiResponse<AppointmentListItem[]>, TodayAppointmentsParams>({
       query: (params) => ({
@@ -87,7 +87,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.GET,
         params: salon_id ? { salon_id } : undefined,
       }),
-      providesTags: (_result, _error, { id }) => [{ type: 'Appointments', id }],
+      providesTags: (_result, _error, { id }) => ['Appointments', { type: 'Appointments', id }],
     }),
     getAppointmentSalonServices: builder.query<
       ApiResponse<AppointmentServiceOption[]>,
@@ -134,6 +134,8 @@ export const appointmentsApi = baseApi.injectEndpoints({
         'Customers',
         'Tips',
         'MyEarnings',
+        'Payroll',
+        'PayrollHistory',
       ],
     }),
     updateFrontDeskAppointment: builder.mutation<
@@ -155,6 +157,8 @@ export const appointmentsApi = baseApi.injectEndpoints({
         'Customers',
         'Tips',
         'MyEarnings',
+        'Payroll',
+        'PayrollHistory',
       ],
     }),
     updateAppointmentPayment: builder.mutation<
@@ -176,6 +180,8 @@ export const appointmentsApi = baseApi.injectEndpoints({
         'Customers',
         'Tips',
         'MyEarnings',
+        'Payroll',
+        'PayrollHistory',
       ],
     }),
     listAppointments: builder.query<ApiResponse<PaginatedAppointmentData>, AppointmentListParams>({
@@ -221,7 +227,7 @@ export const appointmentsApi = baseApi.injectEndpoints({
         url: `/api/v1/appointments/${id}`,
         method: HTTP_METHODS.DELETE,
       }),
-      invalidatesTags: ['Appointments', 'Dashboard', 'MyEarnings', 'Bills'],
+      invalidatesTags: ['Appointments', 'Dashboard', 'MyEarnings', 'Bills', 'Payroll', 'PayrollHistory'],
     }),
     getAppointmentDetail: builder.query<ApiResponse<AppointmentListItem>, string>({
       query: (id) => ({

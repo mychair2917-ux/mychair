@@ -977,6 +977,8 @@ class AttendanceService:
                     filters["branch_id"] = branch_id
                 elif actor.branch_id:
                     filters["branch_id"] = actor.branch_id
+            elif branch_id and branch_id != resolved_salon:
+                filters["branch_id"] = branch_id
         elif role == ROLE_SUPER_ADMIN:
             if salon_id:
                 filters["tenant_id"] = salon_id
@@ -1010,6 +1012,8 @@ class AttendanceService:
                     staff_query["branch_id"] = branch_id
                 elif actor.branch_id:
                     staff_query["branch_id"] = actor.branch_id
+            elif branch_id and branch_id != filters.get("tenant_id"):
+                staff_query["branch_id"] = branch_id
             branch_staff = await User.find(staff_query).to_list()
             staff_ids.extend(str(user.id) for user in branch_staff)
         elif role == ROLE_EMPLOYEE:

@@ -154,7 +154,19 @@ class BillService:
             )
             for t in (tips or [])
         ]
+        inclusive_pos_total = round(max(subtotal - discount_amount, 0.0) + tip_amount, 2)
         computed_total = total_amount if total_amount > 0 else round(subtotal - discount_amount + tax_amount + tip_amount, 2)
+        if (
+            tax_amount > 0
+            and total_amount > 0
+            and abs(float(total_amount) - inclusive_pos_total) <= 0.01
+            and abs(round(subtotal - discount_amount + tax_amount + tip_amount, 2) - inclusive_pos_total) > 0.01
+        ):
+            tax_amount = 0.0
+            for itm in items:
+                itm.tax_rate = 0.0
+                itm.tax_amount = 0.0
+                itm.line_total = round((itm.unit_price * itm.quantity) - itm.discount, 2)
 
         # Resolve paid/remaining amounts based on payment status
         if payment_status == "PAID":
@@ -340,11 +352,24 @@ class BillService:
             if tips is not None
             else float(getattr(bill, "tip_amount", 0.0) or 0.0)
         )
+        inclusive_pos_total = round(max(subtotal - discount_amount, 0.0) + effective_tip_amount, 2)
         computed_total = (
             float(total_amount)
             if total_amount is not None and float(total_amount) >= 0
             else round(subtotal - discount_amount + tax_amount + effective_tip_amount, 2)
         )
+        if (
+            tax_amount > 0
+            and total_amount is not None
+            and float(total_amount) >= 0
+            and abs(computed_total - inclusive_pos_total) <= 0.01
+            and abs(round(subtotal - discount_amount + tax_amount + effective_tip_amount, 2) - inclusive_pos_total) > 0.01
+        ):
+            tax_amount = 0.0
+            for itm in items:
+                itm.tax_rate = 0.0
+                itm.tax_amount = 0.0
+                itm.line_total = round((itm.unit_price * itm.quantity) - itm.discount, 2)
 
         if payment_status == "PAID":
             effective_paid = computed_total

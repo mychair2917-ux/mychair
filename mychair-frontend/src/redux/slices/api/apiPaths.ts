@@ -88,6 +88,7 @@ export const API_PATHS = {
     BILLS: '/billing/bills',
     HISTORY: '/billing/history',
     BILL_DETAIL: (id: string) => `/billing/bills/${id}`,
+    PAYMENT_REFUND: (paymentId: string) => `/billing/payments/${paymentId}/refund`,
     BULK_TEMPLATE_SERVICE: '/billing/bulk-upload/templates/service',
     BULK_TEMPLATE_PRODUCT: '/billing/bulk-upload/templates/product',
     BULK_VALIDATE: '/billing/bulk-upload/validate',

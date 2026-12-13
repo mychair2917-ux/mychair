@@ -36,6 +36,67 @@ class BillingService:
         self.payment_repo = PaymentRepository()
         self.inventory_service = InventoryService()
 
+    async def _recalculate_unpaid_payroll_safe(self, invoice: Any) -> None:
+        try:
+            from app.services.payroll import PayrollService
+
+            await PayrollService().recalculate_unpaid_payroll_for_invoice(invoice)
+        except Exception:
+            pass
+
+    async def _reconcile_customer_rewards_safe(
+        self,
+        *,
+        customer_id: Optional[str],
+        invoice_id: str,
+        old_bill_amount: float,
+        new_bill_amount: float,
+        tenant_id: Optional[str],
+        is_cancelled: bool = False,
+    ) -> None:
+        if not customer_id or not tenant_id or tenant_id == "system":
+            return
+        try:
+            from app.services.reward import RewardService
+
+            await RewardService().reconcile_invoice_edit(
+                customer_id=str(customer_id),
+                invoice_id=invoice_id,
+                old_bill_amount=old_bill_amount,
+                new_bill_amount=new_bill_amount,
+                tenant_id=str(tenant_id),
+                is_cancelled=is_cancelled,
+            )
+        except Exception:
+            pass
+
+    async def _remaining_non_tip_spend(
+        self, invoice: Invoice, session: Any = None
+    ) -> float:
+        """
+        Compute the net customer spend (excluding tips) still active on an invoice
+        after accounting for any prior payment refunds.
+        """
+        inv_total = max(float(getattr(invoice, "total_amount", 0.0) or 0.0), 0.0)
+        inv_tips = max(float(getattr(invoice, "tip_amount", 0.0) or 0.0), 0.0)
+        inv_non_tip = round(max(inv_total - inv_tips, 0.0), 2)
+        if inv_non_tip <= 0.005 or inv_total <= 0.005 or not getattr(invoice, "id", None):
+            return inv_non_tip
+        try:
+            sk: Dict[str, Any] = {"session": session} if session is not None else {}
+            pmts = await Payment.find(
+                {"invoice_id": str(invoice.id), "is_deleted": False},
+                **sk,
+            ).to_list()
+            total_refunded = round(
+                sum(max(float(getattr(p, "refunded_amount", 0.0) or 0.0), 0.0) for p in pmts),
+                2,
+            )
+            refund_ratio = min(max(total_refunded / inv_total, 0.0), 1.0)
+            return round(max(inv_non_tip * (1.0 - refund_ratio), 0.0), 2)
+        except Exception:
+            return inv_non_tip
+
     async def _generate_invoice_number(self, salon_id: str, session: Any = None) -> str:
         """Generates a unique invoice number per salon: INV-{SALON_SHORT}-{SEQ:04d}."""
         sk: Dict[str, Any] = {"session": session} if session is not None else {}
@@ -406,7 +467,19 @@ class BillingService:
             for t in (tips or [])
         ]
         computed_total = round((subtotal - discount_amount) + tax_amount + tip_amount, 2)
+        inclusive_pos_total = round(max(subtotal - discount_amount, 0.0) + tip_amount, 2)
         effective_total = float(total_amount) if total_amount is not None else computed_total
+        # POS prices are tax-inclusive when caller supplies total == (subtotal - discount + tip).
+        # Zero additive tax fields so subtotal - discount + tax + tip == total_amount cleanly.
+        if (
+            tax_amount > 0
+            and total_amount is not None
+            and abs(effective_total - inclusive_pos_total) <= 0.01
+            and abs(computed_total - inclusive_pos_total) > 0.01
+        ):
+            tax_amount = 0.0
+            for itm in invoice_items:
+                itm.tax_rate = 0.0
         effective_paid = float(paid_amount) if paid_amount is not None else effective_total
         remaining = max(0.0, effective_total - effective_paid)
 
@@ -584,6 +657,9 @@ class BillingService:
                 send_whatsapp=send_whatsapp,
                 send_bill_pdf=send_bill_pdf,
             )
+
+        if session is None:
+            await self._recalculate_unpaid_payroll_safe(invoice)
 
         return invoice
 
@@ -791,18 +867,47 @@ class BillingService:
             invoice.notes = f"{invoice.notes} | Cancelled: {reason}".strip(" |") if invoice.notes else f"Cancelled: {reason}"
         await invoice.save()
 
+        appt_was_cancelled = False
         if invoice.appointment_id:
             try:
                 from app.models.appointment import Appointment
+                from app.models.bill import Bill
                 from beanie import PydanticObjectId
                 appt = await Appointment.find_one(
                     {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
                 )
-                if appt and (appt.status or "").upper() != "CANCELLED":
-                    appt.add_status("CANCELLED", changed_by=actor_id or tenant_context.get_user_id(), reason=reason)
-                    await appt.save()
+                if appt:
+                    appt_was_cancelled = (appt.status or "").upper() == "CANCELLED"
+                    if not appt_was_cancelled:
+                        appt.add_status("CANCELLED", changed_by=actor_id or tenant_context.get_user_id(), reason=reason)
+                        await appt.save()
+                bill = await Bill.find_one(
+                    {"appointment_id": invoice.appointment_id, "is_deleted": False}
+                )
+                if bill:
+                    bill.payment_status = "VOIDED"
+                    if reason:
+                        bill.notes = f"{bill.notes} | Cancelled: {reason}".strip(" |") if bill.notes else f"Cancelled: {reason}"
+                    await bill.save()
             except Exception:
                 pass
+
+        if not appt_was_cancelled:
+            for item in (invoice.items or []):
+                if getattr(item, "item_type", "") != "PRODUCT" or not getattr(item, "item_id", None):
+                    continue
+                qty = max(int(getattr(item, "quantity", 1) or 1), 1)
+                try:
+                    await self.inventory_service.restore_sold_product(
+                        salon_id=invoice.salon_id,
+                        product_id=item.item_id,
+                        brand_id=getattr(item, "brand_id", None),
+                        quantity=qty,
+                        reference_id=str(invoice.id),
+                        notes=f"Stock restored from cancelled invoice {invoice.id}",
+                    )
+                except Exception:
+                    pass
 
         try:
             await tip_service.reconcile_invoice_tip_collections(
@@ -813,6 +918,17 @@ class BillingService:
             )
         except CollectionWasNotInitialized:
             pass
+
+        old_spend = await self._remaining_non_tip_spend(invoice)
+        await self._reconcile_customer_rewards_safe(
+            customer_id=invoice.customer_id,
+            invoice_id=str(invoice.id),
+            old_bill_amount=old_spend,
+            new_bill_amount=0.0,
+            tenant_id=getattr(invoice, "tenant_id", None) or invoice.salon_id,
+            is_cancelled=True,
+        )
+        await self._recalculate_unpaid_payroll_safe(invoice)
 
         return invoice
 
@@ -844,10 +960,78 @@ class BillingService:
         except CollectionWasNotInitialized:
             pass
 
+        was_draft_or_voided = (invoice.status or "").upper() in {"DRAFT", "VOIDED"}
         invoice.is_deleted = True
         invoice.deleted_at = now_utc()
         invoice.status = "VOIDED"
         await invoice.save()
+
+        try:
+            pmts = await Payment.find({"invoice_id": str(invoice.id), "is_deleted": False}).to_list()
+            for pmt in pmts:
+                pmt.is_deleted = True
+                await pmt.save()
+        except Exception:
+            pass
+
+        if invoice.appointment_id:
+            try:
+                from app.models.appointment import Appointment
+                from app.models.bill import Bill
+                from beanie import PydanticObjectId
+
+                bill = await Bill.find_one({"appointment_id": invoice.appointment_id, "is_deleted": False})
+                if bill:
+                    bill.is_deleted = True
+                    bill.deleted_at = now_utc()
+                    await bill.save()
+
+                other_active = await Invoice.find_one(
+                    {
+                        "appointment_id": invoice.appointment_id,
+                        "is_deleted": False,
+                        "status": {"$ne": "VOIDED"},
+                    }
+                )
+                if not other_active:
+                    appt = await Appointment.find_one(
+                        {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False}
+                    )
+                    if appt:
+                        if not was_draft_or_voided and (appt.status or "").upper() != "CANCELLED":
+                            for item in (invoice.items or []):
+                                if getattr(item, "item_type", "") != "PRODUCT" or not getattr(item, "item_id", None):
+                                    continue
+                                qty = max(int(getattr(item, "quantity", 1) or 1), 1)
+                                try:
+                                    await self.inventory_service.restore_sold_product(
+                                        salon_id=invoice.salon_id,
+                                        product_id=item.item_id,
+                                        brand_id=getattr(item, "brand_id", None),
+                                        quantity=qty,
+                                        reference_id=str(invoice.id),
+                                        notes=f"Stock restored from deleted invoice {invoice.id}",
+                                    )
+                                except Exception:
+                                    pass
+                        appt.add_status("CANCELLED", changed_by=actor_id or tenant_context.get_user_id(), reason="Invoice deleted")
+                        appt.is_deleted = True
+                        appt.deleted_at = now_utc()
+                        await appt.save()
+            except Exception:
+                pass
+
+        if not was_draft_or_voided:
+            old_spend = await self._remaining_non_tip_spend(invoice)
+            await self._reconcile_customer_rewards_safe(
+                customer_id=invoice.customer_id,
+                invoice_id=str(invoice.id),
+                old_bill_amount=old_spend,
+                new_bill_amount=0.0,
+                tenant_id=getattr(invoice, "tenant_id", None) or invoice.salon_id,
+                is_cancelled=True,
+            )
+            await self._recalculate_unpaid_payroll_safe(invoice)
         return invoice
 
     async def finalize_invoice(self, invoice_id: str) -> Invoice:
@@ -884,6 +1068,7 @@ class BillingService:
             send_whatsapp=True,
             send_bill_pdf=False,
         )
+        await self._recalculate_unpaid_payroll_safe(invoice)
 
         return invoice
 
@@ -1276,124 +1461,189 @@ class BillingService:
                     result_ids=[str(p.id) for p in created_payments],
                     session=session,
                 )
+            # Recalculate unpaid payroll only AFTER payment transaction commits cleanly
+            # (never alters PAID payroll snapshots).
+            await self._recalculate_unpaid_payroll_safe(invoice)
             return created_payments, invoice, False
         except Exception:
             await release_idempotency_lock(idem_lock)
             raise
 
-    async def record_refund(self, payment_id: str, amount: float, reason: Optional[str] = None) -> Payment:
+    async def record_refund(
+        self,
+        payment_id: str,
+        amount: float,
+        reason: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Payment:
         """
         Processes a full or partial refund for a recorded payment atomically.
         Updates billing states, outstanding balances, and surviving payment method metadata.
         """
-        async with optional_mongo_transaction() as session:
-            sk: Dict[str, Any] = {"session": session} if session is not None else {}
-            payment = await self.payment_repo.get(payment_id, session=session)
-            if payment.status != "SUCCESSFUL":
-                raise ImmutableResourceException("Can only refund successful payments.")
+        idem_lock = None
+        if idempotency_key:
+            pre_pmt = await self.payment_repo.get(payment_id)
 
-            max_refundable = round(float(payment.amount or 0.0) - float(payment.refunded_amount or 0.0), 2)
-            if amount > max_refundable + 0.005:
-                raise ImmutableResourceException(f"Cannot refund ${amount}. Maximum refundable remaining is ${max_refundable:.2f}")
-            refund_amt = round(min(float(amount), max_refundable), 2)
+            async def _recover_refund() -> Optional[tuple[Optional[str], List[str]]]:
+                return None
 
-            invoice = await self.invoice_repo.get(payment.invoice_id, session=session)
-
-            # Update payment refund statistics (historical payment records remain preserved)
-            payment.refunded_amount = round(float(payment.refunded_amount or 0.0) + refund_amt, 2)
-            payment.refund_reason = reason
-            if payment.refunded_amount >= payment.amount - 0.01:
-                payment.status = "REFUNDED"
-            await payment.save(**sk)
-
-            # Update invoice statistics
-            invoice.paid_amount = round(max(float(invoice.paid_amount or 0.0) - refund_amt, 0.0), 2)
-            invoice.remaining_amount = round(max(float(invoice.total_amount or 0.0) - invoice.paid_amount, 0.0), 2)
-            if invoice.paid_amount <= 0.01:
-                invoice.payment_status = "PENDING"
-            elif invoice.paid_amount < invoice.total_amount - 0.01:
-                invoice.payment_status = "PARTIALLY_PAID"
-            if invoice.status == "PAID" and invoice.paid_amount < invoice.total_amount:
-                invoice.status = "FINALIZED"
-
-            from app.services.payment_summary import resolve_payment_breakdown
-
-            all_inv_payments = await Payment.find(
-                {"invoice_id": str(invoice.id), "is_deleted": False},
-                **sk,
-            ).to_list()
-            resolved_info = resolve_payment_breakdown(
-                all_inv_payments,
-                fallback_method=invoice.payment_method,
-                fallback_paid=float(invoice.paid_amount or 0.0),
-                payment_status=invoice.payment_status,
+            idem_lock, existing_lock = await acquire_idempotency_lock(
+                scope_key=f"refund:{payment_id}:{idempotency_key}",
+                operation="record_refund",
+                salon_id=getattr(pre_pmt, "salon_id", None) or tenant_context.get_tenant_id(),
+                tenant_id=getattr(pre_pmt, "tenant_id", None) or tenant_context.get_tenant_id(),
+                recover_committed=_recover_refund,
             )
-            new_breakdown_models = [
-                PaymentBreakdownItem(method=b["method"], amount=b["amount"])
-                for b in resolved_info["payment_breakdown"]
-            ]
-            remaining_methods = [
-                str(b.method).strip().upper()
-                for b in new_breakdown_models
-                if float(b.amount or 0.0) > 0.01
-            ]
-            if len(remaining_methods) > 1:
-                normalized_method = "SPLIT"
-            elif len(remaining_methods) == 1:
-                normalized_method = remaining_methods[0]
-            else:
-                normalized_method = invoice.payment_method
+            if existing_lock is not None:
+                if existing_lock.status != "COMPLETED":
+                    raise IdempotencyConflictException()
+                return await self.payment_repo.get(payment_id)
 
-            invoice.payment_method = normalized_method
-            invoice.payment_breakdown = new_breakdown_models
-            await invoice.save(**sk)
+        try:
+            async with optional_mongo_transaction() as session:
+                sk: Dict[str, Any] = {"session": session} if session is not None else {}
+                payment = await self.payment_repo.get(payment_id, session=session)
+                if payment.status != "SUCCESSFUL":
+                    raise ImmutableResourceException("Can only refund successful payments.")
 
-            if invoice.appointment_id:
-                from app.models.appointment import Appointment
-                from app.models.bill import Bill
-                from beanie import PydanticObjectId
+                max_refundable = round(float(payment.amount or 0.0) - float(payment.refunded_amount or 0.0), 2)
+                if amount > max_refundable + 0.005:
+                    raise ImmutableResourceException(f"Cannot refund ${amount}. Maximum refundable remaining is ${max_refundable:.2f}")
+                refund_amt = round(min(float(amount), max_refundable), 2)
+
+                invoice = await self.invoice_repo.get(payment.invoice_id, session=session)
+
+                # Update payment refund statistics (historical payment records remain preserved)
+                payment.refunded_amount = round(float(payment.refunded_amount or 0.0) + refund_amt, 2)
+                payment.refund_reason = reason
+                if payment.refunded_amount >= payment.amount - 0.01:
+                    payment.status = "REFUNDED"
+                await payment.save(**sk)
+
+                # Update invoice statistics
+                invoice.paid_amount = round(max(float(invoice.paid_amount or 0.0) - refund_amt, 0.0), 2)
+                invoice.remaining_amount = round(max(float(invoice.total_amount or 0.0) - invoice.paid_amount, 0.0), 2)
+                if invoice.paid_amount <= 0.01:
+                    invoice.payment_status = "PENDING"
+                elif invoice.paid_amount < invoice.total_amount - 0.01:
+                    invoice.payment_status = "PARTIALLY_PAID"
+                if invoice.status == "PAID" and invoice.paid_amount < invoice.total_amount:
+                    invoice.status = "FINALIZED"
+
+                from app.services.payment_summary import resolve_payment_breakdown
+
+                all_inv_payments = await Payment.find(
+                    {"invoice_id": str(invoice.id), "is_deleted": False},
+                    **sk,
+                ).to_list()
+                inv_total_amt = max(float(invoice.total_amount or 0.0), 0.0)
+                inv_tip_amt = max(float(getattr(invoice, "tip_amount", 0.0) or 0.0), 0.0)
+                inv_non_tip_amt = round(max(inv_total_amt - inv_tip_amt, 0.0), 2)
+                total_refunded_now = round(
+                    sum(max(float(getattr(p, "refunded_amount", 0.0) or 0.0), 0.0) for p in all_inv_payments),
+                    2,
+                )
+                inv_refund_ratio = min(max(total_refunded_now / inv_total_amt, 0.0), 1.0) if inv_total_amt > 0 else 0.0
+                remaining_non_tip_spend = round(max(inv_non_tip_amt * (1.0 - inv_refund_ratio), 0.0), 2)
+                resolved_info = resolve_payment_breakdown(
+                    all_inv_payments,
+                    fallback_method=invoice.payment_method,
+                    fallback_paid=float(invoice.paid_amount or 0.0),
+                    payment_status=invoice.payment_status,
+                )
+                new_breakdown_models = [
+                    PaymentBreakdownItem(method=b["method"], amount=b["amount"])
+                    for b in resolved_info["payment_breakdown"]
+                ]
+                remaining_methods = [
+                    str(b.method).strip().upper()
+                    for b in new_breakdown_models
+                    if float(b.amount or 0.0) > 0.01
+                ]
+                if len(remaining_methods) > 1:
+                    normalized_method = "SPLIT"
+                elif len(remaining_methods) == 1:
+                    normalized_method = remaining_methods[0]
+                else:
+                    normalized_method = invoice.payment_method
+
+                invoice.payment_method = normalized_method
+                invoice.payment_breakdown = new_breakdown_models
+                await invoice.save(**sk)
+
+                if invoice.appointment_id:
+                    from app.models.appointment import Appointment
+                    from app.models.bill import Bill
+                    from beanie import PydanticObjectId
+
+                    try:
+                        appt = await Appointment.find_one(
+                            {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False},
+                            **sk,
+                        )
+                        if appt:
+                            appt.paid_amount = invoice.paid_amount
+                            appt.payment_status = invoice.payment_status
+                            appt.payment_type = normalized_method
+                            appt.payment_breakdown = new_breakdown_models
+                            await appt.save(**sk)
+                    except CollectionWasNotInitialized:
+                        pass
+
+                    try:
+                        bill = await Bill.find_one(
+                            {"appointment_id": invoice.appointment_id, "is_deleted": False},
+                            **sk,
+                        )
+                        if bill:
+                            bill.paid_amount = invoice.paid_amount
+                            bill.remaining_amount = invoice.remaining_amount
+                            bill.payment_status = invoice.payment_status
+                            bill.payment_method = normalized_method
+                            bill.payment_breakdown = new_breakdown_models
+                            await bill.save(**sk)
+                    except CollectionWasNotInitialized:
+                        pass
 
                 try:
-                    appt = await Appointment.find_one(
-                        {"_id": PydanticObjectId(invoice.appointment_id), "is_deleted": False},
-                        **sk,
+                    await tip_service.reconcile_invoice_tip_collections(
+                        invoice=invoice,
+                        actor_id=tenant_context.get_user_id(),
+                        reason=reason or f"Refund of Rs. {float(amount):.2f} processed",
+                        is_refund=True,
+                        session=session,
                     )
-                    if appt:
-                        appt.paid_amount = invoice.paid_amount
-                        appt.payment_status = invoice.payment_status
-                        appt.payment_type = normalized_method
-                        appt.payment_breakdown = new_breakdown_models
-                        await appt.save(**sk)
                 except CollectionWasNotInitialized:
                     pass
 
-                try:
-                    bill = await Bill.find_one(
-                        {"appointment_id": invoice.appointment_id, "is_deleted": False},
-                        **sk,
-                    )
-                    if bill:
-                        bill.paid_amount = invoice.paid_amount
-                        bill.remaining_amount = invoice.remaining_amount
-                        bill.payment_status = invoice.payment_status
-                        bill.payment_method = normalized_method
-                        bill.payment_breakdown = new_breakdown_models
-                        await bill.save(**sk)
-                except CollectionWasNotInitialized:
-                    pass
-
-            try:
-                await tip_service.reconcile_invoice_tip_collections(
-                    invoice=invoice,
-                    actor_id=tenant_context.get_user_id(),
-                    reason=reason or f"Refund of Rs. {float(amount):.2f} processed",
-                    is_refund=True,
+                await complete_idempotency_lock(
+                    idem_lock,
+                    resource_id=str(payment.id),
+                    result_ids=[str(payment.id)],
                     session=session,
                 )
-            except CollectionWasNotInitialized:
-                pass
 
+            if getattr(invoice, "customer_id", None) and inv_non_tip_amt > 0.005:
+                try:
+                    from app.services.reward import RewardService
+
+                    eff_tenant = str(getattr(invoice, "tenant_id", None) or getattr(invoice, "salon_id", None) or "").strip()
+                    if eff_tenant and eff_tenant != "system":
+                        await RewardService().reconcile_invoice_refund(
+                            customer_id=str(invoice.customer_id),
+                            invoice_id=str(invoice.id),
+                            total_invoice_non_tip=inv_non_tip_amt,
+                            new_remaining_spend=remaining_non_tip_spend,
+                            tenant_id=eff_tenant,
+                        )
+                except Exception:
+                    pass
+
+            await self._recalculate_unpaid_payroll_safe(invoice)
             return payment
+        except Exception:
+            await release_idempotency_lock(idem_lock)
+            raise
 
     async def _compensate_failed_invoice_writes(
         self,
@@ -1552,6 +1802,19 @@ class BillingService:
             if isinstance(raw_tenant_id, str) and raw_tenant_id
             else (tenant_context.get_tenant_id() or salon_id)
         )
+        # Preserve original payment timestamp when re-allocating/splitting payments on an
+        # already-paid historical bill so historical collections stay in their original date.
+        default_payment_date = (
+            (
+                getattr(existing_payments[0], "payment_date", None)
+                or getattr(existing_payments[0], "created_at", None)
+                or getattr(invoice, "finalized_at", None)
+                or getattr(invoice, "created_at", None)
+                or now_utc()
+            )
+            if existing_payments
+            else now_utc()
+        )
 
         # Explicit split/breakdown reconciliation path: reconcile editable_payments directly
         # against the requested breakdown without leaving stale allocations or duplicates.
@@ -1702,7 +1965,7 @@ class BillingService:
                         paid_amount_after=running_paid,
                         remaining_amount_after=rem_after,
                         idempotency_key=pmt_idem_key,
-                        payment_date=now_utc(),
+                        payment_date=default_payment_date,
                     )
                     await new_pmt.insert(**sk)
                     if pmt_idem_key:
@@ -1808,7 +2071,7 @@ class BillingService:
                 paid_amount_after=target_paid,
                 remaining_amount_after=target_remaining,
                 idempotency_key=pmt_idem_key,
-                payment_date=now_utc(),
+                payment_date=default_payment_date,
             )
             await payment.insert(**sk)
             if pmt_idem_key:
@@ -1965,11 +2228,23 @@ class BillingService:
             if tips is not None
             else float(getattr(invoice, "tip_amount", 0.0) or 0.0)
         )
+        inclusive_pos_total = round(max(subtotal - discount_amount, 0.0) + effective_tip_amount, 2)
         computed_total = (
             float(total_amount)
             if total_amount is not None and float(total_amount) >= 0
             else round((subtotal - discount_amount) + tax_amount + effective_tip_amount, 2)
         )
+        # POS prices are tax-inclusive when caller supplies total == (subtotal - discount + tip).
+        if (
+            tax_amount > 0
+            and total_amount is not None
+            and float(total_amount) >= 0
+            and abs(computed_total - inclusive_pos_total) <= 0.01
+            and abs(round((subtotal - discount_amount) + tax_amount + effective_tip_amount, 2) - inclusive_pos_total) > 0.01
+        ):
+            tax_amount = 0.0
+            for itm in invoice_items:
+                itm.tax_rate = 0.0
         if payment_status == "PAID":
             effective_paid = computed_total
             remaining = 0.0
@@ -2167,6 +2442,9 @@ class BillingService:
                 send_whatsapp=send_whatsapp,
                 send_bill_pdf=send_bill_pdf,
             )
+
+        if session is None:
+            await self._recalculate_unpaid_payroll_safe(invoice)
 
         return invoice
 

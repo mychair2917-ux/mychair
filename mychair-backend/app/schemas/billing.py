@@ -161,6 +161,7 @@ class PaymentCreate(BaseModel):
 class RefundCreate(BaseModel):
     amount: float = Field(..., gt=0.0)
     reason: Optional[str] = None
+    idempotency_key: Optional[str] = None
 
 
 class PaymentRecordResponse(BaseModel):

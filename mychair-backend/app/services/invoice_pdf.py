@@ -118,13 +118,16 @@ class InvoicePDFService:
             Spacer(1, 8 * mm),
         ]
 
+        from app.services.payment_summary import invoice_has_additive_tax
+
+        has_additive_tax = invoice_has_additive_tax(bill)
         rows = [["Item", "Qty", "Rate", "Tax", "Total"]]
         for item in getattr(bill, "items", []):
-            tax_amt = getattr(item, "tax_amount", 0.0)
+            tax_amt = float(getattr(item, "tax_amount", 0.0) or 0.0) if has_additive_tax else 0.0
             line_tot = getattr(item, "total", None) or getattr(item, "line_total", None)
-            if line_tot is None:
-                discount = getattr(item, "discount", 0.0)
-                line_tot = (item.unit_price * item.quantity - discount) + tax_amt
+            if line_tot is None or not has_additive_tax:
+                discount = float(getattr(item, "discount", 0.0) or 0.0)
+                line_tot = round((item.unit_price * item.quantity - discount) + tax_amt, 2)
             rows.append(
                 [
                     item.name,
@@ -164,12 +167,13 @@ class InvoicePDFService:
                 ]
             )
         )
+        eff_tax_total = float(getattr(bill, "tax_amount", 0.0) or 0.0) if has_additive_tax else 0.0
         tip_total = float(getattr(bill, "tip_amount", 0.0) or 0.0)
         summary_paragraphs = [
             table,
             Spacer(1, 8 * mm),
             Paragraph(f"Subtotal: Rs. {getattr(bill, 'subtotal', 0.0):.2f}", styles["Normal"]),
-            Paragraph(f"Tax: Rs. {getattr(bill, 'tax_amount', 0.0):.2f}", styles["Normal"]),
+            Paragraph(f"Tax: Rs. {eff_tax_total:.2f}", styles["Normal"]),
         ]
         if tip_total > 0:
             summary_paragraphs.append(

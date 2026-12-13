@@ -33,7 +33,7 @@ from app.schemas.my_earnings import (
 )
 from app.utils.timezone import KOLKATA_TZ, now_utc
 from app.services.incentive import IncentiveCalculationService, StaffIncentiveConfig
-from app.services.payment_summary import resolve_salon_timezone
+from app.services.payment_summary import invoice_has_additive_tax, resolve_salon_timezone
 
 
 PAID_INVOICE_STATUSES = {"PAID", "PARTIALLY_PAID"}
@@ -226,8 +226,9 @@ class MyEarningsService:
                 continue
         if not object_ids:
             return {}
+        # Intentionally include soft-deleted appointments so their orphan invoices are excluded.
         appointments = await Appointment.find(
-            {"_id": {"$in": object_ids}, "is_deleted": False}
+            {"_id": {"$in": object_ids}}
         ).to_list()
         return {str(appointment.id): appointment for appointment in appointments}
 
@@ -317,6 +318,7 @@ class MyEarningsService:
         query: Dict[str, Any] = {
             "tenant_id": tenant_id,
             "is_deleted": False,
+            "status": {"$ne": "DRAFT"} if include_ineligible else {"$nin": ["VOIDED", "DRAFT"]},
             "$or": [
                 {"finalized_at": {"$gte": start, "$lt": end}},
                 {"finalized_at": None, "created_at": {"$gte": start, "$lt": end}},
@@ -324,7 +326,10 @@ class MyEarningsService:
             "items.staff_id": {"$in": list(staff_ids)} if len(staff_ids) > 1 else str(actor.id),
         }
         if salon_id:
-            query["salon_id"] = {"$in": list({salon_id, tenant_id})}
+            if salon_id != tenant_id:
+                query["salon_id"] = salon_id
+            else:
+                query["salon_id"] = {"$in": list({salon_id, tenant_id})}
 
         invoices = await Invoice.find(query).sort("+created_at").to_list()
         if not invoices:
@@ -359,7 +364,11 @@ class MyEarningsService:
                 continue
 
             appointment = appointment_map.get(invoice.appointment_id or "")
-            appt_status = appointment.status if appointment else None
+            appt_status = (
+                "CANCELLED"
+                if appointment and getattr(appointment, "is_deleted", False)
+                else (appointment.status if appointment else None)
+            )
             payments = payment_map.get(str(invoice.id), [])
 
             local_dt = ledger_date.astimezone(salon_tz)
@@ -388,12 +397,13 @@ class MyEarningsService:
             if not include_ineligible and (not summary.is_eligible or summary.net_collection_ratio <= 0):
                 continue
 
+            has_additive_tax = invoice_has_additive_tax(invoice)
             for index, line in enumerate(summary.lines):
                 if line.staff_id not in staff_ids:
                     continue
                 orig_item = invoice.items[index] if index < len(invoice.items) else None
                 item_tax_rate = orig_item.tax_rate if orig_item else 0.0
-                tax_amount = self._line_tax(line.sales_subtotal, item_tax_rate)
+                tax_amount = self._line_tax(line.sales_subtotal, item_tax_rate) if has_additive_tax else 0.0
                 gross_with_tax = round(line.sales_subtotal + tax_amount, 2)
                 earning_status = self._compute_earning_status(
                     invoice=invoice,
@@ -1304,7 +1314,7 @@ class MyEarningsService:
             inv_query: Dict[str, Any] = {
                 "tenant_id": tenant_id,
                 "is_deleted": False,
-                "status": {"$ne": "VOIDED"},
+                "status": {"$nin": ["VOIDED", "DRAFT"]},
                 "items.staff_id": {"$in": list(lookup_to_user_id.keys())},
                 "$or": [
                     {"finalized_at": {"$gte": query_start, "$lt": query_end}},
@@ -1312,7 +1322,10 @@ class MyEarningsService:
                 ],
             }
             if branch_id:
-                inv_query["salon_id"] = {"$in": list({branch_id, tenant_id})}
+                if branch_id != tenant_id:
+                    inv_query["salon_id"] = branch_id
+                else:
+                    inv_query["salon_id"] = {"$in": list({branch_id, tenant_id})}
             invoices = await Invoice.find(inv_query).to_list()
         else:
             invoices = []
@@ -1328,10 +1341,15 @@ class MyEarningsService:
                 if not ledger_date or not (query_start <= ledger_date < query_end):
                     continue
                 appt = appointment_map.get(inv.appointment_id or "")
+                appt_status = (
+                    "CANCELLED"
+                    if appt and getattr(appt, "is_deleted", False)
+                    else (appt.status if appt else None)
+                )
                 summary = IncentiveCalculationService.calculate_invoice_incentives(
                     invoice=inv,
                     staff_configs=staff_configs,
-                    appointment_status=appt.status if appt else None,
+                    appointment_status=appt_status,
                     payments=payment_map.get(str(inv.id), []),
                 )
                 if not summary.is_eligible or summary.net_collection_ratio <= 0:

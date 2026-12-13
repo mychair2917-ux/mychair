@@ -13,6 +13,8 @@ import {
   PaginatedTipLedger,
   PaginatedTipPayouts,
   RecordTipPayoutPayload,
+  RefundPaymentPayload,
+  RefundPaymentRecord,
   StaffTipRecord,
   StaffTipSummaryRow,
   TipAdjustmentRecord,
@@ -80,7 +82,7 @@ export const billingApi = baseApi.injectEndpoints({
         url: API_PATHS.BILLING.BILL_DETAIL(billId),
         method: HTTP_METHODS.GET,
       }),
-      providesTags: (_result, _error, billId) => [{ type: 'Bills', id: billId }],
+      providesTags: (_result, _error, billId) => ['Bills', { type: 'Bills', id: billId }],
     }),
     validateBulkUpload: builder.mutation<ApiResponse<BulkBillingBatchSummary>, FormData>({
       query: (formData) => ({
@@ -103,7 +105,7 @@ export const billingApi = baseApi.injectEndpoints({
         method: HTTP_METHODS.POST,
         body: payload,
       }),
-      invalidatesTags: ['Bills', 'Appointments', 'Dashboard', 'MyEarnings'],
+      invalidatesTags: ['Bills', 'Appointments', 'Dashboard', 'MyEarnings', 'Payroll', 'PayrollHistory'],
     }),
     listBulkBatches: builder.query<
       ApiResponse<PaginatedBulkBatches>,
@@ -248,8 +250,37 @@ export const billingApi = baseApi.injectEndpoints({
       }),
       invalidatesTags: ['Tips', 'TipPayouts', 'MyEarnings'],
     }),
+    recordRefund: builder.mutation<RefundPaymentRecord, RefundPaymentPayload>({
+      query: ({ payment_id, amount, reason, idempotency_key }) => ({
+        url: API_PATHS.BILLING.PAYMENT_REFUND(payment_id),
+        method: HTTP_METHODS.POST,
+        body: {
+          amount,
+          ...(reason ? { reason } : {}),
+          idempotency_key: (idempotency_key || '').trim() || createRefundIdempotencyKey(payment_id),
+        },
+      }),
+      invalidatesTags: [
+        'Bills',
+        'Appointments',
+        'Dashboard',
+        'CustomerAnalytics',
+        'Customers',
+        'Tips',
+        'TipPayouts',
+        'MyEarnings',
+      ],
+    }),
   }),
 });
+
+export const createRefundIdempotencyKey = (paymentId: string): string => {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `refund-${paymentId}-${rand}`;
+};
 
 export const {
   useListBillsQuery,
@@ -257,6 +288,7 @@ export const {
   useGetBillingHistoryQuery,
   useLazyGetBillingHistoryQuery,
   useLazyGetBillDetailQuery,
+  useRecordRefundMutation,
   useValidateBulkUploadMutation,
   useConfirmBulkUploadMutation,
   useListBulkBatchesQuery,

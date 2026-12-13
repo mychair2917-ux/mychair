@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from beanie import PydanticObjectId
+from beanie.exceptions import CollectionWasNotInitialized
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -26,7 +27,7 @@ from app.constants.leave_options import LEAVE_STATUS_PENDING
 from app.core import tenant_context
 from app.core.exceptions import ResourceNotFoundException
 from app.models.appointment import Appointment
-from app.models.billing import Invoice
+from app.models.billing import Invoice, Payment
 from app.models.customer import Customer
 from app.models.inventory import ProductInventory
 from app.models.leave_request import LeaveRequest
@@ -54,6 +55,7 @@ from app.schemas.dashboard import (
     TrendPoint,
 )
 from app.services.attendance import AttendanceService
+from app.services.incentive import IncentiveCalculationService, InvoiceIncentiveSummary
 from app.services.inventory import InventoryService
 from app.services.my_earnings import MyEarningsService
 from app.services.payment_summary import compute_salon_payment_summary, resolve_salon_timezone
@@ -118,6 +120,94 @@ class DashboardService:
         )
 
     @staticmethod
+    def _invoice_ledger_dt(inv: Invoice) -> Optional[datetime]:
+        return getattr(inv, "finalized_at", None) or getattr(inv, "created_at", None)
+
+    async def _build_invoice_revenue_context(
+        self, invoices: List[Invoice]
+    ) -> Tuple[List[Invoice], Dict[str, float], Dict[str, InvoiceIncentiveSummary]]:
+        """
+        Reconcile dashboard invoices against live Appointments and Payment/Refund ledgers
+        so Dashboard totals, trends, and top breakdowns match SalonEarningsService.
+        """
+        if not invoices:
+            return [], {}, {}
+
+        inv_ids = [str(getattr(inv, "id", "")) for inv in invoices if getattr(inv, "id", None)]
+        appt_oids: List[PydanticObjectId] = []
+        seen_appt_ids = set()
+        for inv in invoices:
+            raw_aid = getattr(inv, "appointment_id", None)
+            if not raw_aid or raw_aid in seen_appt_ids:
+                continue
+            try:
+                appt_oids.append(PydanticObjectId(str(raw_aid)))
+                seen_appt_ids.add(raw_aid)
+            except Exception:
+                continue
+
+        appointment_map: Dict[str, Appointment] = {}
+        if appt_oids:
+            try:
+                # Include soft-deleted appointments so orphan invoices can be excluded.
+                appts = await Appointment.find({"_id": {"$in": appt_oids}}).to_list()
+                appointment_map = {str(a.id): a for a in appts if getattr(a, "id", None)}
+            except (CollectionWasNotInitialized, Exception):
+                appointment_map = {}
+
+        payment_map: Dict[str, List[Payment]] = {}
+        if inv_ids:
+            try:
+                payments = await Payment.find(
+                    {"invoice_id": {"$in": inv_ids}, "is_deleted": False}
+                ).to_list()
+                for pmt in payments:
+                    pid = str(getattr(pmt, "invoice_id", "") or "")
+                    if pid:
+                        payment_map.setdefault(pid, []).append(pmt)
+            except (CollectionWasNotInitialized, Exception):
+                payment_map = {}
+
+        active_invoices: List[Invoice] = []
+        net_revenue_by_id: Dict[str, float] = {}
+        summaries_by_id: Dict[str, InvoiceIncentiveSummary] = {}
+
+        for inv in invoices:
+            inv_status = (getattr(inv, "status", "") or "").upper()
+            if inv_status in {"VOIDED", "DRAFT"}:
+                continue
+            appt_id = getattr(inv, "appointment_id", None)
+            appt = appointment_map.get(str(appt_id)) if appt_id else None
+            if appt is not None and (
+                getattr(appt, "is_deleted", False)
+                or (getattr(appt, "status", "") or "").upper() == "CANCELLED"
+            ):
+                continue
+
+            active_invoices.append(inv)
+            inv_key = str(getattr(inv, "id", None) or id(inv))
+            inv_payments = payment_map.get(str(getattr(inv, "id", "")), [])
+            summary = IncentiveCalculationService.calculate_invoice_incentives(
+                invoice=inv,
+                staff_configs={},
+                appointment_status=appt.status if appt else None,
+                payments=inv_payments,
+            )
+            summaries_by_id[inv_key] = summary
+            if not summary.is_eligible or summary.net_collection_ratio <= 0:
+                net_revenue_by_id[inv_key] = 0.0
+            elif summary.lines:
+                net_revenue_by_id[inv_key] = round(
+                    sum(line.net_collected_sales for line in summary.lines), 2
+                )
+            else:
+                net_revenue_by_id[inv_key] = round(
+                    self._invoice_net_revenue(inv) * summary.net_collection_ratio, 2
+                )
+
+        return active_invoices, net_revenue_by_id, summaries_by_id
+
+    @staticmethod
     def _format_time(dt: datetime) -> str:
         aware = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
         return aware.astimezone(timezone.utc).strftime("%I:%M %p").lstrip("0")
@@ -158,8 +248,10 @@ class DashboardService:
                 return False
         return True
 
-    async def _compute_payment_summary(self, tenant_id: str) -> DashboardPaymentSummary:
-        return await compute_salon_payment_summary(tenant_id)
+    async def _compute_payment_summary(
+        self, tenant_id: str, salon_id: Optional[str] = None
+    ) -> DashboardPaymentSummary:
+        return await compute_salon_payment_summary(tenant_id, salon_id=salon_id)
 
     def _can_view_inventory(
         self, role: str, merged_permissions: Dict[str, bool]
@@ -266,6 +358,7 @@ class DashboardService:
         user: User,
         tenant_id: str,
         merged_permissions: Dict[str, bool],
+        branch_scope: Optional[str] = None,
     ) -> Optional[TeamPerformanceOverview]:
         if not self._can_view_team_performance(user.role, merged_permissions):
             return None
@@ -273,15 +366,18 @@ class DashboardService:
         if not visible_roles:
             return None
 
+        effective_branch = branch_scope or (str(getattr(user, "branch_id", "") or "").strip() or None)
         staff_query: Dict[str, Any] = {
             "tenant_id": tenant_id,
             "is_deleted": False,
             "is_active": True,
             "role": {"$in": list(visible_roles)},
         }
-        if getattr(user, "branch_id", None):
+        if effective_branch and effective_branch != tenant_id:
+            staff_query["branch_id"] = effective_branch
+        elif effective_branch:
             staff_query["$or"] = [
-                {"branch_id": user.branch_id},
+                {"branch_id": effective_branch},
                 {"branch_id": None},
                 {"branch_id": ""},
             ]
@@ -289,7 +385,7 @@ class DashboardService:
         summary = await self._earnings_service.get_team_performance_summary(
             tenant_id=tenant_id,
             staff_users=staff_users,
-            branch_id=getattr(user, "branch_id", None),
+            branch_id=effective_branch,
         )
         can_inspect = self._can_view_personal_earnings(user.role, merged_permissions)
         return TeamPerformanceOverview(
@@ -307,7 +403,9 @@ class DashboardService:
         )
 
     async def _count_pending_leave_requests(
-        self, tenant_id: Optional[str] = None
+        self,
+        tenant_id: Optional[str] = None,
+        salon_id: Optional[str] = None,
     ) -> int:
         query: Dict[str, Any] = {
             "is_deleted": False,
@@ -315,6 +413,8 @@ class DashboardService:
         }
         if tenant_id:
             query["tenant_id"] = tenant_id
+        if salon_id and salon_id != tenant_id:
+            query["salon_id"] = salon_id
         return await LeaveRequest.find(query).count()
 
     def _resolve_tenant_scope(
@@ -333,6 +433,22 @@ class DashboardService:
             )
         return tenant_id
 
+    def _resolve_branch_scope(
+        self, user: User, tenant_id: str, salon_id: Optional[str] = None
+    ) -> Optional[str]:
+        """
+        Resolve strict branch-level scope (distinct from org tenant_id).
+        Users assigned a branch_id are locked to their branch; org owners/admins
+        without a branch_id may optionally filter by a specific branch salon_id.
+        """
+        user_branch = str(getattr(user, "branch_id", "") or "").strip()
+        if user_branch:
+            return user_branch if user_branch != tenant_id else None
+        requested = str(salon_id or "").strip()
+        if requested and requested != tenant_id:
+            return requested
+        return None
+
     async def get_dashboard(
         self,
         user: User,
@@ -349,14 +465,14 @@ class DashboardService:
         if role_view == "admin":
             tenant_id = self._require_tenant_scope(user, salon_id)
             dashboard = await self._build_admin_dashboard(
-                user, tenant_id, merged_permissions
+                user, tenant_id, merged_permissions, salon_id=salon_id
             )
             dashboard.kpis.extend(await self._notification_kpis(user, tenant_id, role_view))
             return dashboard
         if role_view == "manager":
             tenant_id = self._require_tenant_scope(user, salon_id)
             dashboard = await self._build_manager_dashboard(
-                user, tenant_id, merged_permissions
+                user, tenant_id, merged_permissions, salon_id=salon_id
             )
             dashboard.kpis.extend(await self._notification_kpis(user, tenant_id, role_view))
             return dashboard
@@ -418,14 +534,30 @@ class DashboardService:
         salon_id: Optional[str] = None,
     ) -> DashboardResponse:
         today = now_utc()
-        today_start, today_end = self._day_range(today)
-        month_start, month_end = self._month_range(today.month, today.year)
+        scoped_salon = (
+            salon_id.strip()
+            if isinstance(salon_id, str) and salon_id.strip() and salon_id.strip() != "system"
+            else None
+        )
+        platform_tz = await resolve_salon_timezone(scoped_salon) if scoped_salon else KOLKATA_TZ
+        today_local = today.astimezone(platform_tz)
+        today_start, today_end = self._day_range(today, platform_tz)
+        month_start, month_end = self._month_range(today_local.month, today_local.year, platform_tz)
 
-        tenants = await Tenant.find(Tenant.is_deleted == False).to_list()
+        tenant_query: Dict[str, Any] = {"is_deleted": False}
+        user_query: Dict[str, Any] = {"is_deleted": False}
+        if scoped_salon:
+            try:
+                tenant_query["_id"] = PydanticObjectId(scoped_salon)
+            except Exception:
+                tenant_query["_id"] = scoped_salon
+            user_query["tenant_id"] = scoped_salon
+
+        tenants = await Tenant.find(tenant_query).to_list()
         total_salons = len(tenants)
         active_salons = sum(1 for tenant in tenants if tenant.is_active)
 
-        users = await User.find(User.is_deleted == False).to_list()
+        users = await User.find(user_query).to_list()
         total_users = len(users)
         total_staff = sum(
             1 for entry in users if normalize_role(entry.role) in STAFF_ROLES
@@ -433,39 +565,52 @@ class DashboardService:
 
         min_invoice_date = min(month_start, today_start - timedelta(days=6))
         max_invoice_date = max(month_end, today_end)
-        invoice_query = {
+        invoice_query: Dict[str, Any] = {
             "is_deleted": False,
-            "status": {"$ne": "VOIDED"},
-            "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date},
+            "status": {"$nin": ["VOIDED", "DRAFT"]},
+            "$or": [
+                {"finalized_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
+                {"finalized_at": None, "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
+            ],
         }
-        all_invoices = await Invoice.find(invoice_query).to_list()
+        if scoped_salon:
+            invoice_query["tenant_id"] = scoped_salon
+        raw_invoices = await Invoice.find(invoice_query).to_list()
+        all_invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_invoices)
 
-        today_revenue = sum(
-            self._invoice_net_revenue(inv)
-            for inv in all_invoices
-            if inv.created_at
-            and today_start <= self._ensure_utc(inv.created_at) < today_end
+        today_revenue = round(
+            sum(
+                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                for inv in all_invoices
+                if self._invoice_ledger_dt(inv)
+                and today_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < today_end
+            ),
+            2,
         )
-        monthly_revenue = sum(
-            self._invoice_net_revenue(inv)
-            for inv in all_invoices
-            if inv.created_at
-            and month_start <= self._ensure_utc(inv.created_at) < month_end
+        monthly_revenue = round(
+            sum(
+                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                for inv in all_invoices
+                if self._invoice_ledger_dt(inv)
+                and month_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < month_end
+            ),
+            2,
         )
 
-        appointments_today = await Appointment.find(
-            {
-                "is_deleted": False,
-                "start_datetime": {"$gte": today_start, "$lt": today_end},
-            }
-        ).to_list()
+        appt_query: Dict[str, Any] = {
+            "is_deleted": False,
+            "start_datetime": {"$gte": today_start, "$lt": today_end},
+        }
+        if scoped_salon:
+            appt_query["tenant_id"] = scoped_salon
+        appointments_today = await Appointment.find(appt_query).to_list()
         active_appointments = sum(
             1
             for apt in appointments_today
             if apt.status in ACTIVE_APPOINTMENT_STATUSES
         )
 
-        inventory_alerts = await self._count_low_stock_items()
+        inventory_alerts = await self._count_low_stock_items(tenant_id=scoped_salon)
 
         pending_leave_count = 0
         if self._can_approve_leave(user.role, merged_permissions):
@@ -545,11 +690,19 @@ class DashboardService:
                 )
             )
 
-        revenue_trend = await self._revenue_trend(all_invoices, today, days=7)
-        appointment_trend = await self._appointment_trend_global(today, days=7)
-        top_salons = await self._top_salons(all_invoices, tenants, month_start, month_end)
-        top_services = await self._top_services(all_invoices, month_start, month_end)
-        top_staff = await self._top_staff(all_invoices, today_start, today_end)
+        revenue_trend = await self._revenue_trend(
+            all_invoices, today, days=7, tz=platform_tz, net_rev_map=net_rev_map
+        )
+        appointment_trend = await self._appointment_trend_global(today, days=7, tz=platform_tz, tenant_id=scoped_salon)
+        top_salons = await self._top_salons(
+            all_invoices, tenants, month_start, month_end, net_rev_map=net_rev_map
+        )
+        top_services = await self._top_services(
+            all_invoices, month_start, month_end, summaries_map=summaries_map
+        )
+        top_staff = await self._top_staff(
+            all_invoices, today_start, today_end, summaries_map=summaries_map
+        )
 
         operations = [
             DashboardOperation(
@@ -626,6 +779,7 @@ class DashboardService:
         user: User,
         tenant_id: str,
         merged_permissions: Dict[str, bool],
+        salon_id: Optional[str] = None,
     ) -> DashboardResponse:
         salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
@@ -638,10 +792,17 @@ class DashboardService:
         max_invoice_date = max(month_end, today_end)
         active_cutoff = today - timedelta(days=90)
 
+        branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
+        effective_salon = branch_scope or tenant_id
+
+        scoped_base_query: Dict[str, Any] = dict(base_query)
+        if branch_scope:
+            scoped_base_query["salon_id"] = branch_scope
+
         invoices_coro = Invoice.find(
             {
-                **base_query,
-                "status": {"$ne": "VOIDED"},
+                **scoped_base_query,
+                "status": {"$nin": ["VOIDED", "DRAFT"]},
                 "$or": [
                     {"finalized_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
                     {"finalized_at": None, "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
@@ -651,51 +812,55 @@ class DashboardService:
 
         appointments_coro = Appointment.find(
             {
-                **base_query,
+                **scoped_base_query,
                 "start_datetime": {"$gte": today_start, "$lt": today_end},
             }
         ).to_list()
 
-        active_clients_coro = Customer.find(
-            {
-                **base_query,
-                "last_visit_at": {"$gte": active_cutoff},
-            }
-        ).count()
+        active_clients_coro = self._count_active_clients(
+            tenant_id=tenant_id,
+            active_cutoff=active_cutoff,
+            branch_scope=branch_scope,
+        )
 
-        appointment_trend_coro = self._appointment_trend_tenant(tenant_id, today, days=7, tz=salon_tz)
+        appointment_trend_coro = self._appointment_trend_tenant(
+            tenant_id, today, days=7, tz=salon_tz, salon_id=branch_scope
+        )
 
         attendance_coro = (
             self._attendance_service.get_attendance_summary(
                 user,
                 date_from=today_local.strftime("%Y-%m-%d"),
                 date_to=today_local.strftime("%Y-%m-%d"),
-                salon_id=tenant_id,
+                branch_id=branch_scope,
+                salon_id=effective_salon,
             )
             if self._can_view_attendance(user.role, merged_permissions)
             else None
         )
 
         inventory_coro = (
-            self._get_inventory_overview_and_count(tenant_id)
+            self._get_inventory_overview_and_count(
+                effective_salon, tenant_id=tenant_id, branch_scope=branch_scope
+            )
             if self._can_view_inventory(user.role, merged_permissions)
             else None
         )
 
         leave_coro = (
-            self._count_pending_leave_requests(tenant_id)
+            self._count_pending_leave_requests(tenant_id, salon_id=branch_scope)
             if self._can_approve_leave(user.role, merged_permissions)
             else None
         )
 
         payment_summary_coro = (
-            self._compute_payment_summary(tenant_id)
+            self._compute_payment_summary(tenant_id, salon_id=branch_scope)
             if self._can_view_payment_summary(user.role, merged_permissions)
             else None
         )
 
         (
-            invoices,
+            raw_invoices,
             appointments,
             active_clients,
             appointment_trend,
@@ -719,17 +884,25 @@ class DashboardService:
             else None
         )
 
-        today_revenue = sum(
-            max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
-            for inv in invoices
-            if (inv.finalized_at or inv.created_at)
-            and today_start <= self._ensure_utc(inv.finalized_at or inv.created_at) < today_end
+        invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_invoices)
+
+        today_revenue = round(
+            sum(
+                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                for inv in invoices
+                if self._invoice_ledger_dt(inv)
+                and today_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < today_end
+            ),
+            2,
         )
-        monthly_revenue = sum(
-            max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
-            for inv in invoices
-            if (inv.finalized_at or inv.created_at)
-            and month_start <= self._ensure_utc(inv.finalized_at or inv.created_at) < month_end
+        monthly_revenue = round(
+            sum(
+                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                for inv in invoices
+                if self._invoice_ledger_dt(inv)
+                and month_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < month_end
+            ),
+            2,
         )
 
         appointments_today = len(appointments)
@@ -760,8 +933,8 @@ class DashboardService:
             1
             for inv in invoices
             if inv.payment_status == "PENDING"
-            and inv.created_at
-            and month_start <= self._ensure_utc(inv.created_at) < month_end
+            and self._invoice_ledger_dt(inv)
+            and month_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < month_end
         )
 
         if not self._can_approve_leave(user.role, merged_permissions):
@@ -830,9 +1003,9 @@ class DashboardService:
 
         upcoming, revenue_trend, top_staff, top_services = await asyncio.gather(
             self._upcoming_appointments(appointments),
-            self._revenue_trend(invoices, today, days=7, tz=salon_tz),
-            self._top_staff(invoices, today_start, today_end),
-            self._top_services(invoices, month_start, month_end),
+            self._revenue_trend(invoices, today, days=7, tz=salon_tz, net_rev_map=net_rev_map),
+            self._top_staff(invoices, today_start, today_end, summaries_map=summaries_map),
+            self._top_services(invoices, month_start, month_end, summaries_map=summaries_map),
         )
 
         operations: List[DashboardOperation] = [
@@ -868,7 +1041,7 @@ class DashboardService:
                 )
             )
 
-        alerts = await self._inventory_alerts_for_tenant(tenant_id, low_stock, overview=inventory_overview)
+        alerts = await self._inventory_alerts_for_tenant(effective_salon, low_stock, overview=inventory_overview)
 
         return DashboardResponse(
             role_view="admin",
@@ -893,16 +1066,21 @@ class DashboardService:
         user: User,
         tenant_id: str,
         merged_permissions: Dict[str, bool],
+        salon_id: Optional[str] = None,
     ) -> DashboardResponse:
         salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
         today_local = today.astimezone(salon_tz)
         today_start, today_end = self._day_range(today, salon_tz)
-        base_query = {"tenant_id": tenant_id, "is_deleted": False}
+        branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
+        effective_salon = branch_scope or tenant_id
+        scoped_base_query: Dict[str, Any] = {"tenant_id": tenant_id, "is_deleted": False}
+        if branch_scope:
+            scoped_base_query["salon_id"] = branch_scope
 
         appointments = await Appointment.find(
             {
-                **base_query,
+                **scoped_base_query,
                 "start_datetime": {"$gte": today_start, "$lt": today_end},
             }
         ).to_list()
@@ -954,7 +1132,7 @@ class DashboardService:
             )
 
         team_performance = await self._build_team_performance_overview(
-            user, tenant_id, merged_permissions
+            user, tenant_id, merged_permissions, branch_scope=branch_scope
         )
         if team_performance is not None:
             kpis.extend(
@@ -981,22 +1159,28 @@ class DashboardService:
         max_invoice_date = max(month_end, today_end)
 
         invoices: List[Invoice] = []
+        net_rev_map: Dict[str, float] = {}
+        summaries_map: Dict[str, InvoiceIncentiveSummary] = {}
         if self._can_view_billing(user.role, merged_permissions):
-            invoices = await Invoice.find(
+            raw_mgr_invoices = await Invoice.find(
                 {
-                    **base_query,
-                    "status": {"$ne": "VOIDED"},
+                    **scoped_base_query,
+                    "status": {"$nin": ["VOIDED", "DRAFT"]},
                     "$or": [
                         {"finalized_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
                         {"finalized_at": None, "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
                     ],
                 }
             ).to_list()
-            today_revenue = sum(
-                max(float(inv.total_amount or 0.0) - float(getattr(inv, "tip_amount", 0.0) or 0.0), 0.0)
-                for inv in invoices
-                if (inv.finalized_at or inv.created_at)
-                and today_start <= self._ensure_utc(inv.finalized_at or inv.created_at) < today_end
+            invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_mgr_invoices)
+            today_revenue = round(
+                sum(
+                    net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                    for inv in invoices
+                    if self._invoice_ledger_dt(inv)
+                    and today_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < today_end
+                ),
+                2,
             )
             kpis.append(
                 DashboardKpi(
@@ -1013,7 +1197,8 @@ class DashboardService:
                 user,
                 date_from=today_local.strftime("%Y-%m-%d"),
                 date_to=today_local.strftime("%Y-%m-%d"),
-                salon_id=tenant_id,
+                branch_id=branch_scope,
+                salon_id=effective_salon,
             )
             attendance_summary = AttendanceSnapshot(
                 present_count=summary.present_count,
@@ -1047,14 +1232,22 @@ class DashboardService:
         top_services: List[PerformanceItem] = []
         top_staff: List[PerformanceItem] = []
         if invoices:
-            revenue_trend = await self._revenue_trend(invoices, today, days=7, tz=salon_tz)
-            top_services = await self._top_services(invoices, month_start, month_end)
-            top_staff = await self._top_staff(invoices, today_start, today_end)
+            revenue_trend = await self._revenue_trend(
+                invoices, today, days=7, tz=salon_tz, net_rev_map=net_rev_map
+            )
+            top_services = await self._top_services(
+                invoices, month_start, month_end, summaries_map=summaries_map
+            )
+            top_staff = await self._top_staff(
+                invoices, today_start, today_end, summaries_map=summaries_map
+            )
 
         operations: List[DashboardOperation] = []
         alerts: List[DashboardAlert] = []
         if self._can_view_inventory(user.role, merged_permissions):
-            inventory_overview, low_stock = await self._get_inventory_overview_and_count(tenant_id)
+            inventory_overview, low_stock = await self._get_inventory_overview_and_count(
+                effective_salon, tenant_id=tenant_id, branch_scope=branch_scope
+            )
             operations.append(
                 DashboardOperation(
                     key="low_stock",
@@ -1062,11 +1255,11 @@ class DashboardService:
                     value=str(low_stock),
                 )
             )
-            alerts = await self._inventory_alerts_for_tenant(tenant_id, low_stock, overview=inventory_overview)
+            alerts = await self._inventory_alerts_for_tenant(effective_salon, low_stock, overview=inventory_overview)
 
         payment_summary: Optional[DashboardPaymentSummary] = None
         if self._can_view_payment_summary(user.role, merged_permissions):
-            payment_summary = await self._compute_payment_summary(tenant_id)
+            payment_summary = await self._compute_payment_summary(tenant_id, salon_id=branch_scope)
 
         return DashboardResponse(
             role_view="manager",
@@ -1077,7 +1270,7 @@ class DashboardService:
             ),
             revenue_trend=revenue_trend,
             appointment_trend=await self._appointment_trend_tenant(
-                tenant_id, today, days=7, tz=salon_tz
+                tenant_id, today, days=7, tz=salon_tz, salon_id=branch_scope
             ),
             upcoming_appointments=upcoming,
             top_staff=top_staff,
@@ -1340,6 +1533,7 @@ class DashboardService:
         today: datetime,
         days: int = 7,
         tz: ZoneInfo = timezone.utc,
+        net_rev_map: Optional[Dict[str, float]] = None,
     ) -> List[TrendPoint]:
         points: List[TrendPoint] = []
         today_local = today.astimezone(tz)
@@ -1348,10 +1542,14 @@ class DashboardService:
             day_local = today_local - timedelta(days=offset)
             start, end = self._day_range(day, tz)
             total = sum(
-                self._invoice_net_revenue(inv)
+                (
+                    net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                    if net_rev_map is not None
+                    else self._invoice_net_revenue(inv)
+                )
                 for inv in invoices
-                if (inv.finalized_at or inv.created_at)
-                and start <= self._ensure_utc(inv.finalized_at or inv.created_at) < end
+                if self._invoice_ledger_dt(inv)
+                and start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < end
             )
             points.append(
                 TrendPoint(label=day_local.strftime("%d/%m"), value=round(total, 2))
@@ -1364,18 +1562,20 @@ class DashboardService:
         today: datetime,
         days: int = 7,
         tz: ZoneInfo = timezone.utc,
+        salon_id: Optional[str] = None,
     ) -> List[TrendPoint]:
         earliest_day = today - timedelta(days=days - 1)
         overall_start, _ = self._day_range(earliest_day, tz)
         _, overall_end = self._day_range(today, tz)
 
-        appointments = await Appointment.find(
-            {
-                "tenant_id": tenant_id,
-                "is_deleted": False,
-                "start_datetime": {"$gte": overall_start, "$lt": overall_end},
-            }
-        ).to_list()
+        appt_query: Dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "is_deleted": False,
+            "start_datetime": {"$gte": overall_start, "$lt": overall_end},
+        }
+        if salon_id and salon_id != tenant_id:
+            appt_query["salon_id"] = salon_id
+        appointments = await Appointment.find(appt_query).to_list()
 
         points: List[TrendPoint] = []
         today_local = today.astimezone(tz)
@@ -1392,29 +1592,36 @@ class DashboardService:
         return points
 
     async def _appointment_trend_global(
-        self, today: datetime, days: int = 7
+        self,
+        today: datetime,
+        days: int = 7,
+        tz: ZoneInfo = timezone.utc,
+        tenant_id: Optional[str] = None,
     ) -> List[TrendPoint]:
         earliest_day = today - timedelta(days=days - 1)
-        overall_start, _ = self._day_range(earliest_day)
-        _, overall_end = self._day_range(today)
+        overall_start, _ = self._day_range(earliest_day, tz)
+        _, overall_end = self._day_range(today, tz)
 
-        appointments = await Appointment.find(
-            {
-                "is_deleted": False,
-                "start_datetime": {"$gte": overall_start, "$lt": overall_end},
-            }
-        ).to_list()
+        query: Dict[str, Any] = {
+            "is_deleted": False,
+            "start_datetime": {"$gte": overall_start, "$lt": overall_end},
+        }
+        if tenant_id:
+            query["tenant_id"] = tenant_id
+        appointments = await Appointment.find(query).to_list()
 
         points: List[TrendPoint] = []
+        today_local = today.astimezone(tz)
         for offset in range(days - 1, -1, -1):
             day = today - timedelta(days=offset)
-            start, end = self._day_range(day)
+            day_local = today_local - timedelta(days=offset)
+            start, end = self._day_range(day, tz)
             count = sum(
                 1
                 for apt in appointments
                 if apt.start_datetime and start <= self._ensure_utc(apt.start_datetime) < end
             )
-            points.append(TrendPoint(label=day.strftime("%d/%m"), value=float(count)))
+            points.append(TrendPoint(label=day_local.strftime("%d/%m"), value=float(count)))
         return points
 
     async def _top_staff(
@@ -1423,22 +1630,34 @@ class DashboardService:
         start: datetime,
         end: datetime,
         limit: int = 5,
+        summaries_map: Optional[Dict[str, InvoiceIncentiveSummary]] = None,
     ) -> List[PerformanceItem]:
         totals: Dict[str, Dict[str, Any]] = defaultdict(
             lambda: {"name": "Staff", "amount": 0.0}
         )
         for invoice in invoices:
-            raw_dt = invoice.finalized_at or invoice.created_at
+            raw_dt = self._invoice_ledger_dt(invoice)
             if not raw_dt:
                 continue
             created = self._ensure_utc(raw_dt)
             if not (start <= created < end):
                 continue
-            for item in invoice.items:
-                staff_key = item.staff_id or item.staff_name or "unknown"
-                name = item.staff_name or "Staff"
-                totals[staff_key]["name"] = name
-                totals[staff_key]["amount"] += item.total
+            inv_key = str(getattr(invoice, "id", None) or id(invoice))
+            summary = summaries_map.get(inv_key) if summaries_map is not None else None
+            if summary is not None:
+                if not summary.is_eligible or summary.net_collection_ratio <= 0:
+                    continue
+                for line in summary.lines:
+                    staff_key = line.staff_id or line.staff_name or "unknown"
+                    name = line.staff_name or "Staff"
+                    totals[staff_key]["name"] = name
+                    totals[staff_key]["amount"] += line.net_collected_sales
+            else:
+                for item in invoice.items:
+                    staff_key = item.staff_id or item.staff_name or "unknown"
+                    name = item.staff_name or "Staff"
+                    totals[staff_key]["name"] = name
+                    totals[staff_key]["amount"] += item.total
         ranked = sorted(totals.values(), key=lambda row: row["amount"], reverse=True)
         return [
             PerformanceItem(
@@ -1456,19 +1675,30 @@ class DashboardService:
         start: datetime,
         end: datetime,
         limit: int = 5,
+        summaries_map: Optional[Dict[str, InvoiceIncentiveSummary]] = None,
     ) -> List[PerformanceItem]:
         totals: Dict[str, float] = defaultdict(float)
         for invoice in invoices:
-            raw_dt = invoice.finalized_at or invoice.created_at
+            raw_dt = self._invoice_ledger_dt(invoice)
             if not raw_dt:
                 continue
             created = self._ensure_utc(raw_dt)
             if not (start <= created < end):
                 continue
-            for item in invoice.items:
-                if item.item_type != "SERVICE":
+            inv_key = str(getattr(invoice, "id", None) or id(invoice))
+            summary = summaries_map.get(inv_key) if summaries_map is not None else None
+            if summary is not None:
+                if not summary.is_eligible or summary.net_collection_ratio <= 0:
                     continue
-                totals[item.name] += item.total
+                for line in summary.lines:
+                    if line.item_type != "SERVICE":
+                        continue
+                    totals[line.item_name] += line.net_collected_sales
+            else:
+                for item in invoice.items:
+                    if item.item_type != "SERVICE":
+                        continue
+                    totals[item.name] += item.total
         ranked = sorted(totals.items(), key=lambda pair: pair[1], reverse=True)
         return [
             PerformanceItem(
@@ -1487,16 +1717,25 @@ class DashboardService:
         start: datetime,
         end: datetime,
         limit: int = 5,
+        net_rev_map: Optional[Dict[str, float]] = None,
     ) -> List[PerformanceItem]:
         tenant_names = {str(tenant.id): tenant.name for tenant in tenants}
         totals: Dict[str, float] = defaultdict(float)
         for invoice in invoices:
-            if not invoice.created_at or not invoice.tenant_id:
+            raw_dt = self._invoice_ledger_dt(invoice)
+            if not raw_dt or not invoice.tenant_id:
                 continue
-            created = self._ensure_utc(invoice.created_at)
+            created = self._ensure_utc(raw_dt)
             if not (start <= created < end):
                 continue
-            totals[invoice.tenant_id] += self._invoice_net_revenue(invoice)
+            inv_key = str(getattr(invoice, "id", None) or id(invoice))
+            amount = (
+                net_rev_map.get(inv_key, 0.0)
+                if net_rev_map is not None
+                else self._invoice_net_revenue(invoice)
+            )
+            if amount > 0:
+                totals[invoice.tenant_id] += amount
         ranked = sorted(totals.items(), key=lambda pair: pair[1], reverse=True)
         return [
             PerformanceItem(
@@ -1508,8 +1747,73 @@ class DashboardService:
             for tenant_id, amount in ranked[:limit]
         ]
 
-    async def _count_low_stock_items(self) -> int:
-        stocks = await ProductInventory.find({"is_deleted": False}).to_list()
+    async def _count_active_clients(
+        self,
+        tenant_id: str,
+        active_cutoff: datetime,
+        branch_scope: Optional[str] = None,
+    ) -> int:
+        if not branch_scope or branch_scope == tenant_id:
+            return await Customer.find(
+                {
+                    "tenant_id": tenant_id,
+                    "is_deleted": False,
+                    "last_visit_at": {"$gte": active_cutoff},
+                }
+            ).count()
+
+        branch_appts = await Appointment.find(
+            {
+                "tenant_id": tenant_id,
+                "salon_id": branch_scope,
+                "is_deleted": False,
+                "status": {"$ne": "CANCELLED"},
+                "$or": [
+                    {"start_datetime": {"$gte": active_cutoff}},
+                    {"created_at": {"$gte": active_cutoff}},
+                ],
+            }
+        ).to_list()
+        branch_invs = await Invoice.find(
+            {
+                "tenant_id": tenant_id,
+                "salon_id": branch_scope,
+                "is_deleted": False,
+                "status": {"$nin": ["VOIDED", "DRAFT"]},
+                "$or": [
+                    {"finalized_at": {"$gte": active_cutoff}},
+                    {"finalized_at": None, "created_at": {"$gte": active_cutoff}},
+                ],
+            }
+        ).to_list()
+        customer_ids = {
+            str(doc.customer_id)
+            for doc in (*branch_appts, *branch_invs)
+            if getattr(doc, "customer_id", None)
+        }
+        oids: List[PydanticObjectId] = []
+        for cid in customer_ids:
+            try:
+                oids.append(PydanticObjectId(cid))
+            except Exception:
+                continue
+        if not oids:
+            return 0
+        return await Customer.find(
+            {"_id": {"$in": oids}, "tenant_id": tenant_id, "is_deleted": False}
+        ).count()
+
+    async def _count_low_stock_items(
+        self,
+        tenant_id: Optional[str] = None,
+        salon_id: Optional[str] = None,
+    ) -> int:
+        query: Dict[str, Any] = {"is_deleted": False}
+        if tenant_id and tenant_id != "system":
+            query["tenant_id"] = tenant_id
+        if salon_id:
+            query["salon_id"] = salon_id
+        stocks = await ProductInventory.find(query).to_list()
         return sum(
             1
             for item in stocks
@@ -1518,13 +1822,26 @@ class DashboardService:
         )
 
     async def _get_inventory_overview_and_count(
-        self, tenant_id: str
+        self,
+        inventory_scope_id: str,
+        tenant_id: Optional[str] = None,
+        branch_scope: Optional[str] = None,
     ) -> Tuple[Optional[Any], int]:
         try:
-            overview = await self._inventory_service.overview(tenant_id)
-            return overview, len(overview.warnings)
+            overview = await self._inventory_service.overview(inventory_scope_id)
+            if overview and getattr(overview, "total_products", 0) > 0:
+                return overview, len(overview.warnings)
+            fallback_count = await self._count_low_stock_items(
+                tenant_id=tenant_id or inventory_scope_id,
+                salon_id=branch_scope,
+            )
+            return overview, fallback_count
         except Exception:
-            return None, 0
+            fallback_count = await self._count_low_stock_items(
+                tenant_id=tenant_id or inventory_scope_id,
+                salon_id=branch_scope,
+            )
+            return None, fallback_count
 
     async def _count_low_stock_for_tenant(self, tenant_id: str) -> int:
         _, count = await self._get_inventory_overview_and_count(tenant_id)

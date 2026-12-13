@@ -90,6 +90,7 @@ from app.models.bill import Bill
 from app.models.billing import Invoice, Payment
 from app.models.brand import Brand
 from app.models.customer import Customer
+from app.models.idempotency import IdempotencyRecord
 from app.models.inventory import InventoryItem, InventoryTransaction, ProductInventory
 from app.models.notification import Notification
 from app.models.notification_communication import BusinessAlert
@@ -153,6 +154,7 @@ async def billing_db():
             Invoice,
             Bill,
             Payment,
+            IdempotencyRecord,
             BusinessAlert,
             Notification,
             AuditLog,
