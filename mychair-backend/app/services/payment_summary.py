@@ -308,9 +308,17 @@ async def resolve_salon_timezone(tenant_id: str) -> ZoneInfo:
     """
     tz_candidate: Optional[str] = None
     try:
-        salon = await Salon.find_one({"tenant_id": tenant_id, "is_deleted": False})
-        if salon and getattr(salon, "timezone", None):
-            tz_candidate = str(salon.timezone).strip()
+        try:
+            scope_oid = PydanticObjectId(tenant_id)
+            branch_salon = await Salon.find_one({"_id": scope_oid, "is_deleted": False})
+            if branch_salon and getattr(branch_salon, "timezone", None):
+                tz_candidate = str(branch_salon.timezone).strip()
+        except Exception:
+            pass
+        if not tz_candidate or tz_candidate.upper() == "UTC":
+            salon = await Salon.find_one({"tenant_id": tenant_id, "is_deleted": False})
+            if salon and getattr(salon, "timezone", None):
+                tz_candidate = str(salon.timezone).strip()
     except Exception:
         tz_candidate = None
 
@@ -429,7 +437,13 @@ async def compute_salon_payment_summary(
 
     # Query payments within current local calendar month (includes today).
     payment_scope_clause: Dict[str, Any] = (
-        {"tenant_id": tenant_id, "salon_id": branch_filter}
+        {
+            "salon_id": branch_filter,
+            "$or": [
+                {"tenant_id": tenant_id},
+                {"tenant_id": None},
+            ],
+        }
         if is_branch_scoped
         else {
             "$or": [

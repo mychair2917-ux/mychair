@@ -61,7 +61,11 @@ from app.services.attendance import AttendanceService
 from app.services.incentive import IncentiveCalculationService, InvoiceIncentiveSummary
 from app.services.inventory import InventoryService
 from app.services.my_earnings import MyEarningsService
-from app.services.payment_summary import compute_salon_payment_summary, resolve_salon_timezone
+from app.services.payment_summary import (
+    compute_salon_payment_summary,
+    invoice_has_additive_tax,
+    resolve_salon_timezone,
+)
 from app.services.subscription_service import SubscriptionService
 from app.utils.timezone import KOLKATA_TZ, now_utc
 
@@ -116,9 +120,15 @@ class DashboardService:
 
     @staticmethod
     def _invoice_net_revenue(inv: Invoice) -> float:
+        additive_tax = (
+            float(getattr(inv, "tax_amount", 0.0) or 0.0)
+            if invoice_has_additive_tax(inv)
+            else 0.0
+        )
         return max(
             float(getattr(inv, "total_amount", 0.0) or 0.0)
-            - float(getattr(inv, "tip_amount", 0.0) or 0.0),
+            - float(getattr(inv, "tip_amount", 0.0) or 0.0)
+            - additive_tax,
             0.0,
         )
 
@@ -416,6 +426,7 @@ class DashboardService:
         *,
         tenant_id: Optional[str] = None,
         branch_scope: Optional[str] = None,
+        scoped_salon: Optional[str] = None,
         preloaded_invoices: Optional[List[Invoice]] = None,
         preloaded_net_rev_map: Optional[Dict[str, float]] = None,
     ) -> float:
@@ -428,14 +439,23 @@ class DashboardService:
                 preloaded_invoices, preloaded_net_rev_map, day_start_utc, day_end_utc
             )
 
-        invoice_query: Dict[str, Any] = {
-            "is_deleted": False,
-            "status": {"$nin": ["VOIDED", "DRAFT"]},
+        date_or = {
             "$or": [
                 {"finalized_at": {"$gte": day_start_utc, "$lt": day_end_utc}},
                 {"finalized_at": None, "created_at": {"$gte": day_start_utc, "$lt": day_end_utc}},
-            ],
+            ]
         }
+        invoice_query: Dict[str, Any] = {
+            "is_deleted": False,
+            "status": {"$nin": ["VOIDED", "DRAFT"]},
+        }
+        if scoped_salon:
+            invoice_query["$and"] = [
+                date_or,
+                {"$or": [{"tenant_id": scoped_salon}, {"salon_id": scoped_salon}]},
+            ]
+        else:
+            invoice_query.update(date_or)
         if tenant_id:
             invoice_query["tenant_id"] = tenant_id
         if branch_scope:
@@ -653,7 +673,7 @@ class DashboardService:
             revenue = await self._calculate_revenue_for_day(
                 day_start_utc,
                 day_end_utc,
-                tenant_id=scoped_salon,
+                scoped_salon=scoped_salon,
             )
             is_today = target_date == today_local_date
             label = "Today's Revenue (All Salons)" if is_today else "Revenue (All Salons)"
@@ -662,7 +682,7 @@ class DashboardService:
             tenant_id = self._require_tenant_scope(user, salon_id)
             await self._assert_same_tenant_or_raise(tenant_id, salon_id)
             branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
-            tz = await resolve_salon_timezone(tenant_id)
+            tz = await resolve_salon_timezone(branch_scope or tenant_id)
             target_date, today_local_date, day_start_utc, day_end_utc = (
                 self._resolve_target_revenue_date(date_str, tz)
             )
@@ -782,16 +802,23 @@ class DashboardService:
 
         min_invoice_date = min(month_start, today_start - timedelta(days=6))
         max_invoice_date = max(month_end, today_end)
-        invoice_query: Dict[str, Any] = {
-            "is_deleted": False,
-            "status": {"$nin": ["VOIDED", "DRAFT"]},
+        date_or = {
             "$or": [
                 {"finalized_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
                 {"finalized_at": None, "created_at": {"$gte": min_invoice_date, "$lt": max_invoice_date}},
-            ],
+            ]
+        }
+        invoice_query: Dict[str, Any] = {
+            "is_deleted": False,
+            "status": {"$nin": ["VOIDED", "DRAFT"]},
         }
         if scoped_salon:
-            invoice_query["tenant_id"] = scoped_salon
+            invoice_query["$and"] = [
+                date_or,
+                {"$or": [{"tenant_id": scoped_salon}, {"salon_id": scoped_salon}]},
+            ]
+        else:
+            invoice_query.update(date_or)
         raw_invoices = await Invoice.find(invoice_query).to_list()
         all_invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_invoices)
 
@@ -806,7 +833,7 @@ class DashboardService:
             today_revenue = await self._calculate_revenue_for_day(
                 rev_start,
                 rev_end,
-                tenant_id=scoped_salon,
+                scoped_salon=scoped_salon,
             )
         monthly_revenue = round(
             sum(
@@ -1007,7 +1034,9 @@ class DashboardService:
         salon_id: Optional[str] = None,
         revenue_date: Optional[str] = None,
     ) -> DashboardResponse:
-        salon_tz = await resolve_salon_timezone(tenant_id)
+        branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
+        effective_salon = branch_scope or tenant_id
+        salon_tz = await resolve_salon_timezone(effective_salon)
         today = now_utc()
         today_local = today.astimezone(salon_tz)
         today_local_date = today_local.date()
@@ -1026,9 +1055,6 @@ class DashboardService:
         min_invoice_date = min(month_start, today_start - timedelta(days=6))
         max_invoice_date = max(month_end, today_end)
         active_cutoff = today - timedelta(days=90)
-
-        branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
-        effective_salon = branch_scope or tenant_id
 
         scoped_base_query: Dict[str, Any] = dict(base_query)
         if branch_scope:
@@ -1312,12 +1338,12 @@ class DashboardService:
         merged_permissions: Dict[str, bool],
         salon_id: Optional[str] = None,
     ) -> DashboardResponse:
-        salon_tz = await resolve_salon_timezone(tenant_id)
+        branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
+        effective_salon = branch_scope or tenant_id
+        salon_tz = await resolve_salon_timezone(effective_salon)
         today = now_utc()
         today_local = today.astimezone(salon_tz)
         today_start, today_end = self._day_range(today, salon_tz)
-        branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
-        effective_salon = branch_scope or tenant_id
         scoped_base_query: Dict[str, Any] = {"tenant_id": tenant_id, "is_deleted": False}
         if branch_scope:
             scoped_base_query["salon_id"] = branch_scope

@@ -115,7 +115,11 @@ class IncentiveCalculationService:
             collected_ratio = min(max(effective_gross_paid / total_amount, 0.0), 1.0)
 
         refund_ratio = min(max(total_refunded / total_amount, 0.0), 1.0) if total_refunded > 0 else 0.0
-        net_collection_ratio = max(round(collected_ratio - refund_ratio, 6), 0.0)
+        if gross_paid is not None:
+            net_paid = max(effective_gross_paid - total_refunded, 0.0)
+            net_collection_ratio = min(max(round(net_paid / total_amount, 6), 0.0), 1.0)
+        else:
+            net_collection_ratio = max(round(collected_ratio - refund_ratio, 6), 0.0)
         return collected_ratio, refund_ratio, net_collection_ratio
 
     @classmethod
@@ -142,10 +146,14 @@ class IncentiveCalculationService:
                 not in {"FAILED", "CANCELLED", "VOIDED", "REVERSED"}
             ]
             if active_payments:
-                total_refunded = sum(
-                    max(float(getattr(p, "refunded_amount", 0.0) or 0.0), 0.0)
-                    for p in active_payments
-                )
+                for p in active_payments:
+                    p_amt = max(float(getattr(p, "amount", 0.0) or 0.0), 0.0)
+                    p_ref = max(float(getattr(p, "refunded_amount", 0.0) or 0.0), 0.0)
+                    p_status_item = (getattr(p, "status", "") or "").strip().upper()
+                    if p_status_item == "REFUNDED" and p_ref <= 0.0:
+                        total_refunded += p_amt
+                    else:
+                        total_refunded += min(p_ref, p_amt) if p_amt > 0 else p_ref
                 gross_from_payments = sum(
                     max(float(getattr(p, "amount", 0.0) or 0.0), 0.0)
                     for p in active_payments

@@ -11,6 +11,7 @@ from app.core.branch_scope import (
     resolve_branch_scope_or_raise,
 )
 from app.models.user import User
+from app.models.appointment import Appointment
 from app.models.billing import Invoice, Payment
 from app.models.customer import Customer
 from app.models.salon import Salon
@@ -44,6 +45,7 @@ from app.services.payment_summary import (
     invoice_has_additive_tax,
     matches_payment_method_filter,
     resolve_payment_breakdown,
+    resolve_salon_timezone,
 )
 from app.services.tip import tip_service
 from app.services.whatsapp import WhatsAppService
@@ -159,6 +161,35 @@ def _parse_date_yyyy_mm_dd(value: Optional[str]) -> Optional[datetime]:
             status_code=422,
             detail=f"Invalid date format '{value}'. Expected YYYY-MM-DD.",
         ) from exc
+
+
+async def _find_cancelled_or_deleted_appointment_ids(
+    appointment_ids: List[str],
+) -> set[str]:
+    """Return appointment_ids whose Appointment is soft-deleted or CANCELLED."""
+    oids: List[PydanticObjectId] = []
+    seen: set[str] = set()
+    for raw_id in appointment_ids:
+        cleaned = str(raw_id or "").strip()
+        if not cleaned or cleaned in seen:
+            continue
+        try:
+            oids.append(PydanticObjectId(cleaned))
+            seen.add(cleaned)
+        except Exception:
+            continue
+    if not oids:
+        return set()
+    try:
+        cancelled_appts = await Appointment.find(
+            {
+                "_id": {"$in": oids},
+                "$or": [{"is_deleted": True}, {"status": "CANCELLED"}],
+            }
+        ).to_list()
+        return {str(a.id) for a in cancelled_appts if getattr(a, "id", None)}
+    except Exception:
+        return set()
 
 
 @router.get("/bills")
@@ -279,8 +310,6 @@ async def list_bills(
         start_dt = _parse_date_yyyy_mm_dd(start_date_str)
         end_dt = _parse_date_yyyy_mm_dd(end_date_str)
         if start_dt or end_dt:
-            from app.services.payment_summary import resolve_salon_timezone
-
             salon_tz = await resolve_salon_timezone(tz_target_id)
             query["created_at"] = {}
             if start_dt:
@@ -343,10 +372,23 @@ async def list_bills(
                 matched_pairs.append((inv, inv_payments, payment_info))
 
         include_inactive_in_totals = isinstance(bill_status, str) and bool(bill_status.strip())
+        cancelled_appt_ids: set[str] = set()
+        if not include_inactive_in_totals:
+            cancelled_appt_ids = await _find_cancelled_or_deleted_appointment_ids(
+                [
+                    str(inv.appointment_id)
+                    for inv, _, _ in matched_pairs
+                    if getattr(inv, "appointment_id", None)
+                ]
+            )
         eligible_pairs = [
             (inv, inv_pmts, payment_info)
             for inv, inv_pmts, payment_info in matched_pairs
-            if include_inactive_in_totals or (getattr(inv, "status", "") or "").upper() not in {"VOIDED", "DRAFT"}
+            if include_inactive_in_totals
+            or (
+                (getattr(inv, "status", "") or "").upper() not in {"VOIDED", "DRAFT"}
+                and str(getattr(inv, "appointment_id", "") or "") not in cancelled_appt_ids
+            )
         ]
         total = len(matched_pairs)
         total_bills_in_totals = len(eligible_pairs)
@@ -373,10 +415,23 @@ async def list_bills(
         total_bills_in_totals = total
         include_inactive_in_totals = isinstance(bill_status, str) and bool(bill_status.strip())
         totals_query = (
-            query
+            dict(query)
             if include_inactive_in_totals
             else {**query, "status": {"$nin": ["VOIDED", "DRAFT"]}}
         )
+        if not include_inactive_in_totals and total > 0:
+            try:
+                appt_rows = await Invoice.get_pymongo_collection().find(
+                    {**totals_query, "appointment_id": {"$ne": None}},
+                    {"appointment_id": 1},
+                ).to_list(length=None)
+                cancelled_appt_ids = await _find_cancelled_or_deleted_appointment_ids(
+                    [str(r.get("appointment_id")) for r in appt_rows if r.get("appointment_id")]
+                )
+                if cancelled_appt_ids:
+                    totals_query["appointment_id"] = {"$nin": list(cancelled_appt_ids)}
+            except Exception:
+                pass
         if total > 0:
             try:
                 effective_tax_expr = {

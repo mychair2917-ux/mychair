@@ -1749,6 +1749,7 @@ class BillingService:
         remaining: float,
         target_breakdown: Optional[List[PaymentBreakdownItem]] = None,
         idempotency_key: Optional[str] = None,
+        preserve_historical_date: bool = False,
         session: Any = None,
     ) -> None:
         """Keep Payment ledger records consistent with edited invoice totals, method, and split breakdown without creating duplicates."""
@@ -1804,17 +1805,22 @@ class BillingService:
         )
         # Preserve original payment timestamp when re-allocating/splitting payments on an
         # already-paid historical bill so historical collections stay in their original date.
-        default_payment_date = (
-            (
+        if existing_payments:
+            default_payment_date = (
                 getattr(existing_payments[0], "payment_date", None)
                 or getattr(existing_payments[0], "created_at", None)
                 or getattr(invoice, "finalized_at", None)
                 or getattr(invoice, "created_at", None)
                 or now_utc()
             )
-            if existing_payments
-            else now_utc()
-        )
+        elif preserve_historical_date:
+            default_payment_date = (
+                getattr(invoice, "finalized_at", None)
+                or getattr(invoice, "created_at", None)
+                or now_utc()
+            )
+        else:
+            default_payment_date = now_utc()
 
         # Explicit split/breakdown reconciliation path: reconcile editable_payments directly
         # against the requested breakdown without leaving stale allocations or duplicates.
@@ -2003,7 +2009,7 @@ class BillingService:
                     paid_amount_after=target_paid,
                     remaining_amount_after=target_remaining,
                     idempotency_key=pmt_idem_key,
-                    payment_date=now_utc(),
+                    payment_date=default_payment_date,
                 )
                 await payment.insert(**sk)
                 if pmt_idem_key:
@@ -2388,6 +2394,7 @@ class BillingService:
                 remaining=invoice.remaining_amount,
                 target_breakdown=target_breakdown if payments is not None else None,
                 idempotency_key=idempotency_key,
+                preserve_historical_date=prev_paid_val > 0.01,
                 session=session,
             )
 
