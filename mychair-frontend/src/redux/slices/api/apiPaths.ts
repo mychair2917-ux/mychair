@@ -189,6 +189,7 @@ export const API_PATHS = {
     REWARD_SEGMENT_DETAIL: (id: string) => `/reward-settings/segments/${id}`,
   },
   DASHBOARD: '/dashboard',
+  DASHBOARD_REVENUE: '/dashboard/revenue',
   NOTIFICATIONS: {
     LIST: '/notifications',
     UNREAD_COUNT: '/notifications/unread-count',

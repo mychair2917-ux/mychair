@@ -44,3 +44,45 @@ export function buildMyEarningsPath(options: {
   }
   return `/orgs/${options.orgId}/${options.orgRoutePath}${search}`;
 }
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isValidIsoDate(dateStr: string | null | undefined): dateStr is string {
+  if (!dateStr || !ISO_DATE_RE.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+export function isFutureRevenueDate(dateStr: string, todayDateStr: string): boolean {
+  if (!isValidIsoDate(dateStr) || !isValidIsoDate(todayDateStr)) return false;
+  return dateStr > todayDateStr;
+}
+
+export function clampRevenueDate(dateStr: string | null | undefined, todayDateStr: string): string {
+  if (!isValidIsoDate(dateStr)) return todayDateStr;
+  return dateStr > todayDateStr ? todayDateStr : dateStr;
+}
+
+export function shiftIsoDate(dateStr: string, deltaDays: number): string {
+  if (!isValidIsoDate(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const year = dt.getUTCFullYear();
+  const month = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(dt.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getRevenueCardLabel(
+  baseLabel: string,
+  selectedDate: string,
+  todayDate: string
+): string {
+  if (selectedDate === todayDate) return baseLabel;
+  return baseLabel.replace(/^Today's\s+/i, '');
+}

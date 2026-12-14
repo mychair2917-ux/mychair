@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import defaultdict
 from beanie import PydanticObjectId
 from beanie.exceptions import CollectionWasNotInitialized
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -25,7 +26,7 @@ from app.auth.rbac_config import (
 )
 from app.constants.leave_options import LEAVE_STATUS_PENDING
 from app.core import tenant_context
-from app.core.exceptions import ResourceNotFoundException
+from app.core.exceptions import PermissionDeniedException, ResourceNotFoundException, SalonERPException
 from app.models.appointment import Appointment
 from app.models.billing import Invoice, Payment
 from app.models.customer import Customer
@@ -33,12 +34,14 @@ from app.models.inventory import ProductInventory
 from app.models.leave_request import LeaveRequest
 from app.models.notification import Notification
 from app.models.notification_communication import BusinessAlert, SubscriptionNotification
+from app.models.salon import Salon
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.schemas.dashboard import (
     AttendanceSnapshot,
     DashboardAlert,
     DashboardAppointmentItem,
+    DashboardDateRevenueResponse,
     DashboardKpi,
     DashboardOperation,
     DashboardPaymentSummary,
@@ -311,6 +314,139 @@ class DashboardService:
             )
         return False
 
+    def _can_view_historical_revenue(
+        self, role: str, merged_permissions: Optional[Dict[str, bool]] = None
+    ) -> bool:
+        """
+        Date-wise historical revenue selection is restricted to Super Admin and Salon Owner
+        (respecting explicit billing_finance permission overrides if present).
+        """
+        normalized = normalize_role(role) or role
+        if normalized == ROLE_SUPER_ADMIN:
+            return True
+        if normalized == ROLE_SALON_OWNER:
+            if merged_permissions and Module.BILLING_FINANCE.value in merged_permissions:
+                return bool(merged_permissions[Module.BILLING_FINANCE.value])
+            return True
+        return False
+
+    def _resolve_target_revenue_date(
+        self, date_str: Optional[str], tz: ZoneInfo
+    ) -> Tuple[date, date, datetime, datetime]:
+        """
+        Parse and validate an optional YYYY-MM-DD date in the configured timezone.
+        Rejects malformed or future dates and returns UTC day boundaries [start, end).
+        """
+        today_local_date = now_utc().astimezone(tz).date()
+        cleaned = (date_str or "").strip() if isinstance(date_str, str) else ""
+        if not cleaned:
+            target_date = today_local_date
+        else:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+                raise SalonERPException(
+                    status_code=400,
+                    detail="Invalid date format. Expected YYYY-MM-DD.",
+                )
+            try:
+                target_date = date.fromisoformat(cleaned)
+            except ValueError as exc:
+                raise SalonERPException(
+                    status_code=400,
+                    detail="Invalid calendar date.",
+                ) from exc
+            if target_date > today_local_date:
+                raise SalonERPException(
+                    status_code=400,
+                    detail="Future dates are not allowed.",
+                )
+
+        local_start = datetime(
+            target_date.year, target_date.month, target_date.day, 0, 0, 0, tzinfo=tz
+        )
+        local_end = local_start + timedelta(days=1)
+        return (
+            target_date,
+            today_local_date,
+            local_start.astimezone(timezone.utc),
+            local_end.astimezone(timezone.utc),
+        )
+
+    async def _assert_same_tenant_or_raise(
+        self, tenant_id: str, salon_id: Optional[str]
+    ) -> None:
+        """Prevent non-super-admin users from targeting another salon/tenant via salonId."""
+        requested = (salon_id or "").strip() if isinstance(salon_id, str) else ""
+        if not requested or requested == tenant_id:
+            return
+        try:
+            oid = PydanticObjectId(requested)
+        except Exception:
+            return
+        salon_doc = await Salon.find_one({"_id": oid, "is_deleted": False})
+        if salon_doc is not None:
+            doc_tenant = str(getattr(salon_doc, "tenant_id", "") or "").strip()
+            if doc_tenant and doc_tenant != tenant_id:
+                raise PermissionDeniedException(detail="Cross-salon access is not allowed")
+            return
+        tenant_doc = await Tenant.find_one({"_id": oid, "is_deleted": False})
+        if tenant_doc is not None and str(tenant_doc.id) != tenant_id:
+            raise PermissionDeniedException(detail="Cross-salon access is not allowed")
+
+    def _sum_net_revenue_in_window(
+        self,
+        invoices: List[Invoice],
+        net_rev_map: Dict[str, float],
+        window_start_utc: datetime,
+        window_end_utc: datetime,
+    ) -> float:
+        return round(
+            sum(
+                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
+                for inv in invoices
+                if self._invoice_ledger_dt(inv)
+                and window_start_utc <= self._ensure_utc(self._invoice_ledger_dt(inv)) < window_end_utc
+            ),
+            2,
+        )
+
+    async def _calculate_revenue_for_day(
+        self,
+        day_start_utc: datetime,
+        day_end_utc: datetime,
+        *,
+        tenant_id: Optional[str] = None,
+        branch_scope: Optional[str] = None,
+        preloaded_invoices: Optional[List[Invoice]] = None,
+        preloaded_net_rev_map: Optional[Dict[str, float]] = None,
+    ) -> float:
+        """
+        Calculate collected net revenue for a single UTC day window using the canonical
+        invoice + payment + cancellation/refund reconciliation pipeline.
+        """
+        if preloaded_invoices is not None and preloaded_net_rev_map is not None:
+            return self._sum_net_revenue_in_window(
+                preloaded_invoices, preloaded_net_rev_map, day_start_utc, day_end_utc
+            )
+
+        invoice_query: Dict[str, Any] = {
+            "is_deleted": False,
+            "status": {"$nin": ["VOIDED", "DRAFT"]},
+            "$or": [
+                {"finalized_at": {"$gte": day_start_utc, "$lt": day_end_utc}},
+                {"finalized_at": None, "created_at": {"$gte": day_start_utc, "$lt": day_end_utc}},
+            ],
+        }
+        if tenant_id:
+            invoice_query["tenant_id"] = tenant_id
+        if branch_scope:
+            invoice_query["salon_id"] = branch_scope
+
+        raw_invoices = await Invoice.find(invoice_query).to_list()
+        active_invoices, net_rev_map, _ = await self._build_invoice_revenue_context(raw_invoices)
+        return self._sum_net_revenue_in_window(
+            active_invoices, net_rev_map, day_start_utc, day_end_utc
+        )
+
     async def _build_personal_earnings_overview(
         self, user: User
     ) -> Tuple[Any, PersonalEarningsOverview]:
@@ -454,18 +590,28 @@ class DashboardService:
         user: User,
         salon_id: Optional[str],
         merged_permissions: Dict[str, bool],
+        revenue_date: Optional[str] = None,
     ) -> DashboardResponse:
+        cleaned_rev_date = (
+            revenue_date.strip() if isinstance(revenue_date, str) and revenue_date.strip() else None
+        )
+        if cleaned_rev_date and not self._can_view_historical_revenue(user.role, merged_permissions):
+            raise PermissionDeniedException(
+                detail="You do not have permission to view historical revenue"
+            )
         role_view = self._resolve_role_view(user.role)
         if role_view == "super_admin":
             dashboard = await self._build_super_admin_dashboard(
-                user, merged_permissions, salon_id=salon_id
+                user, merged_permissions, salon_id=salon_id, revenue_date=cleaned_rev_date
             )
             dashboard.kpis.extend(await self._notification_kpis(user, salon_id, role_view))
             return dashboard
         if role_view == "admin":
             tenant_id = self._require_tenant_scope(user, salon_id)
+            if cleaned_rev_date:
+                await self._assert_same_tenant_or_raise(tenant_id, salon_id)
             dashboard = await self._build_admin_dashboard(
-                user, tenant_id, merged_permissions, salon_id=salon_id
+                user, tenant_id, merged_permissions, salon_id=salon_id, revenue_date=cleaned_rev_date
             )
             dashboard.kpis.extend(await self._notification_kpis(user, tenant_id, role_view))
             return dashboard
@@ -480,6 +626,67 @@ class DashboardService:
         dashboard = await self._build_staff_dashboard(user, tenant_id, merged_permissions)
         dashboard.kpis.extend(await self._notification_kpis(user, tenant_id, role_view))
         return dashboard
+
+    async def get_date_revenue(
+        self,
+        user: User,
+        date_str: Optional[str] = None,
+        salon_id: Optional[str] = None,
+        merged_permissions: Optional[Dict[str, bool]] = None,
+    ) -> DashboardDateRevenueResponse:
+        if not self._can_view_historical_revenue(user.role, merged_permissions):
+            raise PermissionDeniedException(
+                detail="You do not have permission to view historical revenue"
+            )
+
+        normalized = normalize_role(user.role) or user.role
+        if normalized == ROLE_SUPER_ADMIN:
+            scoped_salon = (
+                salon_id.strip()
+                if isinstance(salon_id, str) and salon_id.strip() and salon_id.strip() != "system"
+                else None
+            )
+            tz = await resolve_salon_timezone(scoped_salon) if scoped_salon else KOLKATA_TZ
+            target_date, today_local_date, day_start_utc, day_end_utc = (
+                self._resolve_target_revenue_date(date_str, tz)
+            )
+            revenue = await self._calculate_revenue_for_day(
+                day_start_utc,
+                day_end_utc,
+                tenant_id=scoped_salon,
+            )
+            is_today = target_date == today_local_date
+            label = "Today's Revenue (All Salons)" if is_today else "Revenue (All Salons)"
+            scope = "salon" if scoped_salon else "all_salons"
+        else:
+            tenant_id = self._require_tenant_scope(user, salon_id)
+            await self._assert_same_tenant_or_raise(tenant_id, salon_id)
+            branch_scope = self._resolve_branch_scope(user, tenant_id, salon_id)
+            tz = await resolve_salon_timezone(tenant_id)
+            target_date, today_local_date, day_start_utc, day_end_utc = (
+                self._resolve_target_revenue_date(date_str, tz)
+            )
+            revenue = await self._calculate_revenue_for_day(
+                day_start_utc,
+                day_end_utc,
+                tenant_id=tenant_id,
+                branch_scope=branch_scope,
+            )
+            is_today = target_date == today_local_date
+            label = "Today's Revenue" if is_today else "Revenue"
+            scope = "salon"
+
+        return DashboardDateRevenueResponse(
+            date=target_date.isoformat(),
+            today_date=today_local_date.isoformat(),
+            is_today=is_today,
+            revenue=revenue,
+            formatted_revenue=self._format_currency(revenue),
+            label=label,
+            currency="INR",
+            timezone=getattr(tz, "key", "Asia/Kolkata"),
+            scope=scope,
+        )
 
     async def _notification_kpis(
         self,
@@ -532,6 +739,7 @@ class DashboardService:
         user: User,
         merged_permissions: Dict[str, bool],
         salon_id: Optional[str] = None,
+        revenue_date: Optional[str] = None,
     ) -> DashboardResponse:
         today = now_utc()
         scoped_salon = (
@@ -541,8 +749,17 @@ class DashboardService:
         )
         platform_tz = await resolve_salon_timezone(scoped_salon) if scoped_salon else KOLKATA_TZ
         today_local = today.astimezone(platform_tz)
+        today_local_date = today_local.date()
         today_start, today_end = self._day_range(today, platform_tz)
         month_start, month_end = self._month_range(today_local.month, today_local.year, platform_tz)
+        if revenue_date:
+            target_rev_date, today_local_date, rev_start, rev_end = (
+                self._resolve_target_revenue_date(revenue_date, platform_tz)
+            )
+        else:
+            target_rev_date = today_local_date
+            rev_start, rev_end = today_start, today_end
+        is_today_revenue = target_rev_date == today_local_date
 
         tenant_query: Dict[str, Any] = {"is_deleted": False}
         user_query: Dict[str, Any] = {"is_deleted": False}
@@ -578,15 +795,19 @@ class DashboardService:
         raw_invoices = await Invoice.find(invoice_query).to_list()
         all_invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_invoices)
 
-        today_revenue = round(
-            sum(
-                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
-                for inv in all_invoices
-                if self._invoice_ledger_dt(inv)
-                and today_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < today_end
-            ),
-            2,
-        )
+        if rev_start >= min_invoice_date and rev_end <= max_invoice_date:
+            today_revenue = await self._calculate_revenue_for_day(
+                rev_start,
+                rev_end,
+                preloaded_invoices=all_invoices,
+                preloaded_net_rev_map=net_rev_map,
+            )
+        else:
+            today_revenue = await self._calculate_revenue_for_day(
+                rev_start,
+                rev_end,
+                tenant_id=scoped_salon,
+            )
         monthly_revenue = round(
             sum(
                 net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
@@ -655,7 +876,7 @@ class DashboardService:
             ),
             DashboardKpi(
                 key="today_revenue",
-                label="Today's Revenue (All Salons)",
+                label="Today's Revenue (All Salons)" if is_today_revenue else "Revenue (All Salons)",
                 value=self._format_currency(today_revenue),
                 tone="emerald",
             ),
@@ -772,6 +993,10 @@ class DashboardService:
             top_staff=top_staff,
             operations=operations,
             alerts=alerts,
+            revenue_date=target_rev_date.isoformat(),
+            revenue_today_date=today_local_date.isoformat(),
+            revenue_timezone=getattr(platform_tz, "key", "Asia/Kolkata"),
+            can_select_revenue_date=self._can_view_historical_revenue(user.role, merged_permissions),
         )
 
     async def _build_admin_dashboard(
@@ -780,12 +1005,22 @@ class DashboardService:
         tenant_id: str,
         merged_permissions: Dict[str, bool],
         salon_id: Optional[str] = None,
+        revenue_date: Optional[str] = None,
     ) -> DashboardResponse:
         salon_tz = await resolve_salon_timezone(tenant_id)
         today = now_utc()
         today_local = today.astimezone(salon_tz)
+        today_local_date = today_local.date()
         today_start, today_end = self._day_range(today, salon_tz)
         month_start, month_end = self._month_range(today_local.month, today_local.year, salon_tz)
+        if revenue_date:
+            target_rev_date, today_local_date, rev_start, rev_end = (
+                self._resolve_target_revenue_date(revenue_date, salon_tz)
+            )
+        else:
+            target_rev_date = today_local_date
+            rev_start, rev_end = today_start, today_end
+        is_today_revenue = target_rev_date == today_local_date
         base_query = {"tenant_id": tenant_id, "is_deleted": False}
 
         min_invoice_date = min(month_start, today_start - timedelta(days=6))
@@ -886,15 +1121,20 @@ class DashboardService:
 
         invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_invoices)
 
-        today_revenue = round(
-            sum(
-                net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
-                for inv in invoices
-                if self._invoice_ledger_dt(inv)
-                and today_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < today_end
-            ),
-            2,
-        )
+        if rev_start >= min_invoice_date and rev_end <= max_invoice_date:
+            today_revenue = await self._calculate_revenue_for_day(
+                rev_start,
+                rev_end,
+                preloaded_invoices=invoices,
+                preloaded_net_rev_map=net_rev_map,
+            )
+        else:
+            today_revenue = await self._calculate_revenue_for_day(
+                rev_start,
+                rev_end,
+                tenant_id=tenant_id,
+                branch_scope=branch_scope,
+            )
         monthly_revenue = round(
             sum(
                 net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
@@ -943,7 +1183,7 @@ class DashboardService:
         kpis = [
             DashboardKpi(
                 key="today_revenue",
-                label="Today's Revenue",
+                label="Today's Revenue" if is_today_revenue else "Revenue",
                 value=self._format_currency(today_revenue),
                 tone="emerald",
             ),
@@ -1059,6 +1299,10 @@ class DashboardService:
             alerts=alerts,
             attendance_summary=attendance_summary,
             payment_summary=payment_summary,
+            revenue_date=target_rev_date.isoformat(),
+            revenue_today_date=today_local_date.isoformat(),
+            revenue_timezone=getattr(salon_tz, "key", "Asia/Kolkata"),
+            can_select_revenue_date=self._can_view_historical_revenue(user.role, merged_permissions),
         )
 
     async def _build_manager_dashboard(
@@ -1173,14 +1417,11 @@ class DashboardService:
                 }
             ).to_list()
             invoices, net_rev_map, summaries_map = await self._build_invoice_revenue_context(raw_mgr_invoices)
-            today_revenue = round(
-                sum(
-                    net_rev_map.get(str(getattr(inv, "id", None) or id(inv)), 0.0)
-                    for inv in invoices
-                    if self._invoice_ledger_dt(inv)
-                    and today_start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < today_end
-                ),
-                2,
+            today_revenue = await self._calculate_revenue_for_day(
+                today_start,
+                today_end,
+                preloaded_invoices=invoices,
+                preloaded_net_rev_map=net_rev_map,
             )
             kpis.append(
                 DashboardKpi(

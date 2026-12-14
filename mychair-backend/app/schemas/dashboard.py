@@ -174,3 +174,19 @@ class DashboardResponse(BaseModel):
     payment_summary: Optional[DashboardPaymentSummary] = None
     personal_earnings: Optional[PersonalEarningsOverview] = None
     team_performance: Optional[TeamPerformanceOverview] = None
+    revenue_date: Optional[str] = None
+    revenue_today_date: Optional[str] = None
+    revenue_timezone: Optional[str] = None
+    can_select_revenue_date: bool = False
+
+
+class DashboardDateRevenueResponse(BaseModel):
+    date: str
+    today_date: str
+    is_today: bool
+    revenue: float = 0.0
+    formatted_revenue: str = "0.00"
+    label: str
+    currency: str = "INR"
+    timezone: str = "Asia/Kolkata"
+    scope: Literal["all_salons", "salon"] = "salon"

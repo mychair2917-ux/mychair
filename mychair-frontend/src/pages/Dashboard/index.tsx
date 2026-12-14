@@ -1,11 +1,23 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 
-import { isSuperAdmin } from '../../config/rbac';
+import { showToast } from '../../components/common/Toast/toastService';
+import { isSuperAdmin, normalizeRole } from '../../config/rbac';
+import { ROLES } from '../../constants';
 import { getUserDisplayName } from '../../redux/slices/auth/authSlice';
 import { useAppSelector } from '../../redux/hooks';
-import { useGetDashboardQuery } from '../../redux/slices/dashboard/dashboardApi';
+import {
+  useGetDashboardQuery,
+  useGetDashboardRevenueQuery,
+} from '../../redux/slices/dashboard/dashboardApi';
 import { getApiErrorMessage } from '../../utils/apiErrors';
+import { getTodayIstDateStr } from '../../utils/utilities';
 import { useDashboardActions } from './dashboardActions';
+import {
+  clampRevenueDate,
+  isFutureRevenueDate,
+  isValidIsoDate,
+  shiftIsoDate,
+} from './dashboardHelpers';
 import {
   AlertsPanel,
   DashboardSkeleton,
@@ -15,6 +27,7 @@ import {
   PerformanceList,
   PersonalEarningsSection,
   QuickActionsBar,
+  RevenueHistoryControls,
   StaffPerformancePanel,
   TeamPerformanceSection,
   TrendCharts,
@@ -25,6 +38,9 @@ const Dashboard: React.FC = () => {
   const orgId = useAppSelector((state) => state.auth.orgId);
   const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
   const { handleAction, navigateToLeave, navigateToMyEarnings } = useDashboardActions();
+  const [selectedRevenueDate, setSelectedRevenueDate] = useState<string>('');
+  const [hasSelectedDate, setHasSelectedDate] = useState<boolean>(false);
+
   const displayName = useMemo(() => {
     const name = getUserDisplayName(user);
     if (name && name !== 'User') return name;
@@ -41,6 +57,94 @@ const Dashboard: React.FC = () => {
   );
 
   const dashboard = data?.data;
+
+  const normalizedRole = normalizeRole(user?.role);
+  const canSelectRevenueDate = Boolean(
+    dashboard?.can_select_revenue_date &&
+      (normalizedRole === ROLES.SUPER_ADMIN || normalizedRole === ROLES.SALON_OWNER)
+  );
+  const revenueTodayDate = dashboard?.revenue_today_date || getTodayIstDateStr();
+  const effectiveRevenueDate = clampRevenueDate(
+    selectedRevenueDate || revenueTodayDate,
+    revenueTodayDate
+  );
+
+  const {
+    data: revenueData,
+    isFetching: isRevenueFetching,
+    isError: isRevenueError,
+    refetch: refetchRevenue,
+  } = useGetDashboardRevenueQuery(
+    {
+      date: effectiveRevenueDate,
+      ...(salonId ? { salonId } : {}),
+    },
+    {
+      skip: !canSelectRevenueDate || !hasSelectedDate || !effectiveRevenueDate,
+    }
+  );
+
+  const handleRevenueDateChange = useCallback(
+    (nextDate: string) => {
+      if (!isValidIsoDate(nextDate)) return;
+      if (isFutureRevenueDate(nextDate, revenueTodayDate)) {
+        showToast('warning', 'Future dates cannot be selected.');
+        return;
+      }
+      setSelectedRevenueDate(nextDate);
+      setHasSelectedDate(true);
+    },
+    [revenueTodayDate]
+  );
+
+  const handlePrevRevenueDay = useCallback(() => {
+    handleRevenueDateChange(shiftIsoDate(effectiveRevenueDate, -1));
+  }, [effectiveRevenueDate, handleRevenueDateChange]);
+
+  const handleNextRevenueDay = useCallback(() => {
+    if (effectiveRevenueDate >= revenueTodayDate) return;
+    handleRevenueDateChange(shiftIsoDate(effectiveRevenueDate, 1));
+  }, [effectiveRevenueDate, handleRevenueDateChange, revenueTodayDate]);
+
+  const handleResetRevenueToday = useCallback(() => {
+    setSelectedRevenueDate(revenueTodayDate);
+    setHasSelectedDate(true);
+  }, [revenueTodayDate]);
+
+  const revenueHistory: RevenueHistoryControls | undefined = useMemo(() => {
+    if (!canSelectRevenueDate) return undefined;
+    const matchedRevenue =
+      hasSelectedDate && revenueData?.data?.date === effectiveRevenueDate
+        ? revenueData.data
+        : undefined;
+    return {
+      selectedDate: effectiveRevenueDate,
+      todayDate: revenueTodayDate,
+      isToday: effectiveRevenueDate === revenueTodayDate,
+      isLoading: isRevenueFetching,
+      isError: isRevenueError,
+      overrideValue: matchedRevenue?.formatted_revenue,
+      overrideLabel: matchedRevenue?.label,
+      onDateChange: handleRevenueDateChange,
+      onPrevDay: handlePrevRevenueDay,
+      onNextDay: handleNextRevenueDay,
+      onResetToday: handleResetRevenueToday,
+      onRetry: refetchRevenue,
+    };
+  }, [
+    canSelectRevenueDate,
+    effectiveRevenueDate,
+    handleNextRevenueDay,
+    handlePrevRevenueDay,
+    handleResetRevenueToday,
+    handleRevenueDateChange,
+    hasSelectedDate,
+    isRevenueError,
+    isRevenueFetching,
+    refetchRevenue,
+    revenueData?.data,
+    revenueTodayDate,
+  ]);
 
   const greeting = useMemo(() => {
     const hour = new Date().getHours();
@@ -152,6 +256,7 @@ const Dashboard: React.FC = () => {
             <section aria-label="Key metrics">
               <KpiGrid
                 kpis={dashboard.kpis}
+                revenueHistory={revenueHistory}
                 onKpiClick={(key) => {
                   if (key === 'pending_leave_requests') {
                     navigateToLeave();

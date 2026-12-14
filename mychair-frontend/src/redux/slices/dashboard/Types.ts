@@ -168,8 +168,30 @@ export interface DashboardData {
   payment_summary?: DashboardPaymentSummary | null;
   personal_earnings?: PersonalEarningsOverview | null;
   team_performance?: TeamPerformanceOverview | null;
+  revenue_date?: string | null;
+  revenue_today_date?: string | null;
+  revenue_timezone?: string | null;
+  can_select_revenue_date?: boolean;
 }
 
 export interface DashboardQueryParams {
   salonId?: string;
+  revenueDate?: string;
+}
+
+export interface DashboardRevenueQueryParams {
+  date?: string;
+  salonId?: string;
+}
+
+export interface DashboardDateRevenue {
+  date: string;
+  today_date: string;
+  is_today: boolean;
+  revenue: number;
+  formatted_revenue: string;
+  label: string;
+  currency: string;
+  timezone: string;
+  scope: 'all_salons' | 'salon';
 }
