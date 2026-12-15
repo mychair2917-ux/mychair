@@ -24,6 +24,7 @@ import {
 import BulkBillingModal from '../components/billing/BulkBillingModal';
 import InvoiceDetailModal from '../components/billing/InvoiceDetailModal';
 import PaymentMethodBadge from '../components/billing/PaymentMethodBadge';
+import ServiceStaffCell from '../components/billing/ServiceStaffCell';
 import TipsManagementSection from '../components/billing/TipsManagementSection';
 import { Button, Input, MonthSelector, MONTH_NAMES, Select } from '../components/common';
 import { showToast } from '../components/common/Toast/toastService';
@@ -44,6 +45,7 @@ import { getApiErrorMessage } from '../utils/apiErrors';
 import { cn } from '../utils/cn';
 import { formatCurrency } from '../utils/currency';
 import { downloadInvoicePDF } from '../utils/invoicePdf';
+import { formatBillStaffSummary } from '../utils/serviceStaffDisplay';
 import { formatDateDMY } from '../utils/utilities';
 
 type SectionKey = 'bills' | 'payroll' | 'expenses' | 'tips';
@@ -945,8 +947,11 @@ const BillsSection: React.FC<{
                           </span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-4 text-xs text-gray-600">
-                        {bill.staff_summary || '-'}
+                      <td className="px-4 py-4 text-xs text-gray-600">
+                        <ServiceStaffCell
+                          staffText={formatBillStaffSummary(bill)}
+                          tooltipTitle="Staff"
+                        />
                       </td>
                       <td className="whitespace-nowrap px-4 py-4 text-xs text-gray-600">
                         <PaymentMethodBadge

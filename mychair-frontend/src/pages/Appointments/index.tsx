@@ -20,6 +20,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import BulkBillingModal from '../../components/billing/BulkBillingModal';
 import InvoiceDetailModal from '../../components/billing/InvoiceDetailModal';
 import PaymentMethodBadge from '../../components/billing/PaymentMethodBadge';
+import ServiceStaffCell from '../../components/billing/ServiceStaffCell';
 import {
   EMPTY_SPLIT_AMOUNTS,
   SplitAmountsState,
@@ -80,6 +81,7 @@ import {
   IST_TIMEZONE,
 } from '../../utils/utilities';
 import { downloadInvoicePDF } from '../../utils/invoicePdf';
+import { collapseAppointmentServiceRows } from '../../utils/serviceStaffDisplay';
 import { showToast } from '../../components/common/Toast/toastService';
 import { isSuperAdmin as checkSuperAdmin, normalizeRole } from '../../config/rbac';
 import { ROLES, ROUTE_PATHS } from '../../constants';
@@ -715,7 +717,8 @@ const AppointmentListTab: React.FC<{
     { skip: !salonId }
   );
 
-  const items = data?.data?.items ?? [];
+  const items = useMemo(() => data?.data?.items ?? [], [data?.data?.items]);
+  const displayItems = useMemo(() => collapseAppointmentServiceRows(items), [items]);
   const total = data?.data?.total ?? 0;
   const totalPages = data?.data?.pages ?? 1;
   const startItem = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
@@ -859,7 +862,7 @@ const AppointmentListTab: React.FC<{
                   Failed to load billing history. Please try again.
                 </td>
               </tr>
-            ) : items.length === 0 ? (
+            ) : displayItems.length === 0 ? (
               <tr>
                 <td colSpan={15} className="px-3 py-16 text-center">
                   <div className="flex flex-col items-center gap-2">
@@ -874,7 +877,7 @@ const AppointmentListTab: React.FC<{
                 </td>
               </tr>
             ) : (
-              items.map((appt) => {
+              displayItems.map((appt) => {
                 const rowKey = appt.row_id || appt.id;
                 const isHighlighted = activeHighlightId === appt.id;
                 return (
@@ -906,7 +909,9 @@ const AppointmentListTab: React.FC<{
                     <td className="px-3 py-3 text-right text-gray-600 tabular-nums">
                       {appt.quantity != null ? appt.quantity : '-'}
                     </td>
-                    <td className="px-3 py-3 text-gray-600">{appt.service_by || '-'}</td>
+                    <td className="px-3 py-3 text-gray-600">
+                      <ServiceStaffCell staffText={appt.service_by} tooltipTitle="Service By" />
+                    </td>
                     <td className="px-3 py-3 text-gray-600">{appt.sold_by || '-'}</td>
                     <td className="px-3 py-3 text-gray-600 whitespace-nowrap">
                       <p className="font-medium text-gray-900">{formatDateDMY(appt.start_datetime)}</p>
