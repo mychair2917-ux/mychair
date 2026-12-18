@@ -33,6 +33,7 @@ from app.models.salon_product import SalonProduct
 from app.models.salon_service import SalonService
 from app.models.service import Service
 from app.models.tenant import Tenant
+from app.utils.timezone import KOLKATA_TZ, format_ist_datetime, to_ist
 from app.models.user import User
 from app.services.bill import BillService
 from app.services.billing import BillingService
@@ -1276,7 +1277,7 @@ class BulkImportBillingService:
         if raw_date is None or str(raw_date).strip() == "":
             return None, "Bill Date is required."
 
-        tz = ZoneInfo(salon_tz) if salon_tz else timezone.utc
+        tz = ZoneInfo(salon_tz) if salon_tz else KOLKATA_TZ
         parsed_d: Optional[datetime] = None
 
         if isinstance(raw_date, datetime):
@@ -2758,7 +2759,7 @@ class BulkImportBillingService:
                     remaining = round(computed_total - effective_paid, 2)
 
                 bill_dt: datetime = grp["bill_date"]
-                hist_date_str = bill_dt.strftime("%Y-%m-%d")
+                hist_date_str = to_ist(bill_dt).strftime("%Y-%m-%d")
 
                 # 3. Create Appointment
                 created_appointment = Appointment(
@@ -3097,7 +3098,7 @@ class BulkImportBillingService:
             batch.failed_bills,
             batch.duplicate_bills,
             batch.total_committed_amount,
-            batch.imported_at.isoformat() if batch.imported_at else "-",
+            format_ist_datetime(batch.imported_at) if batch.imported_at else "-",
         ])
 
         _auto_fit_columns(ws)

@@ -130,6 +130,53 @@ test('Message history page refinement filters and currency formatting', () => {
   assert.match(currencyStr, /12\.50/);
 });
 
+test('filterWhatsAppMessagesClientSide enforces Asia/Kolkata day boundaries across browser timezones', () => {
+  const logs = [
+    {
+      id: 'before-ist-midnight',
+      template_name: 'receipt',
+      connection_mode: 'MYCHAIR_NUMBER',
+      status: 'DELIVERED',
+      // 2026-12-16T18:29:00Z == 2026-12-16 11:59 PM IST
+      created_at: '2026-12-16T18:29:00Z',
+    },
+    {
+      id: 'after-ist-midnight',
+      template_name: 'receipt',
+      connection_mode: 'MYCHAIR_NUMBER',
+      status: 'DELIVERED',
+      // 2026-12-16T18:31:00Z == 2026-12-17 12:01 AM IST
+      created_at: '2026-12-16T18:31:00Z',
+    },
+    {
+      id: 'naive-after-ist-midnight',
+      template_name: 'receipt',
+      connection_mode: 'MYCHAIR_NUMBER',
+      status: 'DELIVERED',
+      // Legacy naive UTC string -> 2026-12-17 12:05 AM IST
+      sent_at: '2026-12-16T18:35:00',
+    },
+  ];
+
+  const dec16Only = filterWhatsAppMessagesClientSide(logs, {
+    dateFrom: '2026-12-16',
+    dateTo: '2026-12-16',
+  });
+  assert.deepEqual(
+    dec16Only.map((l) => l.id),
+    ['before-ist-midnight']
+  );
+
+  const dec17Only = filterWhatsAppMessagesClientSide(logs, {
+    dateFrom: '2026-12-17',
+    dateTo: '2026-12-17',
+  });
+  assert.deepEqual(
+    dec17Only.map((l) => l.id),
+    ['after-ist-midnight', 'naive-after-ist-midnight']
+  );
+});
+
 test('API paths contract & zero backend secret exposure in frontend UI components', () => {
   const apiPathsSource = readFileSync(
     resolve(process.cwd(), 'src/redux/slices/api/apiPaths.ts'),

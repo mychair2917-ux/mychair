@@ -6,7 +6,7 @@ import calendar
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any
 from app.models.customer import Customer
-from app.utils.timezone import now_utc
+from app.utils.timezone import now_utc, optional_to_utc_iso
 
 STATUS_ACTIVE = "ACTIVE"
 STATUS_EXPIRED = "EXPIRED"
@@ -189,15 +189,15 @@ def serialize_membership_info(customer: Customer, current_time: Optional[datetim
     return {
         "is_member": is_active,
         "membership_status": status,
-        "membership_start_date": start_date.isoformat() if start_date else None,
-        "membership_end_date": end_date.isoformat() if end_date else None,
-        "membership_expiry_date": end_date.isoformat() if end_date else None,
+        "membership_start_date": optional_to_utc_iso(start_date),
+        "membership_end_date": optional_to_utc_iso(end_date),
+        "membership_expiry_date": optional_to_utc_iso(end_date),
         "membership_duration": duration_num,
         "membership_duration_unit": duration_unit,
         "membership_type": customer.membership_type or (DEFAULT_MEMBERSHIP_TYPE if is_active or status == STATUS_EXPIRED else None),
         "membership_created_by": customer.membership_created_by,
-        "membership_created_at": customer.membership_created_at.isoformat() if customer.membership_created_at else None,
-        "membership_updated_at": customer.membership_updated_at.isoformat() if customer.membership_updated_at else None,
+        "membership_created_at": optional_to_utc_iso(customer.membership_created_at),
+        "membership_updated_at": optional_to_utc_iso(customer.membership_updated_at),
         "is_expiring_soon": is_expiring_soon,
         "days_until_expiry": days_until_expiry,
     }

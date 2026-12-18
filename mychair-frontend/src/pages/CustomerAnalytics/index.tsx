@@ -37,7 +37,12 @@ import {
 import { AddRenewMembershipModal } from './AddRenewMembershipModal';
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
-import { formatDateDMY, toDateInputValue } from '../../utils/utilities';
+import {
+  calculateIstMembershipPeriod,
+  formatDateDMY,
+  parseUtcDate,
+  toDateInputValue,
+} from '../../utils/utilities';
 import { applyApiFieldErrors, getApiErrorMessage } from '../../utils/apiErrors';
 import { generateLocalClientId } from '../../utils/clientId';
 import { useAppSelector } from '../../redux/hooks';
@@ -169,7 +174,8 @@ const StatusBadge: React.FC<{ customer: Customer }> = ({ customer }) => {
       </span>
     );
   }
-  const days = (Date.now() - new Date(customer.last_visit_at).getTime()) / 86400000;
+  const parsedLastVisit = parseUtcDate(customer.last_visit_at);
+  const days = parsedLastVisit ? (Date.now() - parsedLastVisit.getTime()) / 86400000 : Number.POSITIVE_INFINITY;
   const active = days <= 90;
   return (
     <span
@@ -639,18 +645,12 @@ const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                       }
                       if (e.target.checked && !formik.values.membership_end_date) {
                         const num = memSettingsRes?.data?.default_duration_number || 1;
-                        const unit = (memSettingsRes?.data?.default_duration_unit || 'Years').toLowerCase();
-                        const defaultExpiry = new Date();
-                        if (unit.includes('day')) {
-                          defaultExpiry.setDate(defaultExpiry.getDate() + num - 1);
-                        } else if (unit.includes('month')) {
-                          defaultExpiry.setMonth(defaultExpiry.getMonth() + num);
-                          defaultExpiry.setDate(defaultExpiry.getDate() - 1);
-                        } else {
-                          defaultExpiry.setFullYear(defaultExpiry.getFullYear() + num);
-                          defaultExpiry.setDate(defaultExpiry.getDate() - 1);
-                        }
-                        formik.setFieldValue('membership_end_date', toDateInputValue(defaultExpiry));
+                        const unit = memSettingsRes?.data?.default_duration_unit || 'Years';
+                        const { endInput } = calculateIstMembershipPeriod({
+                          durationNum: num,
+                          durationUnit: unit,
+                        });
+                        formik.setFieldValue('membership_end_date', endInput);
                       }
                     }}
                     className="h-4 w-4 rounded border-gray-300 text-[var(--color-brand-gold)] focus:ring-[var(--color-brand-gold)]"

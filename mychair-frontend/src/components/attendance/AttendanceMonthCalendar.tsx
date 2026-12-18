@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { Calendar as CalendarIcon } from 'lucide-react';
 
 import type { AttendanceRecord } from '../../redux/slices/attendance/attendanceApi';
-import { formatDateDMY } from '../../utils/utilities';
+import { IST_TIMEZONE, formatDateDMY, getTodayIstDateStr } from '../../utils/utilities';
 import { calendarDayColor, statusLabel } from './attendanceUtils';
 
 interface AttendanceMonthCalendarProps {
@@ -34,7 +34,7 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
   const daysInMonth = new Date(year, month, 0).getDate();
   const firstWeekday = new Date(year, month - 1, 1).getDay();
 
-  const todayIso = new Date().toISOString().split('T')[0];
+  const todayIso = getTodayIstDateStr();
 
   const cells = Array.from({ length: firstWeekday + daysInMonth }, (_, index) => {
     const dayNumber = index - firstWeekday + 1;
@@ -48,7 +48,8 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
     };
   });
 
-  const monthName = new Date(year, month - 1).toLocaleString('en-GB', {
+  const monthName = new Date(Date.UTC(year, month - 1, 15)).toLocaleString('en-GB', {
+    timeZone: IST_TIMEZONE,
     month: 'long',
     year: 'numeric',
   });

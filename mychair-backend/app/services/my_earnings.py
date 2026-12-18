@@ -31,7 +31,7 @@ from app.schemas.my_earnings import (
     WalletOverview,
     WalletTransaction,
 )
-from app.utils.timezone import KOLKATA_TZ, now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc, optional_to_utc_iso
 from app.services.incentive import IncentiveCalculationService, StaffIncentiveConfig
 from app.services.payment_summary import invoice_has_additive_tax, resolve_salon_timezone
 
@@ -1112,8 +1112,8 @@ class MyEarningsService:
             "final_salary": payroll.final_salary,
             "final_paid_amount": payroll.final_paid_amount,
             "payment_status": payroll.payment_status,
-            "payment_date": payroll.payment_date.isoformat() if payroll.payment_date else None,
-            "generated_at": payroll.generated_at.isoformat() if payroll.generated_at else None,
+            "payment_date": optional_to_utc_iso(payroll.payment_date),
+            "generated_at": optional_to_utc_iso(payroll.generated_at),
             "salon_id": payroll.salon_id,
             "salon_name": salon_name,
             "salon_phone": salon_phone,

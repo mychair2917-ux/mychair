@@ -66,6 +66,8 @@ export interface AppointmentBillingDetails {
   discount_amount: number;
   total_amount: number;
   amount_paid: number;
+  created_at?: string | null;
+  finalized_at?: string | null;
   payments: AppointmentBillingPayment[];
 }
 
@@ -109,6 +111,11 @@ export interface AppointmentListItem {
   appointment_time?: string | null;
   start_datetime: string;
   end_datetime: string;
+  invoice_id?: string | null;
+  billing_created_at?: string | null;
+  invoice_created_at?: string | null;
+  finalized_at?: string | null;
+  created_at?: string | null;
   total_price: number;
   status: string;
   notes?: string | null;

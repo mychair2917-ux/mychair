@@ -25,7 +25,7 @@ import { ROLES } from '../../constants';
 import { isSuperAdmin, normalizeRole } from '../../config/rbac';
 import type { RootState } from '../../redux/store';
 import { cn } from '../../utils/cn';
-import { formatDateDMY } from '../../utils/utilities';
+import { formatDateDMY, getCurrentIstMonthYear, getTodayIstDateStr, parseUtcDate } from '../../utils/utilities';
 import { CommonCard, CommonPagination, FormField, Input } from '../common';
 import AttendanceMonthCalendar from './AttendanceMonthCalendar';
 import AttendanceSummaryCards from './AttendanceSummaryCards';
@@ -61,9 +61,9 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
   const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
   const [isCreatingRecord, setIsCreatingRecord] = useState(false);
 
-  const now = new Date();
-  const [calendarMonth, setCalendarMonth] = useState(now.getMonth() + 1);
-  const [calendarYear, setCalendarYear] = useState(now.getFullYear());
+  const { month: istMonth, year: istYear } = getCurrentIstMonthYear();
+  const [calendarMonth, setCalendarMonth] = useState(istMonth);
+  const [calendarYear, setCalendarYear] = useState(istYear);
 
   const employeeId = selectedEmployee?.id;
 
@@ -128,18 +128,25 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
   };
 
   const handlePresetDate = (type: 'today' | 'this_month' | 'last_30') => {
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getTodayIstDateStr();
+    const { year: curYear, month: curMonth } = getCurrentIstMonthYear();
     if (type === 'today') {
       setDateFrom(todayStr);
       setDateTo(todayStr);
     } else if (type === 'this_month') {
-      const firstDay = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+      const firstDay = `${curYear}-${String(curMonth).padStart(2, '0')}-01`;
       setDateFrom(firstDay);
       setDateTo(todayStr);
     } else if (type === 'last_30') {
-      const past = new Date();
-      past.setDate(past.getDate() - 30);
-      setDateFrom(past.toISOString().split('T')[0]);
+      const todayIstDate = parseUtcDate(todayStr) || new Date();
+      const pastUtc = new Date(todayIstDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+      const pastStr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(pastUtc);
+      setDateFrom(pastStr);
       setDateTo(todayStr);
     }
     setPage(1);

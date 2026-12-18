@@ -4,7 +4,7 @@ from app.core.security import verify_password, create_access_token, create_refre
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.services.permission_service import PermissionService
-from app.utils.timezone import now_utc
+from app.utils.timezone import now_utc, optional_to_utc_iso
 
 
 from app.utils.user_name import user_display_name
@@ -77,8 +77,8 @@ class SalonOwnerAuthService:
             "department": user.department or "",
             "designation": user.designation or "",
             "status": user.status,
-            "joining_date": user.joining_date.isoformat() if user.joining_date else None,
-            "last_login": user.last_login.isoformat() if user.last_login else None,
+            "joining_date": optional_to_utc_iso(user.joining_date),
+            "last_login": optional_to_utc_iso(user.last_login),
             "permissions": permissions,
         }, None
 

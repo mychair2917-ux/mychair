@@ -32,7 +32,7 @@ from app.models.tip import (
     TipPayoutAllocation,
 )
 from app.models.user import User
-from app.utils.timezone import KOLKATA_TZ, make_aware, now_utc
+from app.utils.timezone import KOLKATA_TZ, make_aware, now_utc, optional_to_utc_iso
 from app.utils.user_name import user_display_name
 
 ELIGIBLE_TIP_STAFF_ROLES = {
@@ -1130,10 +1130,10 @@ class TipService:
             "payout_status": tip.payout_status,
             "is_cancelled": bool(tip.is_cancelled),
             "reversal_reason": tip.reversal_reason,
-            "invoice_date": tip.invoice_date.isoformat() if tip.invoice_date else None,
-            "collection_date": tip.collection_date.isoformat() if tip.collection_date else None,
-            "created_at": tip.created_at.isoformat() if tip.created_at else None,
-            "updated_at": tip.updated_at.isoformat() if tip.updated_at else None,
+            "invoice_date": optional_to_utc_iso(tip.invoice_date),
+            "collection_date": optional_to_utc_iso(tip.collection_date),
+            "created_at": optional_to_utc_iso(tip.created_at),
+            "updated_at": optional_to_utc_iso(tip.updated_at),
             "created_by": tip.created_by,
         }
 
@@ -1148,7 +1148,7 @@ class TipService:
             "staff_name": payout.staff_name,
             "payout_amount": round(float(payout.payout_amount or 0.0), 2),
             "recovery_deducted": round(float(getattr(payout, "recovery_deducted", 0.0) or 0.0), 2),
-            "payment_date": payout.payment_date.isoformat() if payout.payment_date else None,
+            "payment_date": optional_to_utc_iso(payout.payment_date),
             "payment_method": payout.payment_method,
             "transaction_reference": payout.transaction_reference,
             "notes": payout.notes,
@@ -1164,7 +1164,7 @@ class TipService:
                 }
                 for a in (payout.allocations or [])
             ],
-            "created_at": payout.created_at.isoformat() if payout.created_at else None,
+            "created_at": optional_to_utc_iso(payout.created_at),
         }
 
     @staticmethod
@@ -1187,11 +1187,11 @@ class TipService:
             "already_paid_out_amount": round(float(adj.already_paid_out_amount or 0.0), 2),
             "reason": adj.reason,
             "status": adj.status,
-            "settled_at": adj.settled_at.isoformat() if adj.settled_at else None,
+            "settled_at": optional_to_utc_iso(adj.settled_at),
             "settled_by": adj.settled_by,
             "settlement_note": adj.settlement_note,
             "performed_by": adj.performed_by,
-            "created_at": adj.created_at.isoformat() if adj.created_at else None,
+            "created_at": optional_to_utc_iso(adj.created_at),
         }
 
     def _build_tip_scope_query(

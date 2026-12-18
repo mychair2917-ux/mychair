@@ -44,7 +44,7 @@ from app.core.exceptions import (
 )
 from app.core import tenant_context
 from app.db.connection import optional_mongo_transaction
-from app.utils.timezone import make_aware, now_utc, to_utc_iso, to_ist
+from app.utils.timezone import make_aware, now_utc, optional_to_utc_iso, to_utc_iso, to_ist
 from app.services.member_pricing import resolve_applied_service_price
 
 class AppointmentService:
@@ -182,6 +182,8 @@ class AppointmentService:
                 "tip_amount": getattr(invoice, "tip_amount", 0.0) if invoice else getattr(appointment, "tip_amount", 0.0),
                 "total_amount": invoice.total_amount if invoice else appointment.total_price,
                 "amount_paid": invoice.paid_amount if invoice else appointment.paid_amount,
+                "created_at": optional_to_utc_iso(invoice.created_at) if invoice else None,
+                "finalized_at": optional_to_utc_iso(invoice.finalized_at) if invoice else None,
                 "payments": [
                     {
                         "id": str(payment.id),
@@ -191,7 +193,7 @@ class AppointmentService:
                         "transaction_reference": payment.transaction_reference,
                         "refunded_amount": payment.refunded_amount,
                         "refund_reason": payment.refund_reason,
-                        "payment_date": payment.payment_date.isoformat(),
+                        "payment_date": optional_to_utc_iso(payment.payment_date),
                     }
                     for payment in payments
                 ],
@@ -199,7 +201,7 @@ class AppointmentService:
             "appointment_timeline": [
                 {
                     "status": item.status,
-                    "changed_at": item.changed_at.isoformat(),
+                    "changed_at": optional_to_utc_iso(item.changed_at),
                     "changed_by": item.changed_by,
                     "reason": item.reason,
                 }

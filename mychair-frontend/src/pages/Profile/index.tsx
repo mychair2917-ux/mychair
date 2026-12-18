@@ -26,7 +26,7 @@ import {
 import { ProfileData, UpdateProfileRequest } from '../../redux/slices/profile/Types';
 import { getApiErrorMessage } from '../../utils/apiErrors';
 import { formatPersonName } from '../../utils/personName';
-import { formatDateDMY, toDateInputValue } from '../../utils/utilities';
+import { formatDateDMY, formatTimeIST, toDateInputValue } from '../../utils/utilities';
 import { resolveMediaUrl } from '../../utils/media';
 import { hashPassword } from '../../utils/crypto';
 
@@ -513,7 +513,7 @@ const Profile: React.FC = () => {
           <CommonCard title="Account Settings" subtitle="Security and account visibility">
             <div className="space-y-4">
               <InfoRow icon={Mail} label="Primary Email" value={profile.email} />
-              <InfoRow icon={Phone} label="Last Login" value={profile.last_login ? `${formatDateDMY(profile.last_login)} • ${new Date(profile.last_login).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}` : '---'} />
+              <InfoRow icon={Phone} label="Last Login" value={profile.last_login ? `${formatDateDMY(profile.last_login)} • ${formatTimeIST(profile.last_login)}` : '---'} />
               
               <InfoRow icon={ShieldCheck} label="Account Status" value={profile.status === 'ACTIVE' ? 'Active' : 'Inactive'} />
             </div>

@@ -20,7 +20,7 @@ import {
   isFeatureLockEligibleRole,
 } from '../../../config/featureLock';
 import { useFeatureLockAccess } from '../../featureLock/FeatureLockGuard';
-import { formatDateDMY } from '../../../utils/utilities';
+import { formatDateDMY, formatTimeIST } from '../../../utils/utilities';
 import { getProfilePath, getSettingsPath } from '../../../redux/slices/auth/authSession';
 import { useAuthActions } from '../../../hooks/useAuthActions';
 import { useGetUnreadNotificationCountQuery } from '../../../redux/slices/notifications/notificationsApi';
@@ -136,7 +136,7 @@ const Header: React.FC = () => {
             {formatDateDMY(time)}
           </span>
           <span className="text-sm font-semibold text-[var(--color-text-primary)]">
-            {time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+            {formatTimeIST(time)}
           </span>
         </div>
 

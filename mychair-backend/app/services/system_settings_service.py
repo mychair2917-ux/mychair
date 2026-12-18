@@ -2,7 +2,7 @@ from typing import Optional, Tuple
 
 from app.models.system_settings import SystemSettings
 from app.constants.subscription_options import DEFAULT_SUBSCRIPTION_DAYS
-from app.utils.timezone import now_utc
+from app.utils.timezone import now_utc, to_utc_iso
 
 
 class SystemSettingsService:
@@ -37,5 +37,5 @@ class SystemSettingsService:
         await settings.save()
         return {
             "default_subscription_days": settings.default_subscription_days,
-            "updated_at": settings.updated_at.isoformat(),
+            "updated_at": to_utc_iso(settings.updated_at),
         }, None

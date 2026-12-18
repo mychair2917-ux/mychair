@@ -10,7 +10,7 @@ import {
   useGetDashboardRevenueQuery,
 } from '../../redux/slices/dashboard/dashboardApi';
 import { getApiErrorMessage } from '../../utils/apiErrors';
-import { getTodayIstDateStr } from '../../utils/utilities';
+import { getIstHour, getTodayIstDateStr } from '../../utils/utilities';
 import { useDashboardActions } from './dashboardActions';
 import {
   clampRevenueDate,
@@ -147,7 +147,7 @@ const Dashboard: React.FC = () => {
   ]);
 
   const greeting = useMemo(() => {
-    const hour = new Date().getHours();
+    const hour = getIstHour();
     if (hour < 12) return 'Good Morning';
     if (hour < 17) return 'Good Afternoon';
     return 'Good Evening';

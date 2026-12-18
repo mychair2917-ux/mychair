@@ -25,7 +25,11 @@ import {
   useUpdateNotificationPreferencesMutation,
 } from '../../redux/slices/notifications/notificationsApi';
 import type { NotificationPreferences } from '../../redux/slices/notifications/Types';
-import { formatDateDMY } from '../../utils/utilities';
+import {
+  formatDateDMY,
+  formatDateToStartOrEndOfDay,
+  istDateTimeInputToUtcIso,
+} from '../../utils/utilities';
 
 const PAGE_SIZE = 12;
 const categories = ['APPOINTMENT', 'PAYMENT', 'STAFF', 'SUBSCRIPTION', 'INVENTORY', 'ATTENDANCE', 'LEAVE', 'CUSTOMER', 'GENERAL'];
@@ -92,8 +96,8 @@ const NotificationsCommunication: React.FC = () => {
     limit: PAGE_SIZE,
     category: notificationCategory || undefined,
     notification_type: notificationType || undefined,
-    date_from: dateFrom || undefined,
-    date_to: dateTo || undefined,
+    date_from: dateFrom ? formatDateToStartOrEndOfDay(dateFrom, 'start') || dateFrom : undefined,
+    date_to: dateTo ? formatDateToStartOrEndOfDay(dateTo, 'end') || dateTo : undefined,
     salon_id: salonId,
   });
   const templatesQuery = useListNotificationTemplatesQuery({ page: 1, limit: 50, salon_id: salonId });
@@ -139,7 +143,9 @@ const NotificationsCommunication: React.FC = () => {
     try {
       const response = await createCampaign({
         ...campaignForm,
-        scheduled_for: campaignForm.send_now ? undefined : campaignForm.scheduled_for || undefined,
+        scheduled_for: campaignForm.send_now
+          ? undefined
+          : istDateTimeInputToUtcIso(campaignForm.scheduled_for) || undefined,
         salon_id: salonId,
       }).unwrap();
       showToast('success', response.message || (campaignForm.send_now ? 'Campaign send started' : 'Campaign saved'));

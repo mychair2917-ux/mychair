@@ -21,9 +21,11 @@ from app.utils.timezone import (
     yesterday_ist_str,
     combine_ist_datetime,
 )
+from app.core.exceptions import SalonERPException
 from app.models.attendance import Attendance
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.schemas.attendance import ManualAttendanceUpdate
 from app.services.attendance import (
     AttendanceService,
     parse_shift_string,
@@ -374,3 +376,123 @@ class TestAutoAbsenceReconciliation:
         assert created["shift_start"] == "09:00"
         assert created["shift_end"] == "18:00"
         recon.leave_service._ensure_leave_attendance.assert_called_once()
+
+
+class TestManualAttendanceTimezoneCompatibility:
+    @pytest.mark.asyncio
+    async def test_manual_update_naive_checkout_against_aware_clock_in_succeeds(self):
+        service = AttendanceService()
+        service._write_log = AsyncMock()
+
+        actor = make_user("salon_owner", user_id="owner_1", tenant_id="tenant_abc")
+        emp = make_user("employee", user_id="emp_1", tenant_id="tenant_abc")
+        emp.shift = None
+        emp.shift_start = "09:00"
+        emp.shift_end = "18:00"
+
+        record = Attendance.model_construct(
+            id=ObjectId(),
+            tenant_id="tenant_abc",
+            salon_id="tenant_abc",
+            staff_id="emp_1",
+            branch_id="branch_1",
+            date="2026-12-16",
+            status=ATTENDANCE_STATUS_PRESENT,
+            clock_in=datetime(2026, 12, 16, 3, 30, 0, tzinfo=timezone.utc),
+            clock_out=None,
+            shift_start="09:00",
+            shift_end="18:00",
+            is_deleted=False,
+        )
+
+        # Payload check_out_time is naive (9 hours after clock_in in UTC)
+        payload = ManualAttendanceUpdate(
+            attendance_id=str(record.id),
+            check_out_time=datetime(2026, 12, 16, 12, 30, 0),
+        )
+
+        with (
+            patch.object(Attendance, "get", new=AsyncMock(return_value=record)),
+            patch.object(Attendance, "save", new=AsyncMock()),
+            patch("app.models.user.User.get", new=AsyncMock(return_value=emp)),
+            patch("app.models.tenant.Tenant.get", new=AsyncMock(return_value=None)),
+        ):
+            item = await service.manual_update(actor, payload)
+
+        assert item.check_in_time == datetime(2026, 12, 16, 3, 30, 0, tzinfo=timezone.utc)
+        assert item.check_out_time == datetime(2026, 12, 16, 12, 30, 0, tzinfo=timezone.utc)
+        assert item.total_work_minutes == 540
+
+    @pytest.mark.asyncio
+    async def test_manual_update_naive_checkout_before_aware_clock_in_raises_400(self):
+        service = AttendanceService()
+        actor = make_user("salon_owner", user_id="owner_1", tenant_id="tenant_abc")
+
+        record = Attendance.model_construct(
+            id=ObjectId(),
+            tenant_id="tenant_abc",
+            salon_id="tenant_abc",
+            staff_id="emp_1",
+            branch_id="branch_1",
+            date="2026-12-16",
+            status=ATTENDANCE_STATUS_PRESENT,
+            clock_in=datetime(2026, 12, 16, 5, 0, 0, tzinfo=timezone.utc),
+            clock_out=None,
+            is_deleted=False,
+        )
+
+        payload = ManualAttendanceUpdate(
+            attendance_id=str(record.id),
+            check_out_time=datetime(2026, 12, 16, 4, 0, 0),
+        )
+
+        with patch.object(Attendance, "get", new=AsyncMock(return_value=record)):
+            with pytest.raises(SalonERPException) as exc_info:
+                await service.manual_update(actor, payload)
+
+        assert exc_info.value.status_code == 400
+        assert "Check-out cannot be before check-in" in exc_info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_manual_update_ist_aware_checkout_against_naive_clock_in_succeeds(self):
+        service = AttendanceService()
+        service._write_log = AsyncMock()
+
+        actor = make_user("salon_owner", user_id="owner_1", tenant_id="tenant_abc")
+        emp = make_user("employee", user_id="emp_1", tenant_id="tenant_abc")
+        emp.shift = None
+        emp.shift_start = "09:00"
+        emp.shift_end = "18:00"
+
+        record = Attendance.model_construct(
+            id=ObjectId(),
+            tenant_id="tenant_abc",
+            salon_id="tenant_abc",
+            staff_id="emp_1",
+            branch_id="branch_1",
+            date="2026-12-16",
+            status=ATTENDANCE_STATUS_PRESENT,
+            clock_in=datetime(2026, 12, 16, 3, 30, 0),
+            clock_out=None,
+            shift_start="09:00",
+            shift_end="18:00",
+            is_deleted=False,
+        )
+
+        # 18:00 IST == 12:30 UTC
+        payload = ManualAttendanceUpdate(
+            attendance_id=str(record.id),
+            check_out_time=datetime(2026, 12, 16, 18, 0, 0, tzinfo=KOLKATA_TZ),
+        )
+
+        with (
+            patch.object(Attendance, "get", new=AsyncMock(return_value=record)),
+            patch.object(Attendance, "save", new=AsyncMock()),
+            patch("app.models.user.User.get", new=AsyncMock(return_value=emp)),
+            patch("app.models.tenant.Tenant.get", new=AsyncMock(return_value=None)),
+        ):
+            item = await service.manual_update(actor, payload)
+
+        assert item.check_in_time == datetime(2026, 12, 16, 3, 30, 0, tzinfo=timezone.utc)
+        assert item.check_out_time == datetime(2026, 12, 16, 12, 30, 0, tzinfo=timezone.utc)
+        assert item.total_work_minutes == 540

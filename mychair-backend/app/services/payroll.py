@@ -38,7 +38,7 @@ from app.schemas.payroll import (
 )
 from app.services.incentive import IncentiveCalculationService, StaffIncentiveConfig
 from app.services.leave import AttendanceReconciliationService
-from app.utils.timezone import now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc, optional_to_utc_iso
 
 
 class PayrollService:
@@ -67,7 +67,7 @@ class PayrollService:
         return user_display_name(user)
 
     @staticmethod
-    def _month_range(month: int, year: int, tz: Any = timezone.utc) -> Tuple[datetime, datetime]:
+    def _month_range(month: int, year: int, tz: Any = KOLKATA_TZ) -> Tuple[datetime, datetime]:
         """Return [start, end) UTC datetimes bounding the given calendar month in `tz`."""
         local_start = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
         if month == 12:
@@ -538,7 +538,7 @@ class PayrollService:
                 "eligible_invoices_count": eligible_count,
                 "cancelled_appointments_excluded": cancelled_count,
                 "version": next_version,
-                "generated_at": gen_time.isoformat(),
+                "generated_at": optional_to_utc_iso(gen_time),
                 "generated_by": str(actor.id),
             }
 
@@ -752,9 +752,7 @@ class PayrollService:
         data["salon_address"] = salon_address
         data["employee_phone"] = employee_phone
         data["employee_code"] = employee_code
-        data["generated_at"] = (
-            payroll.generated_at.isoformat() if payroll.generated_at else None
-        )
+        data["generated_at"] = optional_to_utc_iso(payroll.generated_at)
         return data
 
     # ------------------------------------------------------------------ #
@@ -888,7 +886,7 @@ class PayrollService:
                     "gross_salary": gross_salary,
                     "eligible_invoices_count": eligible_count,
                     "cancelled_appointments_excluded": cancelled_count,
-                    "reconciled_at": now_dt.isoformat(),
+                    "reconciled_at": optional_to_utc_iso(now_dt),
                 }
             )
             row.calculation_log = calc_log

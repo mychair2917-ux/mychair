@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { BillDetail, BillListItem } from '../redux/slices/billing/Types';
-import { formatDateDMY } from './utilities';
+import { formatDateTimeIST } from './utilities';
 import { resolveMediaUrl } from './media';
 import { formatCurrencyPdf, stringifyAddress, wrapText } from './pdfHelpers';
 
@@ -112,7 +112,7 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
   doc.setFontSize(9);
   doc.setTextColor(...MUTED);
   doc.text(`Invoice No.  ${bill.invoice_number}`, right, y - 4, { align: 'right' });
-  doc.text(`Date  ${formatDateDMY(bill.created_at)}`, right, y + 1.5, { align: 'right' });
+  doc.text(`Date  ${formatDateTimeIST(bill.created_at)}`, right, y + 1.5, { align: 'right' });
   y += 10;
 
   // Customer + payment panels (compute dynamic height so multi-method / long notes never overlap)
@@ -473,7 +473,7 @@ export function downloadInvoicePDF(bill: BillListItem | BillDetail): void {
       head: [['#', 'Date', 'Paid', 'Method', 'Remaining', 'Details']],
       body: historyRows.map((entry) => [
         String(entry.installment_number ?? ''),
-        entry.payment_date ? formatDateDMY(entry.payment_date) : '-',
+        entry.payment_date ? formatDateTimeIST(entry.payment_date) : '-',
         formatCurrencyPdf(entry.amount),
         toPdfSafe(entry.method || bill.payment_method || '-'),
         formatCurrencyPdf(entry.remaining_amount_after ?? 0),

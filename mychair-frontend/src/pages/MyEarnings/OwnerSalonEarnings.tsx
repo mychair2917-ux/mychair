@@ -29,7 +29,7 @@ import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
 import { downloadInvoicePDF } from '../../utils/invoicePdf';
 import { getApiErrorMessage } from '../../utils/apiErrors';
-import { formatDateDMY } from '../../utils/utilities';
+import { formatDateDMY, getCurrentIstMonthYear, getIstYearOptions } from '../../utils/utilities';
 
 type OwnerTab = 'overview' | 'services' | 'products' | 'staff' | 'transactions';
 type PeriodFilter = NonNullable<SalonEarningsQueryParams['period']>;
@@ -64,14 +64,7 @@ const TABS: Array<{ id: OwnerTab; label: string }> = [
   { id: 'transactions', label: 'Transactions' },
 ];
 
-const yearOptions = (): { value: string; label: string }[] => {
-  const current = new Date().getFullYear();
-  const years: { value: string; label: string }[] = [];
-  for (let year = current + 1; year >= current - 4; year -= 1) {
-    years.push({ value: String(year), label: String(year) });
-  }
-  return years;
-};
+const yearOptions = (): { value: string; label: string }[] => getIstYearOptions(4, 1);
 
 const SectionCard: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
@@ -133,9 +126,9 @@ const periodLabel = (period: PeriodFilter): string => {
 };
 
 const OwnerSalonEarnings: React.FC = () => {
-  const now = new Date();
-  const [month, setMonth] = useState(now.getMonth() + 1);
-  const [year, setYear] = useState(now.getFullYear());
+  const { month: initialMonth, year: initialYear } = getCurrentIstMonthYear();
+  const [month, setMonth] = useState(initialMonth);
+  const [year, setYear] = useState(initialYear);
   const [period, setPeriod] = useState<PeriodFilter>('monthly');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');

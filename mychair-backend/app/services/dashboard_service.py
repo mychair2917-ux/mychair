@@ -67,7 +67,7 @@ from app.services.payment_summary import (
     resolve_salon_timezone,
 )
 from app.services.subscription_service import SubscriptionService
-from app.utils.timezone import KOLKATA_TZ, now_utc
+from app.utils.timezone import KOLKATA_TZ, format_ist_time, now_utc
 
 PAID_STATUSES = {"PAID", "PARTIALLY_PAID"}
 ACTIVE_APPOINTMENT_STATUSES = {
@@ -99,14 +99,14 @@ class DashboardService:
         return "staff"
 
     @staticmethod
-    def _day_range(day: datetime, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+    def _day_range(day: datetime, tz: ZoneInfo = KOLKATA_TZ) -> Tuple[datetime, datetime]:
         local = day.astimezone(tz)
         local_start = datetime(local.year, local.month, local.day, 0, 0, 0, tzinfo=tz)
         local_end = local_start + timedelta(days=1)
         return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _month_range(month: int, year: int, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+    def _month_range(month: int, year: int, tz: ZoneInfo = KOLKATA_TZ) -> Tuple[datetime, datetime]:
         local_start = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
         if month == 12:
             local_end = datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=tz)
@@ -222,8 +222,7 @@ class DashboardService:
 
     @staticmethod
     def _format_time(dt: datetime) -> str:
-        aware = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-        return aware.astimezone(timezone.utc).strftime("%I:%M %p").lstrip("0")
+        return format_ist_time(dt)
 
     def _can_access_module(
         self, role: str, module: Module, merged_permissions: Dict[str, bool]
@@ -1819,7 +1818,7 @@ class DashboardService:
                 and start <= self._ensure_utc(self._invoice_ledger_dt(inv)) < end
             )
             points.append(
-                TrendPoint(label=day_local.strftime("%d/%m"), value=round(total, 2))
+                TrendPoint(label=day_local.strftime("%d-%m"), value=round(total, 2))
             )
         return points
 
@@ -1828,7 +1827,7 @@ class DashboardService:
         tenant_id: str,
         today: datetime,
         days: int = 7,
-        tz: ZoneInfo = timezone.utc,
+        tz: ZoneInfo = KOLKATA_TZ,
         salon_id: Optional[str] = None,
     ) -> List[TrendPoint]:
         earliest_day = today - timedelta(days=days - 1)
@@ -1855,14 +1854,14 @@ class DashboardService:
                 for apt in appointments
                 if apt.start_datetime and start <= self._ensure_utc(apt.start_datetime) < end
             )
-            points.append(TrendPoint(label=day_local.strftime("%d/%m"), value=float(count)))
+            points.append(TrendPoint(label=day_local.strftime("%d-%m"), value=float(count)))
         return points
 
     async def _appointment_trend_global(
         self,
         today: datetime,
         days: int = 7,
-        tz: ZoneInfo = timezone.utc,
+        tz: ZoneInfo = KOLKATA_TZ,
         tenant_id: Optional[str] = None,
     ) -> List[TrendPoint]:
         earliest_day = today - timedelta(days=days - 1)
@@ -1888,7 +1887,7 @@ class DashboardService:
                 for apt in appointments
                 if apt.start_datetime and start <= self._ensure_utc(apt.start_datetime) < end
             )
-            points.append(TrendPoint(label=day_local.strftime("%d/%m"), value=float(count)))
+            points.append(TrendPoint(label=day_local.strftime("%d-%m"), value=float(count)))
         return points
 
     async def _top_staff(

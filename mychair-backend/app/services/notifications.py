@@ -2,10 +2,11 @@ import logging
 import re
 from datetime import datetime
 from math import ceil
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import httpx
 from beanie import PydanticObjectId
+from fastapi import HTTPException
 
 from app.auth.rbac_config import (
     ROLE_EMPLOYEE,
@@ -35,7 +36,7 @@ from app.models.user import User
 from app.schemas.notifications import NotificationOut
 from app.services.email_service import send_email
 from app.services.websocket import manager
-from app.utils.timezone import now_utc
+from app.utils.timezone import ist_to_utc, now_utc, parse_ist_date_bound
 
 logger = logging.getLogger("notifications")
 
@@ -65,6 +66,18 @@ def _user_display_name(user: User) -> str:
 
 
 class NotificationService:
+    def _parse_ist_bound(self, value: Union[str, datetime], *, end_of_day: bool = False) -> datetime:
+        """Parse an API date/datetime filter or schedule string into an aware UTC datetime."""
+        try:
+            if isinstance(value, str):
+                return parse_ist_date_bound(value, end_of_day=end_of_day)
+            return ist_to_utc(value)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid date/time format. Expected YYYY-MM-DD or ISO-8601 datetime.",
+            ) from exc
+
     async def list_notifications(
         self,
         current_user: User,
@@ -74,8 +87,8 @@ class NotificationService:
         notification_type: Optional[str],
         category: Optional[str],
         unread_only: bool,
-        date_from: Optional[datetime],
-        date_to: Optional[datetime],
+        date_from: Optional[Union[str, datetime]],
+        date_to: Optional[Union[str, datetime]],
         salon_id: Optional[str],
     ) -> Dict[str, Any]:
         query = await self._notification_scope_query(current_user, salon_id)
@@ -88,9 +101,9 @@ class NotificationService:
         if date_from or date_to:
             created_range: Dict[str, datetime] = {}
             if date_from:
-                created_range["$gte"] = date_from
+                created_range["$gte"] = self._parse_ist_bound(date_from, end_of_day=False)
             if date_to:
-                created_range["$lte"] = date_to
+                created_range["$lte"] = self._parse_ist_bound(date_to, end_of_day=True)
             query["created_at"] = created_range
 
         total = await Notification.find(query).count()
@@ -375,6 +388,12 @@ class NotificationService:
         if normalize_role(current_user.role) not in CAMPAIGN_ROLES:
             raise PermissionDeniedException("You cannot create communication campaigns")
         salon_id = payload.get("salon_id") or self._tenant_salon_id(current_user)
+        raw_scheduled_for = payload.get("scheduled_for")
+        scheduled_for = (
+            self._parse_ist_bound(raw_scheduled_for, end_of_day=False)
+            if raw_scheduled_for is not None and raw_scheduled_for != ""
+            else None
+        )
         campaign = CommunicationCampaign(
             tenant_id=self._effective_tenant_id(current_user, salon_id),
             salon_id=salon_id,
@@ -384,12 +403,12 @@ class NotificationService:
             selected_customer_ids=payload.get("selected_customer_ids") or [],
             subject=payload.get("subject"),
             body=payload["body"],
-            scheduled_for=payload.get("scheduled_for"),
+            scheduled_for=scheduled_for,
             status=(
                 "SENDING"
                 if payload.get("send_now", True)
                 else "SCHEDULED"
-                if payload.get("scheduled_for")
+                if scheduled_for
                 else "DRAFT"
             ),
         )

@@ -30,7 +30,7 @@ from app.schemas.invitation import CreateInviteRequest
 from app.services.email_service import send_invitation_email, send_team_invitation_email
 from app.services.invitation_service import InvitationService
 from app.services.notifications import notification_service
-from app.utils.timezone import make_aware, now_utc
+from app.utils.timezone import make_aware, now_utc, optional_to_utc_iso, to_utc_iso
 from app.utils.user_name import user_display_name
 
 RESEND_MAX = 5
@@ -494,9 +494,9 @@ class InviteService:
             "salon_name": salon_name,
             "branch_name": invite.branch_name,
             "subscription_plan": invite.subscription_plan,
-            "expires_at": invite.expires_at.isoformat(),
-            "created_at": invite.created_at.isoformat(),
-            "accepted_at": invite.accepted_at.isoformat() if invite.accepted_at else None,
+            "expires_at": to_utc_iso(invite.expires_at),
+            "created_at": to_utc_iso(invite.created_at),
+            "accepted_at": optional_to_utc_iso(invite.accepted_at),
             "resend_count": invite.resend_count,
             "login_phone": login_phone,
             "provisioned": invite.status == "accepted" and invite.accepted_at is not None,
@@ -635,7 +635,7 @@ class InviteService:
             "username": username or invite.full_name or "User",
             "full_name": invite.full_name,
             "role": invite.role,
-            "expires_at": invite.expires_at.isoformat(),
+            "expires_at": to_utc_iso(invite.expires_at),
             "is_valid": True,
         }, None
 

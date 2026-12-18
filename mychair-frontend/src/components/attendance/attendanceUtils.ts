@@ -1,4 +1,5 @@
 import { AttendanceRecord } from '../../redux/slices/attendance/attendanceApi';
+import { formatTimeIST } from '../../utils/utilities';
 
 export const formatTime12h = (iso?: string | null): string => {
   if (!iso) return '---';
@@ -14,14 +15,7 @@ export const formatTime12h = (iso?: string | null): string => {
     const minStr = String(minute).padStart(2, '0');
     return `${hourStr}:${minStr} ${meridiem}`;
   }
-  const date = new Date(trimmed);
-  if (isNaN(date.getTime())) return '---';
-  return date.toLocaleTimeString('en-US', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  return formatTimeIST(trimmed, '---');
 };
 
 export const formatShiftDisplay = (

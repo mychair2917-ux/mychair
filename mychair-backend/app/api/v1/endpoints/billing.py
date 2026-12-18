@@ -50,7 +50,7 @@ from app.services.payment_summary import (
 from app.services.tip import tip_service
 from app.services.whatsapp import WhatsAppService
 from app.utils.api_response import success_response
-from app.utils.timezone import KOLKATA_TZ
+from app.utils.timezone import KOLKATA_TZ, optional_to_utc_iso
 from app.api.v1.endpoints.bulk_billing import router as bulk_billing_router
 
 router = APIRouter(dependencies=[Depends(require_feature_unlocked("billing_bills"))])
@@ -144,8 +144,8 @@ def _invoice_to_dict(
             }
             for item in invoice.items
         ],
-        "created_at": invoice.created_at.isoformat() if invoice.created_at else None,
-        "finalized_at": invoice.finalized_at.isoformat() if invoice.finalized_at else None,
+        "created_at": optional_to_utc_iso(invoice.created_at),
+        "finalized_at": optional_to_utc_iso(invoice.finalized_at),
         "whatsapp_status": "pending",
     }
 
@@ -692,7 +692,7 @@ async def get_bill_detail(
                 "paid_amount_after": entry.paid_amount_after,
                 "remaining_amount_after": entry.remaining_amount_after,
                 "note": entry.note,
-                "payment_date": entry.paid_at.isoformat() if entry.paid_at else None,
+                "payment_date": optional_to_utc_iso(entry.paid_at),
             }
             for entry in bill_doc.payment_history
         ]
@@ -715,7 +715,7 @@ async def get_bill_detail(
                     "paid_amount_after": running_paid,
                     "remaining_amount_after": remaining_after,
                     "note": p.note,
-                    "payment_date": p.payment_date.isoformat() if p.payment_date else None,
+                    "payment_date": optional_to_utc_iso(p.payment_date),
                 }
             )
 
@@ -798,7 +798,7 @@ async def get_bill_detail(
                     "status_after": p.status_after,
                     "paid_amount_after": p.paid_amount_after,
                     "remaining_amount_after": p.remaining_amount_after,
-                    "payment_date": p.payment_date.isoformat() if p.payment_date else None,
+                    "payment_date": optional_to_utc_iso(p.payment_date),
                 }
                 for p in payments
             ],

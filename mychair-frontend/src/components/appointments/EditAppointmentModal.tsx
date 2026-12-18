@@ -7,7 +7,7 @@ import ModalHeader from '../common/Modal/ModalHeader';
 import { showToast } from '../common/Toast/toastService';
 import { getApiErrorMessage } from '../../utils/apiErrors';
 import { cn } from '../../utils/cn';
-import { toDateTimeInputValue } from '../../utils/utilities';
+import { parseUtcDate, toDateTimeInputValue } from '../../utils/utilities';
 import { useAppSelector } from '../../redux/hooks';
 import { normalizeRole } from '../../config/rbac';
 import { ROLES } from '../../constants';
@@ -225,9 +225,9 @@ export const EditAppointmentModal: React.FC<EditAppointmentModalProps> = ({
     submitPayloadHashRef.current = null;
 
     try {
-      const parsedDate = new Date(appointment.start_datetime);
+      const parsedDate = parseUtcDate(appointment.start_datetime);
       setStartDateTime(
-        isNaN(parsedDate.getTime()) ? toDateTimeInputValue(new Date()) : toDateTimeInputValue(parsedDate)
+        parsedDate ? toDateTimeInputValue(parsedDate) : toDateTimeInputValue(new Date())
       );
     } catch {
       setStartDateTime(toDateTimeInputValue(new Date()));

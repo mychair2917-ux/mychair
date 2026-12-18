@@ -6,6 +6,7 @@ from typing import Any, List, Optional
 from app.core.config import settings
 from app.models.bill import Bill
 from app.services.payment_summary import resolve_payment_breakdown
+from app.utils.timezone import format_ist_datetime, make_aware
 
 logger = logging.getLogger("invoice_pdf")
 
@@ -76,7 +77,7 @@ class InvoicePDFService:
             if not should_write and doc_updated is not None:
                 try:
                     file_mtime = path.stat().st_mtime
-                    doc_ts = doc_updated.timestamp()
+                    doc_ts = make_aware(doc_updated).timestamp()
                     if doc_ts > file_mtime:
                         should_write = True
                 except Exception:
@@ -109,10 +110,17 @@ class InvoicePDFService:
         inv_num = getattr(bill, "invoice_number", None) or getattr(bill, "bill_number", "INV")
         customer_name = getattr(bill, "customer_name", None) or "Customer"
         customer_phone = getattr(bill, "customer_phone", None) or "-"
+        bill_created = (
+            getattr(bill, "created_at", None)
+            or getattr(bill, "finalized_at", None)
+            or getattr(bill, "bill_date", None)
+        )
+        formatted_bill_dt = format_ist_datetime(bill_created) if bill_created else "-"
 
         story = [
             Paragraph(salon_name, styles["Title"]),
             Paragraph(f"Invoice: {inv_num}", styles["Normal"]),
+            Paragraph(f"Date & Time (IST): {formatted_bill_dt}", styles["Normal"]),
             Paragraph(f"Customer: {customer_name}", styles["Normal"]),
             Paragraph(f"Phone: {customer_phone}", styles["Normal"]),
             Spacer(1, 8 * mm),

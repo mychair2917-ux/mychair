@@ -37,7 +37,7 @@ import { canEditAppointment } from '../appointments/EditAppointmentModal';
 import { getApiErrorMessage } from '../../utils/apiErrors';
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
-import { formatDateDMY } from '../../utils/utilities';
+import { formatDateDMY, getTodayIstDateStr, istDateTimeToUtcIso } from '../../utils/utilities';
 
 interface TipsManagementSectionProps {
   salonId: string;
@@ -77,7 +77,7 @@ const PAYOUT_STATUS_STYLES: Record<string, string> = {
   CANCELLED: 'bg-gray-100 text-gray-600 border-gray-200',
 };
 
-const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
+const todayIsoDate = (): string => getTodayIstDateStr();
 
 export const TipsManagementSection: React.FC<TipsManagementSectionProps> = ({
   salonId,
@@ -244,7 +244,7 @@ export const TipsManagementSection: React.FC<TipsManagementSectionProps> = ({
         staff_id: payoutModalStaff.staff_id,
         payout_amount: Number(amt.toFixed(2)),
         payment_method: payoutMethod,
-        payment_date: new Date(`${payoutDate}T12:00:00Z`).toISOString(),
+        payment_date: istDateTimeToUtcIso(payoutDate, '12:00:00'),
         transaction_reference: payoutRef.trim() || undefined,
         notes: payoutNotes.trim() || undefined,
         idempotency_key: payoutIdempotencyKey || undefined,

@@ -40,7 +40,13 @@ import {
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
 import { getApiErrorMessage } from '../../utils/apiErrors';
-import { formatDateDMY, toDateInputValue } from '../../utils/utilities';
+import {
+  formatDateDMY,
+  formatDateTimeIST,
+  getCurrentIstMonthYear,
+  getIstYearOptions,
+  toDateInputValue,
+} from '../../utils/utilities';
 import { downloadSalarySlipPDF } from '../../utils/salarySlipPdf';
 
 const SALARY_TYPE_OPTIONS = [
@@ -78,14 +84,7 @@ const inr = (amount: number): string => formatCurrency(amount);
 const monthLabel = (month: number): string =>
   MONTH_OPTIONS.find((m) => Number(m.value) === month)?.label ?? String(month);
 
-const yearOptions = (): { value: string; label: string }[] => {
-  const current = new Date().getFullYear();
-  const years: { value: string; label: string }[] = [];
-  for (let y = current + 1; y >= current - 5; y -= 1) {
-    years.push({ value: String(y), label: String(y) });
-  }
-  return years;
-};
+const yearOptions = (): { value: string; label: string }[] => getIstYearOptions(5, 1);
 
 const StatusPill: React.FC<{ status: string }> = ({ status }) => {
   const paid = status === 'PAID';
@@ -583,7 +582,7 @@ const BreakdownModal: React.FC<{
                   <p><strong>Cancelled Appointments Excluded:</strong> {log.cancelled_appointments_excluded ?? 0}</p>
                   <p><strong>Attendance Policy Note:</strong> {log.attendance_notes || 'Attendance ignored'}</p>
                   <p><strong>Version:</strong> v{log.version || 1}</p>
-                  <p><strong>Generated At:</strong> {log.generated_at ? new Date(log.generated_at).toLocaleString() : 'N/A'}</p>
+                  <p><strong>Generated At:</strong> {log.generated_at ? formatDateTimeIST(log.generated_at) : 'N/A'}</p>
                 </div>
               )}
             </div>
@@ -715,9 +714,9 @@ const PreviewPayrollModal: React.FC<{
 };
 
 const MonthlySalaryTab: React.FC = () => {
-  const now = new Date();
-  const [month, setMonth] = useState<number>(now.getMonth() + 1);
-  const [year, setYear] = useState<number>(now.getFullYear());
+  const { month: initialMonth, year: initialYear } = getCurrentIstMonthYear();
+  const [month, setMonth] = useState<number>(initialMonth);
+  const [year, setYear] = useState<number>(initialYear);
 
   const { data, isLoading, isFetching, isError, refetch } = useListMonthlyPayrollQuery({
     month,

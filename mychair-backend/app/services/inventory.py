@@ -29,6 +29,13 @@ from app.schemas.salon_product import SalonProductCreate
 from app.services.brand import BrandService
 from app.services.notifications import notification_service
 from app.services.salon_product import SalonProductService
+from app.utils.timezone import (
+    ist_day_bounds_utc,
+    now_ist,
+    now_utc,
+    parse_ist_date_bound,
+    to_ist,
+)
 
 class InventoryService:
     def __init__(self) -> None:
@@ -1216,7 +1223,7 @@ class InventoryService:
         product_id: str,
         brand_id: str | None,
     ) -> float:
-        since = datetime.now(timezone.utc) - timedelta(days=30)
+        since = now_utc() - timedelta(days=30)
         transactions = await InventoryTransaction.find(
             {
                 "salon_id": salon_id,
@@ -1231,21 +1238,22 @@ class InventoryService:
         return used / 30 if used else 0
 
     async def _usage_trend(self, salon_id: str) -> list[dict]:
-        since = datetime.now(timezone.utc) - timedelta(days=6)
+        start_day = now_ist().date() - timedelta(days=6)
+        start_utc, _ = ist_day_bounds_utc(start_day)
         transactions = await InventoryTransaction.find(
             {
                 "salon_id": salon_id,
                 "type": {"$in": ["USAGE", "SALE"]},
-                "created_at": {"$gte": datetime.combine(since.date(), time.min, tzinfo=timezone.utc)},
+                "created_at": {"$gte": start_utc},
                 "is_deleted": False,
             }
         ).to_list()
         buckets = {
-            (since.date() + timedelta(days=offset)).isoformat(): 0
+            (start_day + timedelta(days=offset)).isoformat(): 0
             for offset in range(7)
         }
         for tx in transactions:
-            key = tx.created_at.date().isoformat()
+            key = to_ist(tx.created_at).date().isoformat()
             if key in buckets:
                 buckets[key] += tx.quantity or abs(tx.quantity_change or 0)
         return [{"date": key, "quantity": value} for key, value in buckets.items()]
@@ -1263,17 +1271,9 @@ class InventoryService:
         if start_date or end_date:
             query["created_at"] = {}
             if start_date:
-                query["created_at"]["$gte"] = datetime.combine(
-                    datetime.strptime(start_date, "%Y-%m-%d").date(),
-                    time.min,
-                    tzinfo=timezone.utc,
-                )
+                query["created_at"]["$gte"] = parse_ist_date_bound(start_date, end_of_day=False)
             if end_date:
-                query["created_at"]["$lte"] = datetime.combine(
-                    datetime.strptime(end_date, "%Y-%m-%d").date(),
-                    time.max,
-                    tzinfo=timezone.utc,
-                )
+                query["created_at"]["$lte"] = parse_ist_date_bound(end_date, end_of_day=True)
         transactions = await InventoryTransaction.find(query).sort("-created_at").limit(200).to_list()
         stocks = await self.list_stocks(salon_id, category=category, brand=brand, product_type=product_type)
         product_lookup = {

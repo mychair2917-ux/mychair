@@ -20,6 +20,7 @@ from app.models.salon import Salon
 from app.models.user import User
 from app.services.bulk_billing_import import bulk_import_billing_service
 from app.utils.api_response import success_response
+from app.utils.timezone import optional_to_utc_iso
 from beanie import PydanticObjectId
 
 logger = logging.getLogger("bulk_billing")
@@ -270,7 +271,7 @@ async def confirm_bulk_billing(
             "client_ids_generated_count": updated_batch.client_ids_generated_count,
             "customers_created_count": updated_batch.customers_created_count,
             "generated_client_ids": updated_batch.generated_client_ids,
-            "imported_at": updated_batch.imported_at.isoformat() if updated_batch.imported_at else None,
+            "imported_at": optional_to_utc_iso(updated_batch.imported_at),
             "row_records": [r.model_dump(mode="json") for r in updated_batch.row_records],
         },
     )
@@ -314,8 +315,8 @@ async def list_bulk_batches(
             "total_valid_amount": b.total_valid_amount,
             "total_committed_amount": b.total_committed_amount,
             "deduct_inventory": b.deduct_inventory,
-            "created_at": b.created_at.isoformat() if b.created_at else None,
-            "imported_at": b.imported_at.isoformat() if b.imported_at else None,
+            "created_at": optional_to_utc_iso(b.created_at),
+            "imported_at": optional_to_utc_iso(b.imported_at),
         }
         for b in batches
     ]
@@ -374,8 +375,8 @@ async def get_bulk_batch_detail(
             "generated_client_ids": batch.generated_client_ids,
             "ambiguous_staff": batch.ambiguous_staff,
             "row_records": [r.model_dump(mode="json") for r in batch.row_records],
-            "created_at": batch.created_at.isoformat() if batch.created_at else None,
-            "imported_at": batch.imported_at.isoformat() if batch.imported_at else None,
+            "created_at": optional_to_utc_iso(batch.created_at),
+            "imported_at": optional_to_utc_iso(batch.imported_at),
         },
     )
 

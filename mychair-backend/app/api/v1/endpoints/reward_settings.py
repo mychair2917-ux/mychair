@@ -15,7 +15,7 @@ from app.core.exceptions import ResourceNotFoundException
 from app.models.reward_settings import RewardSettings, RewardSegment
 from app.models.user import User
 from app.utils.api_response import success_response, error_response
-from app.utils.timezone import now_utc
+from app.utils.timezone import now_utc, optional_to_utc_iso
 
 router = APIRouter(
     dependencies=[Depends(require_feature_unlocked("customer_analytics_rewards"))]
@@ -51,7 +51,7 @@ def _segment_dict(seg: RewardSegment) -> dict:
         "id": str(seg.id),
         "min_bill_amount": seg.min_bill_amount,
         "reward_points": seg.reward_points,
-        "created_at": seg.created_at.isoformat() if seg.created_at else None,
+        "created_at": optional_to_utc_iso(seg.created_at),
     }
 
 

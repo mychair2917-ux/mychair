@@ -28,7 +28,7 @@ from app.schemas.salon_earnings import (
     ServiceEarningsRow,
     StaffPerformanceRow,
 )
-from app.utils.timezone import now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc
 from app.services.incentive import IncentiveCalculationService, StaffIncentiveConfig as CanonicalStaffConfig
 from app.services.payment_summary import (
     accumulate_method_amount,
@@ -139,14 +139,14 @@ class SalonEarningsService:
         return round(max(subtotal, 0.0) * max(tax_rate, 0.0) / 100.0, 2)
 
     @staticmethod
-    def _day_range(day: datetime, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+    def _day_range(day: datetime, tz: ZoneInfo = KOLKATA_TZ) -> Tuple[datetime, datetime]:
         local = day.astimezone(tz)
         local_start = datetime(local.year, local.month, local.day, 0, 0, 0, tzinfo=tz)
         local_end = local_start + timedelta(days=1)
         return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _month_range(month: int, year: int, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+    def _month_range(month: int, year: int, tz: ZoneInfo = KOLKATA_TZ) -> Tuple[datetime, datetime]:
         local_start = datetime(year, month, 1, 0, 0, 0, tzinfo=tz)
         if month == 12:
             local_end = datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=tz)
@@ -155,7 +155,7 @@ class SalonEarningsService:
         return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _week_range(day: datetime, tz: ZoneInfo = timezone.utc) -> Tuple[datetime, datetime]:
+    def _week_range(day: datetime, tz: ZoneInfo = KOLKATA_TZ) -> Tuple[datetime, datetime]:
         local = day.astimezone(tz)
         local_day_start = datetime(local.year, local.month, local.day, 0, 0, 0, tzinfo=tz)
         local_start = local_day_start - timedelta(days=local_day_start.weekday())
@@ -163,7 +163,7 @@ class SalonEarningsService:
         return local_start.astimezone(timezone.utc), local_end.astimezone(timezone.utc)
 
     @staticmethod
-    def _parse_iso_date(value: Optional[str], tz: ZoneInfo = timezone.utc) -> Optional[datetime]:
+    def _parse_iso_date(value: Optional[str], tz: ZoneInfo = KOLKATA_TZ) -> Optional[datetime]:
         if not value:
             return None
         parsed = datetime.fromisoformat(value)
@@ -179,7 +179,7 @@ class SalonEarningsService:
         period: Optional[str],
         start_date: Optional[str],
         end_date: Optional[str],
-        tz: ZoneInfo = timezone.utc,
+        tz: ZoneInfo = KOLKATA_TZ,
     ) -> Tuple[datetime, datetime, int, int, str]:
         today_local = today.astimezone(tz)
         normalized_period = (period or "monthly").strip().lower()
@@ -215,7 +215,7 @@ class SalonEarningsService:
         return start, end, active_month, active_year, "monthly"
 
     def _previous_range(
-        self, start: datetime, end: datetime, range_label: str, tz: ZoneInfo = timezone.utc
+        self, start: datetime, end: datetime, range_label: str, tz: ZoneInfo = KOLKATA_TZ
     ) -> Tuple[datetime, datetime]:
         duration = end - start
         if range_label == "monthly":
@@ -409,7 +409,7 @@ class SalonEarningsService:
                 day = day_aggs[day_key]
                 trend.append(
                     EarningsTrendPoint(
-                        label=datetime.strptime(day_key, "%Y-%m-%d").strftime("%d/%m"),
+                        label=datetime.strptime(day_key, "%Y-%m-%d").strftime("%d-%m"),
                         date=datetime.strptime(day_key, "%Y-%m-%d").replace(tzinfo=timezone.utc),
                         total_revenue=self._safe_round(day.total_revenue),
                         service_revenue=self._safe_round(day.service_revenue),
@@ -429,7 +429,7 @@ class SalonEarningsService:
             week_key = week_start.strftime("%Y-%m-%d")
             if week_key not in week_buckets:
                 week_buckets[week_key] = _DayAgg()
-                week_labels[week_key] = f"W/c {week_start.strftime('%d/%m')}"
+                week_labels[week_key] = f"W/c {week_start.strftime('%d-%m')}"
             src = day_aggs[day_key]
             bucket = week_buckets[week_key]
             bucket.total_revenue += src.total_revenue

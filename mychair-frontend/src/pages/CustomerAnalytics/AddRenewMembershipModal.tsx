@@ -7,6 +7,7 @@ import {
   useGetMembershipSettingsQuery,
 } from '../../redux/slices/customerAnalytics/customerAnalyticsApi';
 import { showToast, Button } from '../../components/common';
+import { calculateIstMembershipPeriod, formatDateDMY } from '../../utils/utilities';
 
 interface AddRenewMembershipModalProps {
   isOpen: boolean;
@@ -23,25 +24,6 @@ const PRESET_OPTIONS = [
   { label: '2 Years', number: 2, unit: 'Years' },
   { label: 'Custom', number: 0, unit: 'Months', is_custom: true },
 ];
-
-function calculateExpiryDate(startDate: Date, num: number, unit: string): Date {
-  const result = new Date(startDate);
-  const normalizedUnit = unit.toLowerCase();
-
-  if (normalizedUnit.includes('day')) {
-    result.setDate(result.getDate() + num);
-  } else if (normalizedUnit.includes('month')) {
-    result.setMonth(result.getMonth() + num);
-  } else if (normalizedUnit.includes('year')) {
-    result.setFullYear(result.getFullYear() + num);
-  } else {
-    result.setFullYear(result.getFullYear() + num);
-  }
-
-  // Subtract 1 day for end of cycle (inclusive date calculation)
-  result.setDate(result.getDate() - 1);
-  return result;
-}
 
 export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = ({
   isOpen,
@@ -92,31 +74,17 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
     }
   };
 
-  // Calculate dynamic start and end dates for visual preview
+  // Calculate dynamic start and end dates for visual preview in Asia/Kolkata
   const datePreview = useMemo(() => {
-    const now = new Date();
-    let startDate = now;
-
-    if (mode === 'renew' && customer.membership_end_date) {
-      const currentEnd = new Date(customer.membership_end_date);
-      if (currentEnd > now) {
-        // Active membership: renew starting from current end date + 1 day
-        startDate = new Date(currentEnd.getTime() + 24 * 60 * 60 * 1000);
-      }
-    }
-
-    const endDate = calculateExpiryDate(startDate, durationNum, durationUnit);
-
-    const formatDate = (d: Date) =>
-      d.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      });
+    const { startDate, endDate } = calculateIstMembershipPeriod({
+      durationNum,
+      durationUnit,
+      activeEndDate: mode === 'renew' ? customer.membership_end_date : undefined,
+    });
 
     return {
-      startFormatted: formatDate(startDate),
-      endFormatted: formatDate(endDate),
+      startFormatted: formatDateDMY(startDate),
+      endFormatted: formatDateDMY(endDate),
     };
   }, [mode, customer.membership_end_date, durationNum, durationUnit]);
 

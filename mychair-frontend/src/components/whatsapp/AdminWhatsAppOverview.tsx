@@ -47,6 +47,7 @@ import {
   type CommonTableColumn,
 } from '../common';
 import { showToast } from '../common/Toast/toastService';
+import { formatDateTimeIST } from '../../utils/utilities';
 
 type AdminSubTab = 'salons' | 'usage' | 'unassigned' | 'provider';
 
@@ -482,7 +483,7 @@ export const AdminWhatsAppOverview: React.FC = () => {
       header: 'Received At',
       render: (row) => (
         <span className="text-xs text-[var(--color-text-secondary)]">
-          {row.created_at ? new Date(row.created_at).toLocaleString() : '-'}
+          {row.created_at ? formatDateTimeIST(row.created_at) : '-'}
         </span>
       ),
     },

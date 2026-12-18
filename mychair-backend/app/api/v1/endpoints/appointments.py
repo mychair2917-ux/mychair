@@ -1,6 +1,6 @@
 import re
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
@@ -75,6 +75,9 @@ from app.utils.timezone import (
     make_aware,
     now_utc,
     to_utc_iso,
+    optional_to_utc_iso,
+    format_ist_datetime,
+    ist_day_range_utc,
     timezone,
     KOLKATA_TZ,
     to_ist,
@@ -194,8 +197,8 @@ def _customer_response(customer: Customer) -> dict:
         "phone": customer.phone,
         "email": customer.email,
         "gender": customer.gender,
-        "dob": customer.dob.isoformat() if customer.dob else None,
-        "anniversary_date": customer.anniversary_date.isoformat() if getattr(customer, "anniversary_date", None) else None,
+        "dob": optional_to_utc_iso(customer.dob),
+        "anniversary_date": optional_to_utc_iso(getattr(customer, "anniversary_date", None)),
         "is_member": bool(getattr(customer, "is_member", False)),
     }
 
@@ -683,8 +686,9 @@ async def create_client(
 
         if payload.membership_end_date and payload.membership_end_date.strip():
             try:
-                raw_dt = datetime.fromisoformat(payload.membership_end_date.strip())
-                end_date = raw_dt.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc)
+                raw_dt = datetime.fromisoformat(payload.membership_end_date.strip().replace("Z", "+00:00"))
+                target_day = to_ist(raw_dt).date() if raw_dt.tzinfo else raw_dt.date()
+                _, end_date = ist_day_range_utc(target_day, tz=KOLKATA_TZ)
             except ValueError:
                 pass
 
@@ -698,7 +702,11 @@ async def create_client(
         dob=dob_dt,
         anniversary_date=anniversary_dt,
         is_member=is_mem,
-        membership_status="ACTIVE" if is_mem else "NON_MEMBER",
+        membership_status=(
+            "ACTIVE"
+            if (is_mem and (end_date is None or make_aware(end_date) >= now_utc()))
+            else ("EXPIRED" if is_mem else "NON_MEMBER")
+        ),
         membership_start_date=start_date,
         membership_end_date=end_date,
         membership_duration=duration_num,
@@ -960,9 +968,9 @@ async def get_frontdesk_today(
         branch_id=req_branch,
         allow_consolidated_owner=True,
     )
-    now = datetime.now().astimezone()
-    start_dt = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end_dt = start_dt + timedelta(days=1)
+    now = now_ist()
+    start_dt = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    end_dt = (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).astimezone(timezone.utc)
     appointments = await appointment_repo.get_branch_calendar(
         salon_id=eff_salon,
         start_range=start_dt,
@@ -1024,7 +1032,7 @@ async def create_frontdesk_booking(
             "event": "BOOKING_CREATED",
             "salon_id": payload.salon_id,
             "appointment_id": str(appt.id),
-            "start_time": appt.start_datetime.isoformat(),
+            "start_time": to_utc_iso(appt.start_datetime),
             "staff_id": appt.staff_id,
         },
     )
@@ -1139,7 +1147,7 @@ async def create_quick_appointment(
             "salon_id": payload.salon_id,
             "appointment_id": str(appt.id),
             "customer_name": appt.customer_name,
-            "start_time": appt.start_datetime.isoformat(),
+            "start_time": to_utc_iso(appt.start_datetime),
         }
     )
     
@@ -1520,7 +1528,7 @@ async def update_frontdesk_booking(
                 pass
         customer_name = customer.full_name.strip() if customer and customer.full_name else "Customer"
         manager_name = user_display_name(current_user)
-        now_dt = datetime.now(KOLKATA_TZ).strftime("%d %b %Y, %I:%M %p")
+        now_dt = format_ist_datetime(now_utc())
 
         # Create AuditLog record
         try:
@@ -1807,6 +1815,44 @@ async def list_appointments(
         item["payment_breakdown"] = payment_info["payment_breakdown"]
         item["is_split_payment"] = payment_info["is_split_payment"]
         item["refunded_amount"] = payment_info["refunded_amount"]
+        inv_created = getattr(inv_obj, "created_at", None) if inv_obj is not None else None
+        inv_finalized = getattr(inv_obj, "finalized_at", None) if inv_obj is not None else None
+        appt_created = getattr(appt_obj, "created_at", None) if appt_obj is not None else None
+        billing_ts = inv_created or inv_finalized
+        if inv_obj is not None and getattr(inv_obj, "id", None):
+            item["invoice_id"] = str(inv_obj.id)
+        item["billing_created_at"] = optional_to_utc_iso(billing_ts)
+        item["invoice_created_at"] = optional_to_utc_iso(inv_created)
+        item["finalized_at"] = optional_to_utc_iso(inv_finalized)
+        if not item.get("created_at"):
+            item["created_at"] = optional_to_utc_iso(appt_created)
+
+    if sort_by in {"billing_created_at", "invoice_created_at", "finalized_at"}:
+        reverse_sort = str(sort_order).lower() == "desc"
+        epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+
+        def _enriched_bill_sort_key(row: Dict[str, Any]) -> Any:
+            raw_ts = (
+                row.get(sort_by)
+                or row.get("billing_created_at")
+                or row.get("invoice_created_at")
+                or row.get("finalized_at")
+                or row.get("start_datetime")
+                or row.get("created_at")
+            )
+            dt_val = epoch_min
+            if isinstance(raw_ts, datetime):
+                dt_val = make_aware(raw_ts)
+            elif isinstance(raw_ts, str) and raw_ts.strip():
+                try:
+                    dt_val = make_aware(
+                        datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+                    )
+                except ValueError:
+                    dt_val = epoch_min
+            return (dt_val, str(row.get("id") or ""))
+
+        enriched.sort(key=_enriched_bill_sort_key, reverse=reverse_sort)
 
     payment_method_str = payment_method.strip() if isinstance(payment_method, str) and payment_method.strip() else None
     if payment_method_str:
@@ -1873,7 +1919,7 @@ async def create_booking(
             "event": "BOOKING_CREATED",
             "salon_id": payload.salon_id,
             "appointment_id": str(appt.id),
-            "start_time": appt.start_datetime.isoformat(),
+            "start_time": to_utc_iso(appt.start_datetime),
             "staff_id": appt.staff_id
         }
     )

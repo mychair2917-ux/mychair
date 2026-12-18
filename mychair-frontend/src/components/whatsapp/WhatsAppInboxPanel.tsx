@@ -18,6 +18,7 @@ import {
 } from '../../redux/slices/whatsapp/whatsappApi';
 import { Button, CommonCard, CommonPagination, Input } from '../common';
 import { showToast } from '../common/Toast/toastService';
+import { formatDateDMY, formatDateTimeIST } from '../../utils/utilities';
 
 interface WhatsAppInboxPanelProps {
   salonId: string;
@@ -196,9 +197,9 @@ export const WhatsAppInboxPanel: React.FC<WhatsAppInboxPanelProps> = ({ salonId,
                         </span>
                         <span>
                           {thread.last_inbound_at
-                            ? `Last reply: ${new Date(thread.last_inbound_at).toLocaleDateString()}`
+                            ? `Last reply: ${formatDateDMY(thread.last_inbound_at)}`
                             : thread.last_outbound_at
-                              ? `Sent: ${new Date(thread.last_outbound_at).toLocaleDateString()}`
+                              ? `Sent: ${formatDateDMY(thread.last_outbound_at)}`
                               : ''}
                         </span>
                       </div>
@@ -299,7 +300,7 @@ export const WhatsAppInboxPanel: React.FC<WhatsAppInboxPanelProps> = ({ salonId,
                             <div className="mt-1 flex items-center gap-1 text-[10px] opacity-70">
                               <Clock className="h-3 w-3" />
                               {m.sent_at || m.created_at
-                                ? new Date(m.sent_at || m.created_at || '').toLocaleString()
+                                ? formatDateTimeIST(m.sent_at || m.created_at)
                                 : '-'}
                             </div>
                           </div>

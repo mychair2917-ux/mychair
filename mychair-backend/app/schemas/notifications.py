@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.utils.timezone import ist_to_utc, parse_ist_date_bound
 
 
 class NotificationOut(BaseModel):
@@ -78,6 +80,17 @@ class CampaignCreateRequest(BaseModel):
     send_now: bool = Field(default=True)
     scheduled_for: Optional[datetime] = None
     salon_id: Optional[str] = None
+
+    @field_validator("scheduled_for", mode="before")
+    @classmethod
+    def normalize_scheduled_for_utc(cls, value: Any) -> Optional[datetime]:
+        if value is None or value == "":
+            return None
+        if isinstance(value, str):
+            return parse_ist_date_bound(value)
+        if isinstance(value, datetime):
+            return ist_to_utc(value)
+        return value
 
 
 class PaginatedResponse(BaseModel):

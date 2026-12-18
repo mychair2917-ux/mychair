@@ -13,7 +13,7 @@ from app.models.customer import Customer
 from app.models.customer_reward_transaction import CustomerRewardTransaction
 from app.models.user import User
 from app.utils.api_response import success_response
-from app.utils.timezone import now_utc
+from app.utils.timezone import KOLKATA_TZ, ist_month_bounds_utc, now_ist, now_utc, to_ist
 
 router = APIRouter(
     dependencies=[Depends(require_feature_unlocked("customer_analytics_overview"))]
@@ -36,16 +36,12 @@ def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
 
 
 def _month_bounds(base: datetime, months_back: int):
-    """Return (m_start, m_end) UTC-aware datetimes for a month offset from base."""
-    absolute = (base.year * 12 + (base.month - 1)) - months_back
+    """Return (m_start, m_end) UTC-aware datetimes bounded to Asia/Kolkata calendar months."""
+    base_ist = to_ist(base)
+    absolute = (base_ist.year * 12 + (base_ist.month - 1)) - months_back
     y = absolute // 12
     m = (absolute % 12) + 1
-    m_start = datetime(y, m, 1, tzinfo=timezone.utc)
-    if m == 12:
-        m_end = datetime(y + 1, 1, 1, tzinfo=timezone.utc)
-    else:
-        m_end = datetime(y, m + 1, 1, tzinfo=timezone.utc)
-    return m_start, m_end
+    return ist_month_bounds_utc(y, m, tz=KOLKATA_TZ)
 
 
 @router.get("/overview")
@@ -58,7 +54,8 @@ async def get_analytics_overview(
         base_query["tenant_id"] = tenant_id
 
     now = now_utc()
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    now_local = now_ist()
+    month_start = datetime(now_local.year, now_local.month, 1, 0, 0, 0, tzinfo=KOLKATA_TZ).astimezone(timezone.utc)
     active_cutoff = now - timedelta(days=90)
 
     # Core KPIs

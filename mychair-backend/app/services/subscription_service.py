@@ -15,7 +15,7 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.services.notifications import notification_service
 from app.services.system_settings_service import SystemSettingsService
-from app.utils.timezone import make_aware, now_utc
+from app.utils.timezone import make_aware, now_utc, to_utc_iso
 
 
 class SubscriptionService:
@@ -156,12 +156,12 @@ class SubscriptionService:
             "status": effective_status,
             "amount": subscription.amount,
             "currency": subscription.currency,
-            "start_date": subscription.start_date.isoformat(),
-            "end_date": subscription.end_date.isoformat(),
+            "start_date": to_utc_iso(subscription.start_date),
+            "end_date": to_utc_iso(subscription.end_date),
             "total_days": subscription.total_days,
             "days_remaining": days_remaining if effective_status == "ACTIVE" else 0,
-            "created_at": subscription.created_at.isoformat(),
-            "updated_at": subscription.updated_at.isoformat(),
+            "created_at": to_utc_iso(subscription.created_at),
+            "updated_at": to_utc_iso(subscription.updated_at),
         }
 
     async def get_dashboard_stats(self) -> dict:
@@ -394,7 +394,7 @@ class SubscriptionService:
         owner_email = tenant.owner_email if tenant else ""
         billing_history = [
             {
-                "date": entry.date.isoformat(),
+                "date": to_utc_iso(entry.date),
                 "action": entry.action,
                 "plan_name": entry.plan_name,
                 "plan_label": plan_label(entry.plan_name),
@@ -430,7 +430,7 @@ class SubscriptionService:
             "status": subscription.status if is_valid else "EXPIRED",
             "plan_name": subscription.plan_name,
             "plan_label": plan_label(subscription.plan_name),
-            "end_date": subscription.end_date.isoformat(),
+            "end_date": to_utc_iso(subscription.end_date),
             "days_remaining": days_remaining if is_valid else 0,
             "is_valid": is_valid,
             "show_reminder_banner": show_banner,

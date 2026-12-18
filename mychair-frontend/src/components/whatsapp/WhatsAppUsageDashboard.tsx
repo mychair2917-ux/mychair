@@ -23,6 +23,7 @@ import {
   getBillingPeriodOptions,
   getCurrentBillingPeriod,
 } from '../../utils/whatsappHelpers';
+import { formatDateTimeIST } from '../../utils/utilities';
 import { Button, CommonCard, CommonTable, Input, Select, type CommonTableColumn } from '../common';
 
 interface WhatsAppUsageDashboardProps {
@@ -160,7 +161,7 @@ export const WhatsAppUsageDashboard: React.FC<WhatsAppUsageDashboardProps> = ({ 
       header: 'Timestamp',
       render: (row) => (
         <span className="text-xs text-[var(--color-text-secondary)]">
-          {row.sent_at ? new Date(row.sent_at).toLocaleString() : '-'}
+          {row.sent_at ? formatDateTimeIST(row.sent_at) : '-'}
         </span>
       ),
     },

@@ -7,6 +7,7 @@ import {
 } from '../../redux/slices/attendance/attendanceApi';
 import type { EmployeeListItem } from '../../redux/slices/employees/Types';
 import { getApiErrorMessage } from '../../utils/apiErrors';
+import { getTodayIstDateStr, istDateTimeToUtcIso, toDateTimeInputValue } from '../../utils/utilities';
 import {
   Button,
   CommonModal,
@@ -43,7 +44,7 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
   const [updateAttendance, { isLoading }] = useManualUpdateAttendanceMutation();
   const [status, setStatus] = useState<string>('PRESENT');
   const [attendanceDate, setAttendanceDate] = useState<string>(
-    new Date().toISOString().slice(0, 10)
+    getTodayIstDateStr()
   );
   const [checkInTime, setCheckInTime] = useState<string>('');
   const [checkOutTime, setCheckOutTime] = useState<string>('');
@@ -53,16 +54,16 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
   useEffect(() => {
     if (record) {
       setStatus(record.status || 'PRESENT');
-      setAttendanceDate(record.attendance_date || new Date().toISOString().slice(0, 10));
+      setAttendanceDate(record.attendance_date || getTodayIstDateStr());
       if (record.check_in_time) {
-        const d = new Date(record.check_in_time);
-        setCheckInTime(d.toTimeString().slice(0, 5));
+        const dtInput = toDateTimeInputValue(record.check_in_time);
+        setCheckInTime(dtInput ? dtInput.slice(11, 16) : '');
       } else {
         setCheckInTime('');
       }
       if (record.check_out_time) {
-        const d = new Date(record.check_out_time);
-        setCheckOutTime(d.toTimeString().slice(0, 5));
+        const dtInput = toDateTimeInputValue(record.check_out_time);
+        setCheckOutTime(dtInput ? dtInput.slice(11, 16) : '');
       } else {
         setCheckOutTime('');
       }
@@ -70,7 +71,7 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
       setErrorMessage(null);
     } else {
       setStatus('PRESENT');
-      setAttendanceDate(new Date().toISOString().slice(0, 10));
+      setAttendanceDate(getTodayIstDateStr());
       setCheckInTime('');
       setCheckOutTime('');
       setNotes('');
@@ -92,10 +93,10 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
       let fullCheckOut: string | undefined = undefined;
 
       if (checkInTime && targetDate) {
-        fullCheckIn = new Date(`${targetDate}T${checkInTime}:00`).toISOString();
+        fullCheckIn = istDateTimeToUtcIso(targetDate, `${checkInTime}:00`) || undefined;
       }
       if (checkOutTime && targetDate) {
-        fullCheckOut = new Date(`${targetDate}T${checkOutTime}:00`).toISOString();
+        fullCheckOut = istDateTimeToUtcIso(targetDate, `${checkOutTime}:00`) || undefined;
       }
 
       await updateAttendance({

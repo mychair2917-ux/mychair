@@ -6,6 +6,7 @@ import {
   type WhatsAppMessageLogItem,
 } from '../../redux/slices/whatsapp/whatsappApi';
 import { formatWhatsAppCurrency } from '../../utils/whatsappHelpers';
+import { formatDateTimeIST } from '../../utils/utilities';
 import { Button, CommonCard, CommonTable, Input, Select, type CommonTableColumn } from '../common';
 
 interface WhatsAppMessageHistoryProps {
@@ -168,9 +169,9 @@ export const WhatsAppMessageHistory: React.FC<WhatsAppMessageHistoryProps> = ({ 
       render: (row) => (
         <span className="text-xs text-[var(--color-text-secondary)]">
           {row.sent_at
-            ? new Date(row.sent_at).toLocaleString()
+            ? formatDateTimeIST(row.sent_at)
             : row.created_at
-              ? new Date(row.created_at).toLocaleString()
+              ? formatDateTimeIST(row.created_at)
               : '-'}
         </span>
       ),

@@ -32,7 +32,7 @@ import { ExpenseItem } from '../../redux/slices/expenses/Types';
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
 import { getApiErrorMessage } from '../../utils/apiErrors';
-import { formatDateDMY, toDateInputValue } from '../../utils/utilities';
+import { formatDateDMY, istDateTimeToUtcIso, toDateInputValue } from '../../utils/utilities';
 import { resolveMediaUrl } from '../../utils/media';
 
 const LIMIT = 20;
@@ -414,7 +414,7 @@ const ExpensesSection: React.FC<{ activeTab: string; salonId: string }> = ({ act
     category: form.category,
     amount: Number(form.amount.replace(/,/g, '')),
     payment_mode: form.payment_mode,
-    expense_date: new Date(`${form.expense_date}T00:00:00`).toISOString(),
+    expense_date: istDateTimeToUtcIso(form.expense_date, '00:00:00'),
     vendor_name: form.vendor_name.trim() || null,
     description: form.description.trim() || null,
   });
@@ -470,7 +470,7 @@ const ExpensesSection: React.FC<{ activeTab: string; salonId: string }> = ({ act
           category: form.category,
           amount: Number(form.amount.replace(/,/g, '')),
           payment_mode: form.payment_mode,
-          expense_date: new Date(`${form.expense_date}T00:00:00`).toISOString(),
+          expense_date: istDateTimeToUtcIso(form.expense_date, '00:00:00'),
           vendor_name: form.vendor_name.trim() || null,
           description: form.description.trim() || null,
         },

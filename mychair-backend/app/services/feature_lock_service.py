@@ -46,7 +46,7 @@ from app.schemas.feature_lock import (
     UpdateFeatureLockSettingsRequest,
     VerifyFeatureLockPinRequest,
 )
-from app.utils.timezone import make_aware, now_utc
+from app.utils.timezone import make_aware, now_utc, to_utc_iso
 
 logger = logging.getLogger("feature_lock")
 
@@ -523,7 +523,7 @@ class FeatureLockService:
             "feature_key": payload.feature_key,
             "allowed_features": allowed_features,
             "expires_in": ttl,
-            "expires_at": expires_at.isoformat(),
+            "expires_at": to_utc_iso(expires_at),
         }
         return response_data, token
 

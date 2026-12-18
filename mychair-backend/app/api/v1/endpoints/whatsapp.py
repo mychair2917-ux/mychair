@@ -51,7 +51,7 @@ from app.services.whatsapp import (
     whatsapp_service,
 )
 from app.utils.api_response import success_response
-from app.utils.timezone import KOLKATA_TZ, now_utc
+from app.utils.timezone import KOLKATA_TZ, now_utc, optional_to_utc_iso
 
 logger = logging.getLogger("whatsapp.api")
 router = APIRouter()
@@ -66,7 +66,7 @@ def _safe_bool(val: Any, default: bool = False) -> bool:
 
 
 def _safe_iso(val: Any) -> Optional[str]:
-    return val.isoformat() if isinstance(val, datetime) else None
+    return optional_to_utc_iso(val) if isinstance(val, datetime) else None
 
 
 async def _resolve_central_public_phone() -> Optional[str]:
@@ -850,11 +850,11 @@ async def list_whatsapp_messages(
             "currency": getattr(l, "currency", "INR"),
             "routing_status": getattr(l, "routing_status", None),
             "error_message": l.error_message,
-            "sent_at": l.sent_at.isoformat() if l.sent_at else None,
-            "delivered_at": l.delivered_at.isoformat() if l.delivered_at else None,
-            "read_at": l.read_at.isoformat() if l.read_at else None,
-            "failed_at": l.failed_at.isoformat() if l.failed_at else None,
-            "created_at": l.created_at.isoformat() if l.created_at else None,
+            "sent_at": optional_to_utc_iso(l.sent_at),
+            "delivered_at": optional_to_utc_iso(l.delivered_at),
+            "read_at": optional_to_utc_iso(l.read_at),
+            "failed_at": optional_to_utc_iso(l.failed_at),
+            "created_at": optional_to_utc_iso(l.created_at),
         }
         for l in logs
     ]
@@ -1134,8 +1134,8 @@ async def get_admin_salons_whatsapp(
             "verification_status": acc.verification_status if acc else "UNVERIFIED",
             "phone_number": acc.business_phone_number if acc else s.phone,
             "display_name": acc.display_name if acc else None,
-            "last_message_at": last_log.created_at.isoformat() if last_log and last_log.created_at else None,
-            "connected_at": acc.connected_at.isoformat() if acc and acc.connected_at else None,
+            "last_message_at": optional_to_utc_iso(last_log.created_at) if last_log else None,
+            "connected_at": optional_to_utc_iso(acc.connected_at) if acc else None,
         })
 
     return success_response("Admin WhatsApp salon overview retrieved", data=items)

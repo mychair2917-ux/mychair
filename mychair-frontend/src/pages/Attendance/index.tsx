@@ -10,6 +10,7 @@ import { ROLES } from '../../constants';
 import { isSuperAdmin, normalizeRole } from '../../config/rbac';
 import type { EmployeeListItem } from '../../redux/slices/employees/Types';
 import type { RootState } from '../../redux/store';
+import { IST_TIMEZONE } from '../../utils/utilities';
 
 const Attendance: React.FC = () => {
   const role = useSelector((state: RootState) => state.auth.user?.role);
@@ -34,6 +35,7 @@ const Attendance: React.FC = () => {
     normalizedRole === ROLES.SALON_ADMIN;
 
   const todayFormatted = new Date().toLocaleDateString('en-GB', {
+    timeZone: IST_TIMEZONE,
     weekday: 'long',
     day: 'numeric',
     month: 'short',

@@ -12,7 +12,7 @@ from app.models.audit import AuditLog
 from app.models.plan_config import PlanConfig
 from app.models.subscription import Subscription
 from app.services.subscription_service import SubscriptionService
-from app.utils.timezone import now_utc
+from app.utils.timezone import now_utc, to_utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +66,8 @@ class PlanService:
                     "enabled_feature_count": len(config.features),
                     "total_catalog_features": len(ALL_FEATURE_KEYS),
                     "active_subscribers": sub_count,
-                    "created_at": config.created_at.isoformat(),
-                    "updated_at": config.updated_at.isoformat(),
+                    "created_at": to_utc_iso(config.created_at),
+                    "updated_at": to_utc_iso(config.updated_at),
                 }
             )
         # Order logically: FREE_TRIAL, BASIC, PROFESSIONAL, ENTERPRISE

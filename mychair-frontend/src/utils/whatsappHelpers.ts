@@ -245,8 +245,31 @@ export function filterWhatsAppMessagesClientSide<T extends WhatsAppMessageFilter
   items: T[],
   filters: WhatsAppClientFilters
 ): T[] {
-  const fromTs = filters.dateFrom ? new Date(`${filters.dateFrom}T00:00:00`).getTime() : null;
-  const toTs = filters.dateTo ? new Date(`${filters.dateTo}T23:59:59.999`).getTime() : null;
+  const parseIstBoundary = (dateStr?: string, endOfDay = false): number | null => {
+    if (!dateStr || !dateStr.trim()) return null;
+    const trimmed = dateStr.trim();
+    const suffix = endOfDay ? 'T23:59:59.999+05:30' : 'T00:00:00.000+05:30';
+    const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}${suffix}` : trimmed);
+    return Number.isNaN(d.getTime()) ? null : d.getTime();
+  };
+  const parseMessageTs = (rawDate: string): number => {
+    const trimmed = rawDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return new Date(`${trimmed}T00:00:00.000+05:30`).getTime();
+    }
+    let normalized = trimmed.replace(' ', 'T');
+    if (
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(normalized) &&
+      !normalized.endsWith('Z') &&
+      !/[+-]\d{2}:?\d{2}$/.test(normalized)
+    ) {
+      normalized = `${normalized}Z`;
+    }
+    return new Date(normalized).getTime();
+  };
+
+  const fromTs = parseIstBoundary(filters.dateFrom, false);
+  const toTs = parseIstBoundary(filters.dateTo, true);
   const tplNeedle = (filters.templateName || '').trim().toLowerCase();
   const modeNeedle = (filters.connectionMode || '').trim().toUpperCase();
 
@@ -260,7 +283,7 @@ export function filterWhatsAppMessagesClientSide<T extends WhatsAppMessageFilter
     if (fromTs !== null || toTs !== null) {
       const rawDate = item.sent_at || item.created_at;
       if (!rawDate) return false;
-      const itemTs = new Date(rawDate).getTime();
+      const itemTs = parseMessageTs(rawDate);
       if (Number.isNaN(itemTs)) return false;
       if (fromTs !== null && itemTs < fromTs) return false;
       if (toTs !== null && itemTs > toTs) return false;
@@ -284,22 +307,27 @@ export function formatWhatsAppCurrency(amount?: number | null, currency = 'INR')
 }
 
 export function getCurrentBillingPeriod(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  return `${now.getFullYear()}-${month}`;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === 'year')?.value || String(new Date().getUTCFullYear());
+  const m = parts.find((p) => p.type === 'month')?.value || String(new Date().getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
 }
 
 export function getBillingPeriodOptions(monthsBack = 6): Array<{ value: string; label: string }> {
   const options: Array<{ value: string; label: string }> = [];
-  const cursor = new Date();
-  cursor.setDate(1);
+  const [curY, curM] = getCurrentBillingPeriod().split('-').map((n) => parseInt(n, 10));
+  const cursor = new Date(Date.UTC(curY, curM - 1, 15));
   for (let i = 0; i < monthsBack; i += 1) {
-    const year = cursor.getFullYear();
-    const month = String(cursor.getMonth() + 1).padStart(2, '0');
+    const year = cursor.getUTCFullYear();
+    const month = String(cursor.getUTCMonth() + 1).padStart(2, '0');
     const value = `${year}-${month}`;
-    const label = cursor.toLocaleDateString('en-US', { year: 'numeric', month: 'short' });
+    const label = cursor.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short' });
     options.push({ value, label });
-    cursor.setMonth(cursor.getMonth() - 1);
+    cursor.setUTCMonth(cursor.getUTCMonth() - 1);
   }
   return options;
 }

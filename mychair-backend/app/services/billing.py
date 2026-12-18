@@ -28,7 +28,7 @@ from app.core.exceptions import (
 from app.core import tenant_context
 from app.services.inventory import InventoryService
 from app.services.tip import tip_service
-from app.utils.timezone import now_utc
+from app.utils.timezone import now_ist, now_utc
 
 class BillingService:
     def __init__(self) -> None:
@@ -728,8 +728,8 @@ class BillingService:
         ]
         total_amount = round(subtotal + tax_amount + tip_amount, 2)
         
-        # Generate elegant timestamped unique invoice number
-        timestamp = datetime.now().strftime("%y%m%d%H%M%S")
+        # Generate timestamped unique invoice number anchored to IST
+        timestamp = now_ist().strftime("%y%m%d%H%M%S")
         invoice_number = f"INV-{timestamp}"
         
         invoice_data = {

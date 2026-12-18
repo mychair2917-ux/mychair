@@ -35,7 +35,7 @@ import type { MyEarningsQueryParams } from '../../redux/slices/myEarnings/Types'
 import { cn } from '../../utils/cn';
 import { formatCurrency } from '../../utils/currency';
 import { downloadSalarySlipPDF } from '../../utils/salarySlipPdf';
-import { formatDateDMY } from '../../utils/utilities';
+import { formatDateDMY, getCurrentIstMonthYear, getIstYearOptions } from '../../utils/utilities';
 import { useListEmployeesQuery } from '../../redux/slices/employees/employeesApi';
 import { normalizeRole, isSuperAdmin } from '../../config/rbac';
 import { ROLES } from '../../constants';
@@ -101,14 +101,7 @@ const TX_STATUS_OPTIONS = [
   { value: 'NO_COMMISSION', label: 'No Commission' },
 ];
 
-const yearOptions = (): { value: string; label: string }[] => {
-  const current = new Date().getFullYear();
-  const years: { value: string; label: string }[] = [];
-  for (let year = current + 1; year >= current - 4; year -= 1) {
-    years.push({ value: String(year), label: String(year) });
-  }
-  return years;
-};
+const yearOptions = (): { value: string; label: string }[] => getIstYearOptions(4, 1);
 
 const SectionCard: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
@@ -192,10 +185,9 @@ const StaffMyEarnings: React.FC = () => {
   const user = useAppSelector((state) => state.auth.user);
   const [searchParams] = useSearchParams();
   const initialEmployeeId = searchParams.get('employeeId') || '';
-  const now = new Date();
-
-  const [month, setMonth] = useState(now.getMonth() + 1);
-  const [year, setYear] = useState(now.getFullYear());
+  const { month: initialMonth, year: initialYear } = getCurrentIstMonthYear();
+  const [month, setMonth] = useState(initialMonth);
+  const [year, setYear] = useState(initialYear);
   const [period, setPeriod] = useState<PeriodFilter>('monthly');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');

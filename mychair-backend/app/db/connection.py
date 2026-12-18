@@ -175,6 +175,7 @@ async def _connect_db_once() -> None:
         pending_client = AsyncIOMotorClient(
             settings.MONGODB_URI,
             serverSelectionTimeoutMS=MONGO_SERVER_SELECTION_TIMEOUT_MS,
+            tz_aware=True,
         )
         pending_client.append_metadata = lambda *args, **kwargs: None
 

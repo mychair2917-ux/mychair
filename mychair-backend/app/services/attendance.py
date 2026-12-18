@@ -1259,6 +1259,12 @@ class AttendanceService:
                 branch_id, _, _, _, _, _, _, _ = await self._resolve_branch(target_user, target_salon)
                 tenant = await Tenant.get(target_salon)
                 shift_start, shift_end, _ = self._resolve_shift(target_user, tenant)
+                normalized_check_in = (
+                    make_aware(payload.check_in_time) if payload.check_in_time else None
+                )
+                normalized_check_out = (
+                    make_aware(payload.check_out_time) if payload.check_out_time else None
+                )
                 record = Attendance(
                     tenant_id=target_salon,
                     staff_id=str(target_user.id),
@@ -1266,8 +1272,8 @@ class AttendanceService:
                     salon_id=target_salon,
                     date=date_val,
                     status=payload.status or ATTENDANCE_STATUS_PRESENT,
-                    clock_in=payload.check_in_time,
-                    clock_out=payload.check_out_time,
+                    clock_in=normalized_check_in,
+                    clock_out=normalized_check_out,
                     shift_start=shift_start,
                     shift_end=shift_end,
                     attendance_method=ATTENDANCE_METHOD_MANUAL,
@@ -1275,9 +1281,9 @@ class AttendanceService:
                     created_by=str(actor.id),
                     updated_by=str(actor.id),
                 )
-                if payload.check_out_time:
+                if normalized_check_out:
                     record.record_clock_out(
-                        payload.check_out_time,
+                        normalized_check_out,
                         shift_end=shift_end,
                         shift_start=shift_start,
                     )
@@ -1310,23 +1316,26 @@ class AttendanceService:
         if payload.status:
             record.status = payload.status
         if payload.check_in_time:
-            record.clock_in = payload.check_in_time
+            record.clock_in = make_aware(payload.check_in_time)
         if payload.check_out_time:
             if not record.clock_in:
                 raise SalonERPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Cannot set check-out before check-in",
                 )
-            if payload.check_out_time < record.clock_in:
+            normalized_clock_in = make_aware(record.clock_in)
+            normalized_clock_out = make_aware(payload.check_out_time)
+            if normalized_clock_out < normalized_clock_in:
                 raise SalonERPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Check-out cannot be before check-in",
                 )
+            record.clock_in = normalized_clock_in
             target_employee = await User.get(record.staff_id)
             tenant = await Tenant.get(record.tenant_id or salon_id)
             shift_start, shift_end, _ = self._resolve_shift(target_employee, tenant)
             record.record_clock_out(
-                payload.check_out_time,
+                normalized_clock_out,
                 shift_end=record.shift_end or shift_end,
                 shift_start=record.shift_start or shift_start,
             )

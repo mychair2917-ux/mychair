@@ -74,11 +74,12 @@ import { getApiErrorMessage } from '../../utils/apiErrors';
 import { cn } from '../../utils/cn';
 import {
   formatDateDMY,
+  formatTimeIST,
   formatTimeTo12Hour,
   getAppointmentTargetDate,
+  getCurrentIstMonthYear,
   getTodayIstDateStr,
   toDateTimeInputValue,
-  IST_TIMEZONE,
 } from '../../utils/utilities';
 import { downloadInvoicePDF } from '../../utils/invoicePdf';
 import { collapseAppointmentServiceRows } from '../../utils/serviceStaffDisplay';
@@ -374,22 +375,7 @@ function resolvePrefilledServicePrice(
 }
 
 function formatTime(value?: string | null): string {
-  if (!value) return '-';
-  const rawIso =
-    typeof value === 'string' &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) &&
-      !value.endsWith('Z') &&
-      !/[+-]\d{2}:\d{2}$/.test(value)
-      ? `${value}+05:30`
-      : value;
-  const d = new Date(rawIso);
-  if (isNaN(d.getTime())) return value;
-  return d.toLocaleTimeString('en-US', {
-    timeZone: IST_TIMEZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  return formatTimeIST(value, '-');
 }
 
 /* ─── List tab skeleton row ─────────────────────────────── */
@@ -456,10 +442,10 @@ const PaymentUpdateModal: React.FC<{
     paymentType === 'SPLIT' && splitValidation
       ? roundCurrency(Math.max(0, remainingToCollect - splitValidation.allocatedTotal))
       : nextStatus === 'PARTIALLY_PAID' && paidAmount
-      ? Math.max(0, total - Number(paidAmount))
-      : nextStatus === 'PAID'
-        ? 0
-        : Math.max(0, total - alreadyPaid);
+        ? Math.max(0, total - Number(paidAmount))
+        : nextStatus === 'PAID'
+          ? 0
+          : Math.max(0, total - alreadyPaid);
 
   const handleSubmit = async () => {
     if (paymentType === 'SPLIT') {
@@ -631,15 +617,15 @@ const AppointmentListTab: React.FC<{
   initialSearch?: string;
   onHighlightConsumed?: () => void;
 }> = ({ salonId, highlightAppointmentId = null, initialSearch = '', onHighlightConsumed }) => {
-  const currentNow = new Date();
-  const [selectedMonth, setSelectedMonth] = useState<number>(currentNow.getMonth() + 1);
-  const [selectedYear, setSelectedYear] = useState<number>(currentNow.getFullYear());
+  const { month: istMonth, year: istYear } = getCurrentIstMonthYear();
+  const [selectedMonth, setSelectedMonth] = useState<number>(istMonth);
+  const [selectedYear, setSelectedYear] = useState<number>(istYear);
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState(initialSearch);
   const [paymentStatusFilter, setPaymentStatusFilter] = useState('');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState('');
-  const [sortBy] = useState('start_datetime');
+  const [sortBy] = useState('billing_created_at');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [downloadingBillId, setDownloadingBillId] = useState<string | null>(null);
@@ -914,8 +900,20 @@ const AppointmentListTab: React.FC<{
                     </td>
                     <td className="px-3 py-3 text-gray-600">{appt.sold_by || '-'}</td>
                     <td className="px-3 py-3 text-gray-600 whitespace-nowrap">
-                      <p className="font-medium text-gray-900">{formatDateDMY(appt.start_datetime)}</p>
-                      <p className="text-xs text-gray-500">{formatTime(appt.start_datetime)}</p>
+                      {(() => {
+                        const billTimestamp =
+                          appt.billing_created_at ||
+                          appt.invoice_created_at ||
+                          appt.finalized_at ||
+                          appt.start_datetime ||
+                          appt.created_at;
+                        return (
+                          <>
+                            <p className="font-medium text-gray-900">{formatDateDMY(billTimestamp)}</p>
+                            <p className="text-xs text-gray-500">{formatTime(billTimestamp)}</p>
+                          </>
+                        );
+                      })()}
                     </td>
                     <td className="px-3 py-3 text-gray-600 max-w-[160px] md:max-w-[200px]">
                       {appt.notes ? (
@@ -1064,69 +1062,69 @@ const AppointmentListTab: React.FC<{
                       )}
                     </td>
                   </tr>
-          );
+                );
               })
             )}
-        </tbody>
-      </table>
-    </div>
-
-      {/* Pagination */ }
-  {
-    !isLoading && total > 0 && (
-      <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3">
-        <p className="text-xs text-gray-500">
-          Showing <span className="font-medium">{startItem}–{endItem}</span> of{' '}
-          <span className="font-medium">{total}</span> entries
-        </p>
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            className="!px-2 !py-1"
-            onClick={() => setPage((p) => p - 1)}
-            disabled={page <= 1 || isFetching}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
-            const pn =
-              totalPages <= 7
-                ? i + 1
-                : page <= 4
-                  ? i + 1
-                  : page >= totalPages - 3
-                    ? totalPages - 6 + i
-                    : page - 3 + i;
-            if (pn < 1 || pn > totalPages) return null;
-            return (
-              <button
-                key={pn}
-                type="button"
-                onClick={() => setPage(pn)}
-                disabled={isFetching}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium transition-colors ${pn === page
-                  ? 'bg-[var(--color-brand-gold)] text-white'
-                  : 'text-gray-600 hover:bg-gray-100'
-                  }`}
-              >
-                {pn}
-              </button>
-            );
-          })}
-          <Button
-            type="button"
-            variant="ghost"
-            className="!px-2 !py-1"
-            onClick={() => setPage((p) => p + 1)}
-            disabled={page >= totalPages || isFetching}
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        </div>
+          </tbody>
+        </table>
       </div>
-    )
-  }
+
+      {/* Pagination */}
+      {
+        !isLoading && total > 0 && (
+          <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3">
+            <p className="text-xs text-gray-500">
+              Showing <span className="font-medium">{startItem}–{endItem}</span> of{' '}
+              <span className="font-medium">{total}</span> entries
+            </p>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                className="!px-2 !py-1"
+                onClick={() => setPage((p) => p - 1)}
+                disabled={page <= 1 || isFetching}
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
+                const pn =
+                  totalPages <= 7
+                    ? i + 1
+                    : page <= 4
+                      ? i + 1
+                      : page >= totalPages - 3
+                        ? totalPages - 6 + i
+                        : page - 3 + i;
+                if (pn < 1 || pn > totalPages) return null;
+                return (
+                  <button
+                    key={pn}
+                    type="button"
+                    onClick={() => setPage(pn)}
+                    disabled={isFetching}
+                    className={`flex h-7 w-7 items-center justify-center rounded-lg text-xs font-medium transition-colors ${pn === page
+                      ? 'bg-[var(--color-brand-gold)] text-white'
+                      : 'text-gray-600 hover:bg-gray-100'
+                      }`}
+                  >
+                    {pn}
+                  </button>
+                );
+              })}
+              <Button
+                type="button"
+                variant="ghost"
+                className="!px-2 !py-1"
+                onClick={() => setPage((p) => p + 1)}
+                disabled={page >= totalPages || isFetching}
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+        )
+      }
 
       <PaymentUpdateModal
         open={Boolean(updatingAppointment)}
@@ -2463,7 +2461,7 @@ const Appointments: React.FC = () => {
             </div>
 
             <div className="rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] px-4 py-2.5 text-xs text-[var(--color-brand-gold-dark)] font-bold">
-              Today: {formatDateDMY(new Date().toISOString())}
+              Today: {formatDateDMY(getTodayIstDateStr())}
             </div>
           </div>
         </div>
@@ -2966,11 +2964,10 @@ const Appointments: React.FC = () => {
                         return (
                           <div
                             key={row.id}
-                            className={`grid gap-3 rounded-2xl border p-3.5 md:grid-cols-[1fr_180px_44px] ${
-                              isInvalid
-                                ? 'border-red-300 bg-red-50/40'
-                                : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60'
-                            }`}
+                            className={`grid gap-3 rounded-2xl border p-3.5 md:grid-cols-[1fr_180px_44px] ${isInvalid
+                              ? 'border-red-300 bg-red-50/40'
+                              : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60'
+                              }`}
                           >
                             <Select
                               aria-label="Tip staff"
@@ -3128,11 +3125,10 @@ const Appointments: React.FC = () => {
                         return (
                           <div
                             key={row.id}
-                            className={`grid gap-3 rounded-2xl border p-3.5 md:grid-cols-[1fr_180px_44px] ${
-                              isInvalid
-                                ? 'border-red-300 bg-red-50/40'
-                                : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60'
-                            }`}
+                            className={`grid gap-3 rounded-2xl border p-3.5 md:grid-cols-[1fr_180px_44px] ${isInvalid
+                              ? 'border-red-300 bg-red-50/40'
+                              : 'border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60'
+                              }`}
                           >
                             <Select
                               aria-label="Tip staff"

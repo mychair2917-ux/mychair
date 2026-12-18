@@ -4,7 +4,7 @@ import { Button } from '../common';
 import type { BillDetail, TipLineItem } from '../../redux/slices/billing/Types';
 import { formatCurrency } from '../../utils/currency';
 import { downloadInvoicePDF } from '../../utils/invoicePdf';
-import { formatDateDMY } from '../../utils/utilities';
+import { formatDateTimeIST } from '../../utils/utilities';
 import PaymentMethodBadge, { formatPaymentMethodLabel } from './PaymentMethodBadge';
 
 interface InvoiceDetailModalProps {
@@ -110,7 +110,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
                 MYCHAIR – CUSTOMER INVOICE
               </h2>
               <p className="text-xs text-[var(--color-text-secondary)]">
-                Invoice #{detail.invoice_number} · {formatDateDMY(detail.created_at)}
+                Invoice #{detail.invoice_number} · {formatDateTimeIST(detail.created_at)}
               </p>
             </div>
           </div>
@@ -315,6 +315,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
                   <div key={idx} className="flex items-center justify-between">
                     <span>
                       #{entry.installment_number} · {entry.method || '-'} — {entry.note || 'Payment'}
+                      {entry.payment_date ? ` (${formatDateTimeIST(entry.payment_date)})` : ''}
                     </span>
                     <span className="font-semibold text-gray-900">
                       {formatCurrency(entry.amount)}

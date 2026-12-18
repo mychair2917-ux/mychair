@@ -21,7 +21,7 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.services.email_service import send_invitation_email
 from app.services.subscription_service import SubscriptionService
-from app.utils.timezone import now_utc, make_aware
+from app.utils.timezone import make_aware, now_utc, to_utc_iso
 
 
 class InvitationService:
@@ -332,7 +332,7 @@ class InvitationService:
             "salon_name": owner.salon_name or "",
             "email": owner.email,
             "username": owner.username or "",
-            "expires_at": invitation.expires_at.isoformat(),
+            "expires_at": to_utc_iso(invitation.expires_at),
             "is_valid": True,
         }, None
 

@@ -46,7 +46,7 @@ import { cn } from '../utils/cn';
 import { formatCurrency } from '../utils/currency';
 import { downloadInvoicePDF } from '../utils/invoicePdf';
 import { formatBillStaffSummary } from '../utils/serviceStaffDisplay';
-import { formatDateDMY } from '../utils/utilities';
+import { formatDateDMY, formatTimeIST, getCurrentIstMonthYear } from '../utils/utilities';
 
 type SectionKey = 'bills' | 'payroll' | 'expenses' | 'tips';
 type StatusTone = 'paid' | 'pending' | 'refunded' | 'processing' | 'partial' | 'approved' | 'danger' | 'neutral';
@@ -509,9 +509,7 @@ const BillsSection: React.FC<{
   refreshTrigger?: number;
 }> = ({ salonId, activeTab, canBulkUpload, onOpenBulkModal, refreshTrigger }) => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const currentNow = new Date();
-  const currentMonthNum = currentNow.getMonth() + 1;
-  const currentYearNum = currentNow.getFullYear();
+  const { month: currentMonthNum, year: currentYearNum } = getCurrentIstMonthYear();
 
   const urlMonth = Number(searchParams.get('month'));
   const urlYear = Number(searchParams.get('year'));
@@ -986,7 +984,8 @@ const BillsSection: React.FC<{
                           : '-'}
                       </td>
                       <td className="whitespace-nowrap px-4 py-4 text-xs text-gray-500">
-                        {formatDateDMY(bill.created_at)}
+                        <p className="font-medium text-gray-900">{formatDateDMY(bill.created_at)}</p>
+                        <p className="text-[11px] text-gray-500">{formatTimeIST(bill.created_at)}</p>
                       </td>
                       <td className="sticky right-0 bg-white px-4 py-4">
                         <div className="flex items-center justify-end gap-1.5">

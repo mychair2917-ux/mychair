@@ -28,8 +28,8 @@ async def list_notifications(
     notification_type: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
     unread_only: bool = Query(default=False),
-    date_from: Optional[datetime] = Query(default=None),
-    date_to: Optional[datetime] = Query(default=None),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
     salon_id: Optional[str] = Query(default=None),
     current_user: User = Depends(PermissionChecker("notifications.view")),
 ):

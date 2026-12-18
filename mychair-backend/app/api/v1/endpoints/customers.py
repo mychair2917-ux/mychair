@@ -4,8 +4,8 @@ Provides full lifecycle management: list, detail (with history), create, update,
 Also supports bulk client import (CSV / XLSX / XLS) with template download.
 """
 import asyncio
-from datetime import datetime
-from typing import Optional
+from datetime import date, datetime, time, timezone as dt_timezone
+from typing import Optional, Tuple
 
 from beanie import PydanticObjectId
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
@@ -58,7 +58,15 @@ from app.services.customer_phone import (
 from app.services.notifications import notification_service
 from app.utils.api_response import error_response, success_response
 from app.utils.phone import PHONE_INVALID, PHONE_MISSING, normalize_mobile
-from app.utils.timezone import now_utc, timezone
+from app.utils.timezone import (
+    KOLKATA_TZ,
+    ist_day_range_utc,
+    make_aware,
+    now_utc,
+    optional_to_utc_iso,
+    timezone,
+    to_ist,
+)
 
 router = APIRouter(
     dependencies=[Depends(require_feature_unlocked("customer_analytics_customers"))]
@@ -105,15 +113,15 @@ def _customer_dict(c: Customer) -> dict:
         "phone": c.phone,
         "email": c.email,
         "gender": c.gender,
-        "dob": c.dob.isoformat() if c.dob else None,
-        "anniversary_date": c.anniversary_date.isoformat() if getattr(c, "anniversary_date", None) else None,
+        "dob": optional_to_utc_iso(c.dob),
+        "anniversary_date": optional_to_utc_iso(getattr(c, "anniversary_date", None)),
         "address": c.address,
         "notes": c.notes,
         "reward_points": c.reward_points or 0,
         "total_visits": c.total_visits or 0,
         "total_spent": c.total_spent or 0.0,
-        "last_visit_at": c.last_visit_at.isoformat() if c.last_visit_at else None,
-        "created_at": c.created_at.isoformat() if c.created_at else None,
+        "last_visit_at": optional_to_utc_iso(c.last_visit_at),
+        "created_at": optional_to_utc_iso(c.created_at),
         "is_deleted": c.is_deleted,
         **membership_info,
     }
@@ -122,22 +130,67 @@ def _customer_dict(c: Customer) -> dict:
 def _membership_record_dict(rec: CustomerMembership) -> dict:
     now = now_utc()
     rec_status = rec.status
-    if rec_status == "ACTIVE" and rec.membership_end_date and now > rec.membership_end_date:
+    if rec_status == "ACTIVE" and rec.membership_end_date and now > make_aware(rec.membership_end_date):
         rec_status = "EXPIRED"
 
     return {
         "id": str(rec.id),
         "customer_id": rec.customer_id,
         "membership_type": rec.membership_type,
-        "membership_start_date": rec.membership_start_date.isoformat() if rec.membership_start_date else None,
-        "membership_end_date": rec.membership_end_date.isoformat() if rec.membership_end_date else None,
+        "membership_start_date": optional_to_utc_iso(rec.membership_start_date),
+        "membership_end_date": optional_to_utc_iso(rec.membership_end_date),
         "duration_number": rec.duration_number,
         "duration_unit": rec.duration_unit,
         "status": rec_status,
         "created_by": rec.created_by,
         "created_by_name": rec.created_by_name or "—",
-        "created_at": rec.created_at.isoformat() if rec.created_at else None,
+        "created_at": optional_to_utc_iso(rec.created_at),
     }
+
+
+def _parse_ist_membership_day(raw_value: str) -> date:
+    """Resolve a date-only or ISO timestamp string to its Asia/Kolkata calendar date."""
+    raw_dt = datetime.fromisoformat(raw_value.strip().replace("Z", "+00:00"))
+    return to_ist(raw_dt).date() if raw_dt.tzinfo else raw_dt.date()
+
+
+def _resolve_membership_period(
+    *,
+    raw_start_date: Optional[str],
+    raw_end_date: Optional[str],
+    duration_num: int,
+    duration_unit: str,
+    fallback_start: Optional[datetime] = None,
+) -> Tuple[datetime, datetime]:
+    """Normalize membership start/end dates into UTC-aware instants honoring IST calendar days."""
+    if raw_start_date and raw_start_date.strip():
+        start_day = _parse_ist_membership_day(raw_start_date)
+        start_date, _ = ist_day_range_utc(start_day, tz=KOLKATA_TZ)
+        _, calc_end = calculate_membership_dates_v2(
+            start_date=datetime.combine(start_day, time.min, tzinfo=dt_timezone.utc),
+            duration_number=duration_num,
+            duration_unit=duration_unit,
+        )
+        _, end_date = ist_day_range_utc(calc_end.date(), tz=KOLKATA_TZ)
+    else:
+        start_date, end_date = calculate_membership_dates_v2(
+            start_date=fallback_start,
+            duration_number=duration_num,
+            duration_unit=duration_unit,
+        )
+
+    if raw_end_date and raw_end_date.strip():
+        target_day = _parse_ist_membership_day(raw_end_date)
+        _, end_date = ist_day_range_utc(target_day, tz=KOLKATA_TZ)
+
+    return start_date, end_date
+
+
+def _membership_status_for_end(end_date: Optional[datetime]) -> str:
+    """Return ACTIVE or EXPIRED based on whether expiry instant has passed."""
+    if end_date is None:
+        return "ACTIVE"
+    return "ACTIVE" if make_aware(end_date) >= now_utc() else "EXPIRED"
 
 
 # ─────────────────────────────── schemas ────────────────────────────────────
@@ -498,7 +551,7 @@ async def get_customer(
         service_names = ", ".join(s.name for s in (appt.services or []))
         appointment_history.append({
             "id": str(appt.id),
-            "date": appt.start_datetime.isoformat(),
+            "date": optional_to_utc_iso(appt.start_datetime),
             "service": service_names or "—",
             "staff": staff_name or "—",
             "amount": appt.total_price or 0,
@@ -509,7 +562,7 @@ async def get_customer(
         {
             "id": str(inv.id),
             "invoice_number": inv.invoice_number,
-            "date": inv.created_at.isoformat() if inv.created_at else None,
+            "date": optional_to_utc_iso(inv.created_at),
             "amount": inv.total_amount or 0,
         }
         for inv in invoices
@@ -519,7 +572,7 @@ async def get_customer(
     reward_transactions = [
         {
             "id": str(t.id),
-            "date": t.created_at.isoformat() if t.created_at else None,
+            "date": optional_to_utc_iso(t.created_at),
             "points": t.points,
             "type": t.type,
             "bill_amount": t.bill_amount,
@@ -612,25 +665,17 @@ async def create_customer(
             duration_num = settings.default_duration_number
             duration_unit = settings.default_duration_unit
 
-        start_dt = None
-        if payload.membership_start_date:
-            try:
-                start_dt = datetime.fromisoformat(payload.membership_start_date.strip())
-            except ValueError:
-                return error_response("Invalid membership start date format.", status_code=422)
+        try:
+            start_date, end_date = _resolve_membership_period(
+                raw_start_date=payload.membership_start_date,
+                raw_end_date=payload.membership_end_date,
+                duration_num=duration_num,
+                duration_unit=duration_unit,
+            )
+        except ValueError:
+            return error_response("Invalid membership date format.", status_code=422)
 
-        start_date, end_date = calculate_membership_dates_v2(
-            start_date=start_dt,
-            duration_number=duration_num,
-            duration_unit=duration_unit,
-        )
-
-        if payload.membership_end_date and payload.membership_end_date.strip():
-            try:
-                raw_dt = datetime.fromisoformat(payload.membership_end_date.strip())
-                end_date = raw_dt.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc)
-            except ValueError:
-                return error_response("Invalid membership expiry date format.", status_code=422)
+    computed_status = _membership_status_for_end(end_date) if is_mem else "NON_MEMBER"
 
     customer = Customer(
         first_name=payload.first_name.strip(),
@@ -643,7 +688,7 @@ async def create_customer(
         address=payload.address,
         notes=payload.notes,
         is_member=is_mem,
-        membership_status="ACTIVE" if is_mem else "NON_MEMBER",
+        membership_status=computed_status,
         membership_start_date=start_date,
         membership_end_date=end_date,
         membership_duration=duration_num,
@@ -664,7 +709,7 @@ async def create_customer(
             membership_end_date=end_date,
             duration_number=duration_num,
             duration_unit=duration_unit,
-            status="ACTIVE",
+            status=computed_status,
             tenant_id=customer.tenant_id,
             created_by_name=user_display_name(current_user),
         )
@@ -760,11 +805,11 @@ async def update_customer(
     if payload.membership_end_date is not None:
         if payload.membership_end_date.strip():
             try:
-                raw_dt = datetime.fromisoformat(payload.membership_end_date.strip())
-                end_date = raw_dt.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc)
+                target_day = _parse_ist_membership_day(payload.membership_end_date)
+                _, end_date = ist_day_range_utc(target_day, tz=KOLKATA_TZ)
                 customer.membership_end_date = end_date
                 customer.is_member = True
-                customer.membership_status = "ACTIVE" if end_date >= now_utc() else "EXPIRED"
+                customer.membership_status = _membership_status_for_end(end_date)
                 customer.membership_updated_at = now_utc()
             except ValueError:
                 return error_response("Invalid membership expiry date format.", status_code=422)
@@ -796,28 +841,18 @@ async def update_customer(
                 if not norm_unit.endswith("s"):
                     norm_unit += "s"
 
-                start_dt = None
-                if payload.membership_start_date:
-                    try:
-                        start_dt = datetime.fromisoformat(payload.membership_start_date.strip())
-                    except ValueError:
-                        return error_response("Invalid membership start date format.", status_code=422)
-                else:
-                    start_dt = customer.membership_start_date or now_utc()
+                try:
+                    s_dt, e_dt = _resolve_membership_period(
+                        raw_start_date=payload.membership_start_date,
+                        raw_end_date=payload.membership_end_date,
+                        duration_num=duration_num,
+                        duration_unit=norm_unit,
+                        fallback_start=customer.membership_start_date or now_utc(),
+                    )
+                except ValueError:
+                    return error_response("Invalid membership date format.", status_code=422)
 
-                s_dt, e_dt = calculate_membership_dates_v2(
-                    start_date=start_dt,
-                    duration_number=duration_num,
-                    duration_unit=norm_unit,
-                )
-
-                if payload.membership_end_date and payload.membership_end_date.strip():
-                    try:
-                        raw_dt = datetime.fromisoformat(payload.membership_end_date.strip())
-                        e_dt = raw_dt.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc)
-                    except ValueError:
-                        return error_response("Invalid membership expiry date format.", status_code=422)
-
+                computed_status = _membership_status_for_end(e_dt)
                 customer.membership_start_date = s_dt
                 customer.membership_end_date = e_dt
                 customer.membership_duration = duration_num
@@ -825,7 +860,7 @@ async def update_customer(
                 customer.membership_type = customer.membership_type or "Standard Membership"
                 customer.membership_created_by = customer.membership_created_by or str(current_user.id)
                 customer.membership_updated_at = now_utc()
-                customer.membership_status = "ACTIVE" if e_dt >= now_utc() else "EXPIRED"
+                customer.membership_status = computed_status
 
                 membership_record = CustomerMembership(
                     customer_id=str(customer.id),
@@ -834,13 +869,14 @@ async def update_customer(
                     membership_end_date=e_dt,
                     duration_number=duration_num,
                     duration_unit=norm_unit,
-                    status="ACTIVE",
+                    status=computed_status,
                     tenant_id=customer.tenant_id,
                     created_by_name=user_display_name(current_user),
                 )
                 await membership_record.insert()
             else:
-                customer.membership_status = "ACTIVE" if customer.membership_end_date >= now_utc() else "EXPIRED"
+                end_dt_aware = make_aware(customer.membership_end_date) if customer.membership_end_date else None
+                customer.membership_status = "ACTIVE" if (end_dt_aware and end_dt_aware >= now_utc()) else "EXPIRED"
         else:
             customer.membership_status = "NON_MEMBER"
 
@@ -904,13 +940,6 @@ async def add_customer_membership(
             status_code=409,
         )
 
-    start_dt: Optional[datetime] = None
-    if payload.start_date:
-        try:
-            start_dt = datetime.fromisoformat(payload.start_date)
-        except ValueError:
-            return error_response("Invalid start date format. Use YYYY-MM-DD.", status_code=422)
-
     duration_num = payload.duration_number
     duration_unit = payload.duration_unit
     if not duration_num or not duration_unit:
@@ -926,11 +955,17 @@ async def add_customer_membership(
     if not norm_unit.endswith("s"):
         norm_unit += "s"
 
-    start_date, end_date = calculate_membership_dates_v2(
-        start_date=start_dt,
-        duration_number=duration_num,
-        duration_unit=norm_unit,
-    )
+    try:
+        start_date, end_date = _resolve_membership_period(
+            raw_start_date=payload.start_date,
+            raw_end_date=None,
+            duration_num=duration_num,
+            duration_unit=norm_unit,
+        )
+    except ValueError:
+        return error_response("Invalid start date format. Use YYYY-MM-DD.", status_code=422)
+
+    computed_status = _membership_status_for_end(end_date)
     m_type = (payload.membership_type or "Standard Membership").strip()
     creator_name = user_display_name(current_user)
 
@@ -941,14 +976,14 @@ async def add_customer_membership(
         membership_end_date=end_date,
         duration_number=duration_num,
         duration_unit=norm_unit,
-        status="ACTIVE",
+        status=computed_status,
         tenant_id=customer.tenant_id,
         created_by_name=creator_name,
     )
     await membership_record.insert()
 
     customer.is_member = True
-    customer.membership_status = "ACTIVE"
+    customer.membership_status = computed_status
     customer.membership_start_date = start_date
     customer.membership_end_date = end_date
     customer.membership_duration = duration_num
@@ -997,7 +1032,7 @@ async def renew_customer_membership(
     ).to_list()
     now = now_utc()
     for rec in prev_records:
-        if rec.membership_end_date and now > rec.membership_end_date:
+        if rec.membership_end_date and now > make_aware(rec.membership_end_date):
             rec.status = "EXPIRED"
             await rec.save()
 

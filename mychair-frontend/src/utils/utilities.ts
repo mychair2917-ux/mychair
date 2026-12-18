@@ -61,31 +61,60 @@ Exception Handling:
 - Uses provided format as-is if it already contains time components
 - Appends time component to custom format when includeTime=true
 */
+export const IST_TIMEZONE = 'Asia/Kolkata';
+
+export function parseUtcDate(input?: string | Date | null): Date | null {
+  if (!input) return null;
+  if (input instanceof Date) {
+    return isNaN(input.getTime()) ? null : input;
+  }
+  const trimmed = String(input).trim();
+  if (!trimmed) return null;
+
+  // Date-only strings (YYYY-MM-DD) represent calendar dates in IST
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const d = new Date(`${trimmed}T00:00:00+05:30`);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  let normalized = trimmed.replace(' ', 'T');
+  // Naive ISO timestamps from legacy/internal sources represent UTC instants
+  if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(normalized) &&
+    !normalized.endsWith('Z') &&
+    !/[+-]\d{2}:?\d{2}$/.test(normalized)
+  ) {
+    normalized = `${normalized}Z`;
+  }
+
+  const parsed = new Date(normalized);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function convertUtcToLocal(
   utcTime: string | null | undefined,
   includeTime = false,
   format?: string
 ): string {
-  if (!utcTime) {
+  const parsedDate = parseUtcDate(utcTime);
+  if (!parsedDate) {
     return '---';
   }
 
-  const defaultDateFormat = 'MM/DD/YYYY';
-  const defaultDateTimeFormat = 'MM/DD/YYYY, HH:mm:ss';
-  const timeComponent = ', HH:mm:ss';
+  const defaultDateFormat = 'DD-MM-YYYY';
+  const defaultDateTimeFormat = 'DD-MM-YYYY, hh:mm A';
+  const timeComponent = ', hh:mm A';
 
-  // If custom format is provided
+  const istMoment = moment(parsedDate).tz(IST_TIMEZONE);
   if (format) {
-    // Add time component to custom format if includeTime is true
-    const finalFormat = includeTime && !format.includes('H') ? `${format}${timeComponent}` : format;
-    return moment.utc(utcTime).local().format(finalFormat);
+    const finalFormat =
+      includeTime && !format.includes('H') && !format.includes('h')
+        ? `${format}${timeComponent}`
+        : format;
+    return istMoment.format(finalFormat);
   }
 
-  // Otherwise use default format based on includeTime flag
-  return moment
-    .utc(utcTime)
-    .local()
-    .format(includeTime ? defaultDateTimeFormat : defaultDateFormat);
+  return istMoment.format(includeTime ? defaultDateTimeFormat : defaultDateFormat);
 }
 
 /**
@@ -328,15 +357,22 @@ export const snakeToTitleCase = (input: string): string => {
 */
 
 export const formatDate = (dateString: string) => {
-  const date = new Date(dateString);
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = date.toLocaleString('en-US', { month: 'short' }).toUpperCase();
-  const year = date.getFullYear();
-  return `${day}/${month}/${year}`;
+  const date = parseUtcDate(dateString);
+  if (!date) return '---';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: IST_TIMEZONE,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).formatToParts(date);
+  const day = parts.find((p) => p.type === 'day')?.value || '01';
+  const month = (parts.find((p) => p.type === 'month')?.value || 'JAN').toUpperCase();
+  const year = parts.find((p) => p.type === 'year')?.value || '1970';
+  return `${day}-${month}-${year}`;
 };
 
 /**
-  Formats a date into the application-wide standard display format: DD/MM/YYYY.
+  Formats a date into the application-wide standard display format: DD-MM-YYYY (Asia/Kolkata).
 
   This is the canonical date formatter for the whole application. Every user-facing
   date (forms, tables, payroll, salary history, slips/exports) must render through
@@ -347,7 +383,7 @@ export const formatDate = (dateString: string) => {
   @param {string} fallback - Returned when the input is empty/invalid. Defaults to '---'.
 
   Returns:
-  @returns {string} - The date as DD/MM/YYYY, or the fallback for invalid inputs.
+  @returns {string} - The date as DD-MM-YYYY, or the fallback for invalid inputs.
 
   Exception Handling:
   Returns the fallback for null/undefined/invalid dates.
@@ -361,50 +397,170 @@ export const formatDateDMY = (
     const trimmed = dateInput.trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
       const [year, month, day] = trimmed.split('-');
-      return `${day}/${month}/${year}`;
+      return `${day}-${month}-${year}`;
     }
   }
-  let date: Date;
-  if (dateInput instanceof Date) {
-    date = dateInput;
-  } else {
-    const rawIso =
-      typeof dateInput === 'string' &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(dateInput) &&
-      !dateInput.endsWith('Z') &&
-      !/[+-]\d{2}:\d{2}$/.test(dateInput)
-        ? `${dateInput}Z`
-        : dateInput;
-    date = new Date(rawIso);
-  }
-  if (isNaN(date.getTime())) return fallback;
+  const date = parseUtcDate(dateInput);
+  if (!date) return fallback;
   const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
+    timeZone: IST_TIMEZONE,
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
   }).formatToParts(date);
-  const day = parts.find((p) => p.type === 'day')?.value || String(date.getDate()).padStart(2, '0');
-  const month = parts.find((p) => p.type === 'month')?.value || String(date.getMonth() + 1).padStart(2, '0');
-  const year = parts.find((p) => p.type === 'year')?.value || String(date.getFullYear());
-  return `${day}/${month}/${year}`;
+  const day = parts.find((p) => p.type === 'day')?.value || '01';
+  const month = parts.find((p) => p.type === 'month')?.value || '01';
+  const year = parts.find((p) => p.type === 'year')?.value || '1970';
+  return `${day}-${month}-${year}`;
 };
 
-export const IST_TIMEZONE = 'Asia/Kolkata';
+export const formatTimeIST = (
+  dateInput?: string | Date | null,
+  fallback: string = '-'
+): string => {
+  const date = parseUtcDate(dateInput);
+  if (!date) return fallback;
+  return date
+    .toLocaleTimeString('en-US', {
+      timeZone: IST_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    })
+    .replace(/\b(am|pm)\b/gi, (m) => m.toUpperCase());
+};
 
-export const getTodayIstDateStr = (): string => {
+export const formatDateTimeIST = (
+  dateInput?: string | Date | null,
+  fallback: string = '---'
+): string => {
+  const dateStr = formatDateDMY(dateInput, '');
+  if (!dateStr) return fallback;
+  const timeStr = formatTimeIST(dateInput, '');
+  return timeStr ? `${dateStr}, ${timeStr}` : dateStr;
+};
+
+export const getTodayIstDateStr = (referenceDate: Date = new Date()): string => {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: IST_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date());
+  }).format(referenceDate);
+};
+
+export const getCurrentIstMonthYear = (
+  referenceDate: Date = new Date()
+): { month: number; year: number; day: number } => {
+  const todayStr = getTodayIstDateStr(referenceDate);
+  const [y, m, d] = todayStr.split('-').map((n) => parseInt(n, 10));
+  return {
+    year: y || referenceDate.getUTCFullYear(),
+    month: m || referenceDate.getUTCMonth() + 1,
+    day: d || referenceDate.getUTCDate(),
+  };
+};
+
+export const getIstYearOptions = (
+  yearsBack: number = 5,
+  yearsAhead: number = 1,
+  referenceDate: Date = new Date()
+): { value: string; label: string }[] => {
+  const { year: current } = getCurrentIstMonthYear(referenceDate);
+  const years: { value: string; label: string }[] = [];
+  for (let y = current + yearsAhead; y >= current - yearsBack; y -= 1) {
+    years.push({ value: String(y), label: String(y) });
+  }
+  return years;
+};
+
+export const calculateIstMembershipPeriod = ({
+  durationNum,
+  durationUnit,
+  activeEndDate,
+  referenceDate = new Date(),
+}: {
+  durationNum: number;
+  durationUnit: string;
+  activeEndDate?: string | null;
+  referenceDate?: Date;
+}): { startDate: Date; endDate: Date; startInput: string; endInput: string } => {
+  const safeNum = Math.max(1, Number(durationNum) || 1);
+  const normalizedUnit = String(durationUnit || 'Years').toLowerCase();
+
+  let startIstYmd = getTodayIstDateStr(referenceDate);
+  if (activeEndDate) {
+    const parsedEnd = parseUtcDate(activeEndDate);
+    if (parsedEnd && parsedEnd.getTime() > referenceDate.getTime()) {
+      const endIstYmd = moment.tz(parsedEnd, IST_TIMEZONE).format('YYYY-MM-DD');
+      startIstYmd = moment
+        .tz(endIstYmd, 'YYYY-MM-DD', IST_TIMEZONE)
+        .add(1, 'day')
+        .format('YYYY-MM-DD');
+    }
+  }
+
+  const startMoment = moment.tz(startIstYmd, 'YYYY-MM-DD', IST_TIMEZONE).startOf('day');
+  let endMoment: moment.Moment;
+  if (normalizedUnit.includes('day')) {
+    endMoment = startMoment.clone().add(safeNum, 'days').subtract(1, 'day');
+  } else if (normalizedUnit.includes('month')) {
+    endMoment = startMoment.clone().add(safeNum, 'months').subtract(1, 'day');
+  } else {
+    endMoment = startMoment.clone().add(safeNum, 'years').subtract(1, 'day');
+  }
+  endMoment = endMoment.endOf('day');
+
+  return {
+    startDate: startMoment.toDate(),
+    endDate: endMoment.toDate(),
+    startInput: startMoment.format('YYYY-MM-DD'),
+    endInput: endMoment.format('YYYY-MM-DD'),
+  };
+};
+
+export const getIstHour = (): number => {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: IST_TIMEZONE,
+    hour: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const raw = parts.find((p) => p.type === 'hour')?.value || '0';
+  const parsed = parseInt(raw, 10);
+  return parsed === 24 ? 0 : parsed;
+};
+
+export const istDateTimeToUtcIso = (
+  dateStr: string,
+  timeStr: string = '00:00:00'
+): string => {
+  const cleanDate = String(dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return '';
+  const parts = String(timeStr || '00:00:00').trim().split(':');
+  const hh = String(parts[0] || '00').padStart(2, '0');
+  const mm = String(parts[1] || '00').padStart(2, '0');
+  const ss = String(parts[2] || '00').padStart(2, '0');
+  const d = new Date(`${cleanDate}T${hh}:${mm}:${ss}+05:30`);
+  return isNaN(d.getTime()) ? '' : d.toISOString();
+};
+
+export const istDateTimeInputToUtcIso = (value?: string | null): string => {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return '';
+  const localMatch = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)$/.exec(trimmed);
+  if (localMatch) {
+    return istDateTimeToUtcIso(localMatch[1], localMatch[2]);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return istDateTimeToUtcIso(trimmed, '00:00:00');
+  }
+  const parsed = parseUtcDate(trimmed);
+  return parsed ? parsed.toISOString() : '';
 };
 
 export const toDateTimeInputValue = (dateInput?: string | Date | null): string => {
-  if (!dateInput) return '';
-  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
-  if (isNaN(date.getTime())) return '';
+  const date = parseUtcDate(dateInput);
+  if (!date) return '';
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: IST_TIMEZONE,
     year: 'numeric',
@@ -424,7 +580,7 @@ export function formatTimeTo12Hour(timeStr?: string | null, startDatetime?: stri
   if (timeStr && timeStr.trim()) {
     const trimmed = timeStr.trim();
     if (/am|pm/i.test(trimmed)) {
-      return trimmed;
+      return trimmed.toUpperCase();
     }
     const parts = trimmed.split(':');
     if (parts.length >= 2) {
@@ -440,22 +596,7 @@ export function formatTimeTo12Hour(timeStr?: string | null, startDatetime?: stri
   }
 
   if (startDatetime) {
-    const rawIso =
-      typeof startDatetime === 'string' &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(startDatetime) &&
-      !startDatetime.endsWith('Z') &&
-      !/[+-]\d{2}:\d{2}$/.test(startDatetime)
-        ? `${startDatetime}+05:30`
-        : startDatetime;
-    const d = new Date(rawIso);
-    if (!isNaN(d.getTime())) {
-      return d.toLocaleTimeString('en-US', {
-        timeZone: IST_TIMEZONE,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
-    }
+    return formatTimeIST(startDatetime, timeStr || '-');
   }
 
   return timeStr || '-';
@@ -488,15 +629,8 @@ export function getAppointmentTargetDate(
       if (!isNaN(d.getTime())) return d;
     }
     if (appt.start_datetime) {
-      const rawIso =
-        typeof appt.start_datetime === 'string' &&
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(appt.start_datetime) &&
-        !appt.start_datetime.endsWith('Z') &&
-        !/[+-]\d{2}:\d{2}$/.test(appt.start_datetime)
-          ? `${appt.start_datetime}+05:30`
-          : appt.start_datetime;
-      const d = new Date(rawIso);
-      if (!isNaN(d.getTime())) return d;
+      const d = parseUtcDate(appt.start_datetime);
+      if (d) return d;
     }
   }
 
@@ -538,57 +672,33 @@ export function getAppointmentTargetDate(
 */
 export const toDateInputValue = (dateInput?: string | Date | null): string => {
   if (!dateInput) return '';
-  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
-  if (isNaN(date.getTime())) return '';
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+    return dateInput.trim();
+  }
+  const date = parseUtcDate(dateInput);
+  if (!date) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
 };
 
-/**
- * Formats a start and end date into 'MM/DD/YY' format (US locale).
- *
- * @param {string | Date} startDate - The start date.
- * @param {string | Date} endDate - The end date.
- * @returns {[string, string]} - A tuple containing the formatted start and end dates.
- */
 export function formatDateRange(
   startDate: string | Date,
   endDate: string | Date
 ): [string, string] {
-  const options: Intl.DateTimeFormatOptions = {
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric',
-  };
-
-  const start = new Date(startDate).toLocaleDateString('en-US', options);
-  const end = new Date(endDate).toLocaleDateString('en-US', options);
-
-  return [start, end];
+  return [formatDateDMY(startDate), formatDateDMY(endDate)];
 }
 
-/**
-Formats a given date string to the start or end of the day in UTC, and returns it in ISO format.
-
-Parameters:
-@param {string | null | undefined} inputDate - The input date string to format. Can be null or undefined.
-@param {'start' | 'end'} type - Determines whether to format to the start or end of the day.
-
-Returns:
-@returns {string} The ISO-formatted UTC date string, or an empty string if the input is invalid.
-
-Exception Handling:
-None
-*/
 export const formatDateToStartOrEndOfDay = (
   inputDate: string | null | undefined,
   type: 'start' | 'end'
 ): string => {
   if (!inputDate) return '';
 
-  const parsed = moment(inputDate);
+  const parsed = moment.tz(inputDate, IST_TIMEZONE);
 
   if (!parsed.isValid()) return '';
 
