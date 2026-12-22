@@ -737,7 +737,7 @@ const ProductsInventory: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 p-6 md:p-8">
+    <div className="min-h-screen bg-gray-50 p-3.5 sm:p-6 md:p-8">
       <div className="mb-8 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-[var(--color-brand-gold)]/10 px-3 py-1 text-xs font-semibold text-[var(--color-brand-gold-dark)]">
@@ -864,12 +864,12 @@ const ProductsInventory: React.FC = () => {
             />
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
-            <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.4fr_1fr]">
+            <div className="min-w-0 overflow-hidden rounded-3xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
               <h2 className="text-lg font-semibold text-gray-900">Usage trend</h2>
               <ReactECharts option={usageTrendOption} style={{ height: 260 }} showLoading={isLoadingOverview} />
             </div>
-            <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
+            <div className="min-w-0 overflow-hidden rounded-3xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
               <h2 className="text-lg font-semibold text-gray-900">Low stock warnings</h2>
               <div className="mt-4 space-y-3">
                 {(overview?.warnings ?? []).length ? (
@@ -886,8 +886,8 @@ const ProductsInventory: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="min-w-0 overflow-hidden rounded-3xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
               <h2 className="text-lg font-semibold text-gray-900">Category breakdown</h2>
               <div className="mt-3 space-y-2 text-sm">
                 {(overview?.category_breakdown ?? []).map((item) => (
@@ -898,7 +898,7 @@ const ProductsInventory: React.FC = () => {
                 ))}
               </div>
             </div>
-            <div className="rounded-3xl border border-gray-200 bg-white p-5 shadow-sm">
+            <div className="min-w-0 overflow-hidden rounded-3xl border border-gray-200 bg-white p-4 sm:p-5 shadow-sm">
               <h2 className="text-lg font-semibold text-gray-900">Brand distribution</h2>
               <div className="mt-3 space-y-2 text-sm">
                 {(overview?.brand_distribution ?? []).map((item) => (
@@ -1571,7 +1571,7 @@ const ProductsInventory: React.FC = () => {
         <ModalHeader>Adjust Stock Quantity: {adjustItem?.display_name}</ModalHeader>
         <ModalBody>
           <div className="space-y-5 py-2">
-            <div className="flex items-center justify-between rounded-2xl bg-gray-50 p-4 border border-gray-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gray-50 p-3.5 sm:p-4 border border-gray-200">
               <div>
                 <p className="text-xs text-gray-500">Current Stock</p>
                 <p className="text-xl font-bold text-gray-900">{adjustItem?.stock_quantity}</p>
@@ -1650,7 +1650,7 @@ const ProductsInventory: React.FC = () => {
           </div>
         </ModalBody>
         <ModalFooter>
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button variant="outline" type="button" onClick={() => setAdjustItem(null)}>
               Cancel
             </Button>
@@ -1947,7 +1947,7 @@ const ProductsInventory: React.FC = () => {
           </div>
         </ModalBody>
         <ModalFooter>
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button
               variant="outline"
               type="button"
@@ -2142,7 +2142,7 @@ const ProductsInventory: React.FC = () => {
           </div>
         </ModalBody>
         <ModalFooter>
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button variant="outline" type="button" onClick={() => setEditingStock(null)}>
               Cancel
             </Button>

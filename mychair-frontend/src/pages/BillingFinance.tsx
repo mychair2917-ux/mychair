@@ -317,7 +317,7 @@ const SideDrawer: React.FC<{ open: boolean; onClose: () => void }> = ({ open, on
 
   return (
     <div className="fixed inset-0 z-[70] bg-black/30 backdrop-blur-sm">
-      <div className="absolute right-0 top-0 h-full w-full max-w-xl overflow-y-auto bg-white p-5 shadow-2xl">
+      <div className="absolute right-0 top-0 h-full w-full max-w-[100vw] sm:max-w-xl overflow-y-auto bg-white p-4 sm:p-5 shadow-2xl">
         <div className="flex items-start justify-between">
           <div>
             <h2 className="text-xl font-bold text-[var(--color-text-primary)]">Create quick bill</h2>
@@ -1041,7 +1041,7 @@ const BillsSection: React.FC<{
               </span>{' '}
               of <span className="font-medium">{total}</span> bills
             </p>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 className="rounded-lg p-2 text-gray-400 hover:bg-gray-100 disabled:opacity-40"
                 onClick={() => setPage((p) => p - 1)}
@@ -1183,7 +1183,7 @@ const BillingFinance: React.FC = () => {
   }, [activeSection, activeTab, salonId, canBulkUpload, billsRefreshTrigger]);
 
   return (
-    <div className="min-h-screen bg-[var(--color-surface-bg)] p-4 md:p-6 xl:p-8">
+    <div className="min-h-screen bg-[var(--color-surface-bg)] p-3.5 sm:p-5 md:p-6 xl:p-8">
       <div className="mx-auto max-w-[1680px] space-y-5">
         <PageHeader
           section={currentSection.label}

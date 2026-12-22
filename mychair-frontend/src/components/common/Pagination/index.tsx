@@ -71,7 +71,7 @@ const CommonPagination: React.FC<CommonPaginationProps> = ({
           </div>
         )}
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Button
             type="button"
             variant="secondary"

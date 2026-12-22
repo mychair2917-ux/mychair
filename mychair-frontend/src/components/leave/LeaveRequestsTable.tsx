@@ -68,79 +68,7 @@ const LeaveRequestsTable: React.FC<LeaveRequestsTableProps> = ({
     );
   }
 
-  if (variant === 'table' && showEmployee) {
-    return (
-      <div className="overflow-x-auto rounded-2xl border border-[var(--color-border-soft)]">
-        <table className="min-w-full divide-y divide-[var(--color-border-soft)] text-sm">
-          <thead className="bg-[var(--color-surface-muted)]/60">
-            <tr>
-              <th className="px-4 py-3 text-left font-semibold text-gray-700">Employee</th>
-              <th className="px-4 py-3 text-left font-semibold text-gray-700">Role</th>
-              <th className="px-4 py-3 text-left font-semibold text-gray-700">Leave Date</th>
-              <th className="px-4 py-3 text-left font-semibold text-gray-700">Reason</th>
-              <th className="px-4 py-3 text-left font-semibold text-gray-700">Requested</th>
-              <th className="px-4 py-3 text-left font-semibold text-gray-700">Status</th>
-              {showActions && (
-                <th className="px-4 py-3 text-right font-semibold text-gray-700">Actions</th>
-              )}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--color-border-soft)] bg-white">
-            {items.map((item) => (
-              <tr key={item.id} className="hover:bg-gray-50/80">
-                <td className="px-4 py-4 font-medium text-gray-900">{item.employee_name}</td>
-                <td className="px-4 py-4 text-gray-600">{formatRoleLabel(item.employee_role)}</td>
-                <td className="px-4 py-4 text-gray-700">{formatDateDMY(item.leave_date)}</td>
-                <td className="max-w-xs px-4 py-4 text-gray-700">
-                  <span className="line-clamp-2">{item.leave_reason}</span>
-                </td>
-                <td className="px-4 py-4 whitespace-nowrap text-gray-600">
-                  {formatCreatedAt(item.created_at)}
-                </td>
-                <td className="px-4 py-4">
-                  <CommonChips
-                    label={item.status.replace(/_/g, ' ')}
-                    status={statusTone[item.status] ?? 'default'}
-                  />
-                </td>
-                {showActions && (
-                  <td className="px-4 py-4">
-                    {item.status === LEAVE_STATUS.PENDING ? (
-                      <div className="flex justify-end gap-2">
-                        <Button
-                          size="sm"
-                          onClick={() => onApprove?.(item.id)}
-                          isLoading={approvingId === item.id}
-                          disabled={Boolean(approvingId || rejectingId)}
-                        >
-                          <Check className="mr-1 h-4 w-4" />
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => onReject?.(item.id)}
-                          isLoading={rejectingId === item.id}
-                          disabled={Boolean(approvingId || rejectingId)}
-                        >
-                          <X className="mr-1 h-4 w-4" />
-                          Reject
-                        </Button>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-gray-400">—</span>
-                    )}
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  return (
+  const renderCards = () => (
     <div className="space-y-3">
       {items.map((item) => (
         <div
@@ -173,11 +101,11 @@ const LeaveRequestsTable: React.FC<LeaveRequestsTableProps> = ({
                   {formatCreatedAt(item.created_at)}
                 </p>
               </div>
-              <p className="text-sm text-gray-700">
+              <p className="break-words text-sm text-gray-700">
                 <span className="font-medium text-gray-800">Reason:</span> {item.leave_reason}
               </p>
               {item.rejection_reason && (
-                <p className="text-sm text-rose-600">
+                <p className="break-words text-sm text-rose-600">
                   <span className="font-medium">Rejection reason:</span> {item.rejection_reason}
                 </p>
               )}
@@ -211,6 +139,83 @@ const LeaveRequestsTable: React.FC<LeaveRequestsTableProps> = ({
       ))}
     </div>
   );
+
+  if (variant === 'table' && showEmployee) {
+    return (
+      <>
+        <div className="block md:hidden">{renderCards()}</div>
+        <div className="hidden md:block overflow-x-auto rounded-2xl border border-[var(--color-border-soft)]">
+          <table className="min-w-full divide-y divide-[var(--color-border-soft)] text-sm">
+            <thead className="bg-[var(--color-surface-muted)]/60">
+              <tr>
+                <th className="px-4 py-3 text-left font-semibold text-gray-700">Employee</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-700">Role</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-700">Leave Date</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-700">Reason</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-700">Requested</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-700">Status</th>
+                {showActions && (
+                  <th className="px-4 py-3 text-right font-semibold text-gray-700">Actions</th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--color-border-soft)] bg-white">
+              {items.map((item) => (
+                <tr key={item.id} className="hover:bg-gray-50/80">
+                  <td className="px-4 py-4 font-medium text-gray-900">{item.employee_name}</td>
+                  <td className="px-4 py-4 text-gray-600">{formatRoleLabel(item.employee_role)}</td>
+                  <td className="px-4 py-4 text-gray-700">{formatDateDMY(item.leave_date)}</td>
+                  <td className="max-w-xs px-4 py-4 text-gray-700">
+                    <span className="line-clamp-2">{item.leave_reason}</span>
+                  </td>
+                  <td className="px-4 py-4 whitespace-nowrap text-gray-600">
+                    {formatCreatedAt(item.created_at)}
+                  </td>
+                  <td className="px-4 py-4">
+                    <CommonChips
+                      label={item.status.replace(/_/g, ' ')}
+                      status={statusTone[item.status] ?? 'default'}
+                    />
+                  </td>
+                  {showActions && (
+                    <td className="px-4 py-4">
+                      {item.status === LEAVE_STATUS.PENDING ? (
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            size="sm"
+                            onClick={() => onApprove?.(item.id)}
+                            isLoading={approvingId === item.id}
+                            disabled={Boolean(approvingId || rejectingId)}
+                          >
+                            <Check className="mr-1 h-4 w-4" />
+                            Approve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => onReject?.(item.id)}
+                            isLoading={rejectingId === item.id}
+                            disabled={Boolean(approvingId || rejectingId)}
+                          >
+                            <X className="mr-1 h-4 w-4" />
+                            Reject
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-gray-400">—</span>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    );
+  }
+
+  return renderCards();
 };
 
 export default LeaveRequestsTable;

@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Lock,
   LogOut,
+  Menu,
   Settings,
   UserCircle2,
 } from 'lucide-react';
@@ -31,7 +32,7 @@ import { resolveMediaUrl } from '../../../utils/media';
 
 const Header: React.FC = () => {
   const dispatch = useAppDispatch();
-  const { isSidebarOpen, isDesktop } = useSidebar();
+  const { isSidebarOpen, isDesktop, openSidebar } = useSidebar();
   const user = useAppSelector((state) => state.auth.user);
   const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
   const orgId = useAppSelector((state) => state.auth.orgId);
@@ -103,13 +104,23 @@ const Header: React.FC = () => {
   return (
     <header
       className={cn(
-        'fixed top-0 right-0 z-40 flex h-[76px] items-center justify-between border-b border-[var(--color-border-soft)] bg-white/88 px-4 backdrop-blur-md transition-[left] duration-300 ease-in-out sm:px-6',
-        isSidebarOpen && isDesktop ? 'left-72' : 'left-[4.5rem]'
+        'fixed top-0 right-0 z-40 flex h-[76px] items-center justify-between gap-2 border-b border-[var(--color-border-soft)] bg-white/88 px-3.5 backdrop-blur-md transition-[left] duration-300 ease-in-out sm:px-6',
+        isDesktop ? (isSidebarOpen ? 'left-72' : 'left-[4.5rem]') : 'left-0'
       )}
     >
-      <div className="flex flex-1 items-center gap-4 md:gap-6">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-4 md:gap-6">
+        {!isDesktop && (
+          <button
+            type="button"
+            onClick={openSidebar}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-text-primary)] shadow-2xs transition hover:bg-[var(--color-surface-bg)] lg:hidden"
+            aria-label="Open navigation menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        )}
         {showBranchSelector && (
-          <div className="w-full max-w-sm min-w-60">
+          <div className="min-w-0 flex-1 max-w-[220px] sm:max-w-sm sm:min-w-60">
             <CommonDropdown
               options={salonOptions}
               value={selectedSalonId ?? ''}
@@ -204,7 +215,7 @@ const Header: React.FC = () => {
           </button>
 
           {isProfileMenuOpen && (
-            <div className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-60 overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white p-2 shadow-card">
+            <div className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-60 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white p-2 shadow-card">
               <div className="border-b border-[var(--color-border-soft)] px-3 py-2.5">
                 <p className="text-sm font-semibold capitalize text-[var(--color-text-primary)]">
                   {displayName || 'User'}

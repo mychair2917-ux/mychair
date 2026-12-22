@@ -55,7 +55,7 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
   });
 
   return (
-    <div className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 shadow-soft">
+    <div className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-3 sm:p-5 shadow-soft">
       {/* Calendar Header */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-soft)] pb-4">
         <div className="flex items-center gap-2.5">
@@ -80,7 +80,7 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
       </div>
 
       {/* Days of Week Header */}
-      <div className="grid grid-cols-7 gap-2 text-center text-xs font-bold uppercase tracking-wider text-[var(--color-text-tertiary)]">
+      <div className="grid grid-cols-7 gap-1 sm:gap-2 text-center text-[10px] sm:text-xs font-bold uppercase tracking-wider text-[var(--color-text-tertiary)]">
         {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
           <div key={day} className="py-1">
             {day}
@@ -89,7 +89,7 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
       </div>
 
       {/* Calendar Grid Cells */}
-      <div className="mt-2 grid grid-cols-7 gap-2">
+      <div className="mt-2 grid grid-cols-7 gap-1 sm:gap-2">
         {cells.map((cell, index) =>
           cell ? (
             <div
@@ -99,7 +99,7 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
                   ? `${formatDateDMY(cell.isoDate)} — ${statusLabel(cell.status)}`
                   : formatDateDMY(cell.isoDate)
               }
-              className={`group relative flex flex-col items-center justify-between rounded-2xl border p-2.5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft min-h-[64px] ${
+              className={`group relative flex flex-col items-center justify-between rounded-xl sm:rounded-2xl border p-1.5 sm:p-2.5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft min-h-[48px] sm:min-h-[64px] ${
                 cell.isToday
                   ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-muted)] ring-2 ring-[var(--color-brand-gold)]/30'
                   : cell.status
@@ -131,7 +131,7 @@ const AttendanceMonthCalendar: React.FC<AttendanceMonthCalendarProps> = ({
               )}
             </div>
           ) : (
-            <div key={`empty-${index}`} className="min-h-[64px]" />
+            <div key={`empty-${index}`} className="min-h-[48px] sm:min-h-[64px]" />
           )
         )}
       </div>

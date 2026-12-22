@@ -126,7 +126,7 @@ const Login: React.FC<LoginProps> = ({ isLoggedOut }) => {
             />
           </div>
 
-          <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-7 py-8 shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
+          <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-5 py-6 shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
             {/* Brand + welcome — single header block */}
             <div className="mb-8 flex flex-col items-center text-center">
               <img

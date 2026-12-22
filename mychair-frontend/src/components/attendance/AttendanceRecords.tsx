@@ -286,12 +286,12 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
       {/* View Switcher Tabs & Main Content */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-soft)] pb-3">
-          <div className="flex items-center gap-1 rounded-2xl bg-[var(--color-surface-muted)] p-1 border border-[var(--color-border-soft)]">
+          <div className="custom-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-[var(--color-surface-muted)] p-1 border border-[var(--color-border-soft)]">
             <button
               type="button"
               onClick={() => setActiveTab('table')}
               className={cn(
-                'flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-all duration-200',
+                'flex shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3.5 py-1.5 text-xs font-bold transition-all duration-200',
                 activeTab === 'table'
                   ? 'bg-white text-[var(--color-text-primary)] shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -304,7 +304,7 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
               type="button"
               onClick={() => setActiveTab('timeline')}
               className={cn(
-                'flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-all duration-200',
+                'flex shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3.5 py-1.5 text-xs font-bold transition-all duration-200',
                 activeTab === 'timeline'
                   ? 'bg-white text-[var(--color-text-primary)] shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -317,7 +317,7 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
               type="button"
               onClick={() => setActiveTab('calendar')}
               className={cn(
-                'flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-all duration-200',
+                'flex shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3.5 py-1.5 text-xs font-bold transition-all duration-200',
                 activeTab === 'calendar'
                   ? 'bg-white text-[var(--color-text-primary)] shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -409,7 +409,7 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
                         <span>Shift: <strong className="text-[var(--color-text-primary)]">{formatShiftDisplay(record.shift_start, record.shift_end, record.shift_timing)}</strong></span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs">
                         <div className="rounded-xl border border-emerald-100 bg-emerald-50/50 p-2.5">
                           <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-800">Check In</p>
                           <p className="mt-1 flex items-center gap-1 font-bold text-emerald-700">
@@ -642,7 +642,7 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
                     max={12}
                     value={calendarMonth}
                     onChange={(event) => setCalendarMonth(Number(event.target.value))}
-                    className="rounded-xl border-[var(--color-border-soft)] bg-white max-w-[120px]"
+                    className="rounded-xl border-[var(--color-border-soft)] bg-white w-full sm:max-w-[120px]"
                   />
                 </FormField>
                 <FormField label="Select Year" name="calendar_year">
@@ -653,7 +653,7 @@ const AttendanceRecords: React.FC<AttendanceRecordsProps> = ({
                     max={3000}
                     value={calendarYear}
                     onChange={(event) => setCalendarYear(Number(event.target.value))}
-                    className="rounded-xl border-[var(--color-border-soft)] bg-white max-w-[120px]"
+                    className="rounded-xl border-[var(--color-border-soft)] bg-white w-full sm:max-w-[120px]"
                   />
                 </FormField>
               </div>

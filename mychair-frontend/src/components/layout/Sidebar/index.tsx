@@ -184,12 +184,18 @@ const Sidebar: React.FC = () => {
         onClick={closeSidebar}
       />
       <aside
+        aria-hidden={!isDesktop && !isSidebarOpen}
         style={{
-          width: isSidebarOpen ? SIDEBAR_WIDTH_EXPANDED : SIDEBAR_WIDTH_COLLAPSED,
+          width: !isDesktop
+            ? SIDEBAR_WIDTH_EXPANDED
+            : isSidebarOpen
+              ? SIDEBAR_WIDTH_EXPANDED
+              : SIDEBAR_WIDTH_COLLAPSED,
         }}
         className={cn(
-          'fixed inset-y-0 left-0 z-50 flex h-dvh flex-col border-r border-[var(--color-sidebar-border)] bg-[var(--color-sidebar-bg)] text-[var(--color-sidebar-text)] shadow-2xl',
-          'transition-[width] duration-300 ease-in-out'
+          'fixed inset-y-0 left-0 z-50 flex h-dvh max-w-[85vw] flex-col border-r border-[var(--color-sidebar-border)] bg-[var(--color-sidebar-bg)] text-[var(--color-sidebar-text)] shadow-2xl',
+          'transition-[width,transform] duration-300 ease-in-out',
+          !isDesktop && !isSidebarOpen ? '-translate-x-full pointer-events-none' : 'translate-x-0'
         )}
       >
         <div

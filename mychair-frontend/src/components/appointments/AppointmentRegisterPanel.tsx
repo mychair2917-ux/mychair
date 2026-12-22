@@ -142,7 +142,7 @@ const NextBookingCountdown: React.FC<{
         }`}>
           {timeLeft.text}
         </h4>
-        <p className="text-[11px] font-medium text-[var(--color-text-secondary)] mt-0.5 truncate max-w-[170px]" title={timeLeft.subtext}>
+        <p className="text-[11px] font-medium text-[var(--color-text-secondary)] mt-0.5 truncate max-w-full sm:max-w-[170px]" title={timeLeft.subtext}>
           {timeLeft.subtext}
         </p>
       </div>
@@ -279,14 +279,14 @@ export const AppointmentRegisterPanel: React.FC<AppointmentRegisterPanelProps> =
       <AppointmentQuickEntry salonId={salonId} onAppointmentCreated={refetch} />
 
       {/* ─── Active Appointments Register ──────────────────── */}
-      <div className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+      <div className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
         <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="font-bold text-[var(--color-text-primary)] text-lg">Upcoming Bookings</h3>
             <p className="text-xs text-[var(--color-text-secondary)]">Manage active scheduled visits and appointment queue</p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <div className="flex bg-[var(--color-surface-bg)] rounded-xl p-1 border border-[var(--color-border-soft)]">
               <button
                 onClick={() => setViewMode('table')}
@@ -306,7 +306,7 @@ export const AppointmentRegisterPanel: React.FC<AppointmentRegisterPanelProps> =
               </button>
             </div>
             
-            <div className="w-full sm:w-64">
+            <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -363,7 +363,7 @@ export const AppointmentRegisterPanel: React.FC<AppointmentRegisterPanelProps> =
                       </div>
                     )}
                   </div>
-                  <div className="mt-4 pt-4 border-t border-[var(--color-border-soft)] flex items-center justify-between">
+                  <div className="mt-4 pt-4 border-t border-[var(--color-border-soft)] flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200/50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-700">
                       {appt.status}
                     </span>

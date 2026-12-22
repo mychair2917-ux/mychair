@@ -126,10 +126,10 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
-      <div className="relative w-full max-w-lg overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl transition-all">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
+      <div className="relative max-h-[90dvh] w-full max-w-lg overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl transition-all">
         {/* Header */}
-        <div className="relative px-6 pt-6 pb-4 bg-gradient-to-r from-amber-500/10 via-purple-500/10 to-indigo-500/10 dark:from-amber-500/20 dark:via-purple-500/20 dark:to-indigo-500/20 border-b border-slate-100 dark:border-slate-800">
+        <div className="relative px-4 pt-5 pb-3.5 pr-12 sm:px-6 sm:pt-6 sm:pb-4 bg-gradient-to-r from-amber-500/10 via-purple-500/10 to-indigo-500/10 dark:from-amber-500/20 dark:via-purple-500/20 dark:to-indigo-500/20 border-b border-slate-100 dark:border-slate-800">
           <button
             onClick={onClose}
             disabled={isSubmitting}
@@ -154,7 +154,7 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-5">
           {/* Info Banner */}
           <div className="p-3.5 flex items-start gap-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs leading-relaxed">
             <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -191,7 +191,7 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
               Membership Duration
             </label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {PRESET_OPTIONS.map((preset) => {
                 const isSelected = selectedPreset === preset.label;
                 return (
@@ -218,8 +218,8 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
               <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
                 Custom Duration Details
               </label>
-              <div className="flex items-center gap-3">
-                <div className="w-1/2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
                   <label className="block text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-1">
                     Number
                   </label>
@@ -231,7 +231,7 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
                     className="w-full px-3 py-1.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                   />
                 </div>
-                <div className="w-1/2">
+                <div>
                   <label className="block text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-1">
                     Unit
                   </label>
@@ -260,7 +260,7 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-4 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
               <div>
                 <span className="block text-[11px] text-slate-400 font-medium uppercase">Start Date</span>
                 <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
@@ -277,12 +277,13 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
           </div>
 
           {/* Actions */}
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <Button
               variant="secondary"
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
+              className="w-full sm:w-auto"
             >
               Cancel
             </Button>
@@ -292,6 +293,7 @@ export const AddRenewMembershipModal: React.FC<AddRenewMembershipModalProps> = (
               isLoading={isSubmitting}
               loadingText="Processing..."
               icon={<ShieldCheck className="w-4 h-4" />}
+              className="w-full sm:w-auto"
             >
               {mode === 'add' ? 'Confirm Enrollment' : 'Confirm Renewal'}
             </Button>

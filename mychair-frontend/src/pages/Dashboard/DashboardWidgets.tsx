@@ -84,7 +84,7 @@ const SectionCard: React.FC<{ children: React.ReactNode; className?: string }> =
 }) => (
   <div
     className={cn(
-      'rounded-2xl border border-[var(--color-border-soft)] bg-white p-3.5 sm:p-5 shadow-soft md:p-6',
+      'min-w-0 rounded-2xl border border-[var(--color-border-soft)] bg-white p-3.5 sm:p-5 shadow-soft md:p-6',
       className
     )}
   >
@@ -215,7 +215,7 @@ export const KpiGrid: React.FC<{
                     onClick={revenueHistory.onPrevDay}
                     aria-label="Previous day revenue"
                     title="Previous day"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-brand-gold-light)] hover:bg-white hover:text-[var(--color-text-primary)]"
+                    className="flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-brand-gold-light)] hover:bg-white hover:text-[var(--color-text-primary)]"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
@@ -225,7 +225,7 @@ export const KpiGrid: React.FC<{
                     value={revenueHistory.selectedDate}
                     max={revenueHistory.todayDate}
                     onChange={(event) => revenueHistory.onDateChange(event.target.value)}
-                    className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] px-2 text-xs font-medium text-[var(--color-text-primary)] focus:border-[var(--color-brand-gold)] focus:bg-white focus:outline-none"
+                    className="h-8 sm:h-7 min-w-0 flex-1 rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] px-2 text-xs font-medium text-[var(--color-text-primary)] focus:border-[var(--color-brand-gold)] focus:bg-white focus:outline-none"
                   />
                   <button
                     type="button"
@@ -234,7 +234,7 @@ export const KpiGrid: React.FC<{
                     aria-label="Next day revenue"
                     title={revenueHistory.isToday ? 'Future dates are disabled' : 'Next day'}
                     className={cn(
-                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] transition-colors',
+                      'flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] transition-colors',
                       revenueHistory.isToday
                         ? 'cursor-not-allowed opacity-40'
                         : 'hover:border-[var(--color-brand-gold-light)] hover:bg-white hover:text-[var(--color-text-primary)]'
@@ -269,10 +269,10 @@ export const KpiGrid: React.FC<{
                   </span>
                 )}
               </div>
-              <p className="mt-auto pt-2.5 sm:pt-4 text-xs sm:text-sm font-medium text-[var(--color-text-secondary)] line-clamp-1">
+              <p className="mt-auto pt-2.5 sm:pt-4 text-xs sm:text-sm font-medium text-[var(--color-text-secondary)] line-clamp-2 sm:line-clamp-1">
                 {kpi.label}
               </p>
-              <h3 className="mt-0.5 sm:mt-1 text-lg sm:text-2xl font-bold leading-tight text-[var(--color-text-primary)]">
+              <h3 className="mt-0.5 sm:mt-1 break-words text-base sm:text-2xl font-bold leading-tight text-[var(--color-text-primary)]">
                 {formatKpiValue(kpi.key, kpi.value)}
               </h3>
               {isClickable && (
@@ -437,16 +437,16 @@ export const OperationsPanel: React.FC<{
               type={isClickable ? 'button' : undefined}
               onClick={isClickable ? () => onOperationClick?.(op.key) : undefined}
               className={cn(
-                'flex w-full items-center justify-between rounded-xl border border-gray-100 px-4 py-3',
+                'flex w-full items-center justify-between gap-3 rounded-xl border border-gray-100 px-4 py-3 text-left',
                 isClickable &&
-                  'cursor-pointer text-left transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand-gold)]'
+                  'cursor-pointer transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand-gold)]'
               )}
             >
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-semibold text-[var(--color-text-primary)]">{op.label}</p>
                 {op.sub && <p className="text-xs text-[var(--color-text-secondary)]">{op.sub}</p>}
               </div>
-              <span className="text-lg font-bold text-[var(--color-brand-gold-dark)]">
+              <span className="shrink-0 text-lg font-bold text-[var(--color-brand-gold-dark)]">
                 {op.value}
               </span>
             </Wrapper>
@@ -851,16 +851,16 @@ export const PersonalEarningsSection: React.FC<{
             {overview.today_services_count} service{overview.today_services_count === 1 ? '' : 's'}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
+          <div className="min-w-0 rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
             <p className="text-xs font-medium text-[var(--color-text-secondary)]">Total Service Value</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
               {formatCurrency(overview.today_service_value)}
             </p>
           </div>
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+          <div className="min-w-0 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
             <p className="text-xs font-medium text-emerald-800">My Earnings</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
               {formatCurrency(overview.today_earnings)}
             </p>
           </div>
@@ -882,16 +882,16 @@ export const PersonalEarningsSection: React.FC<{
             {overview.month_services_count} service{overview.month_services_count === 1 ? '' : 's'}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
+          <div className="min-w-0 rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
             <p className="text-xs font-medium text-[var(--color-text-secondary)]">Total Service Value</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
               {formatCurrency(overview.month_service_value)}
             </p>
           </div>
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+          <div className="min-w-0 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
             <p className="text-xs font-medium text-emerald-800">My Earnings</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
               {formatCurrency(overview.month_earnings)}
             </p>
           </div>
@@ -935,9 +935,9 @@ export const PersonalEarningsSection: React.FC<{
                   </div>
                   <EarningStatusBadge status={item.earning_status} />
                 </div>
-                <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] pt-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-soft)] pt-2 text-xs">
                   <span className="text-[var(--color-text-secondary)]">{formatDateDMY(item.date)}</span>
-                  <div className="flex items-center gap-3 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-3 tabular-nums">
                     <span>
                       Value: <strong>{formatCurrency(item.service_value)}</strong>
                     </span>
@@ -1031,16 +1031,16 @@ export const TeamPerformanceSection: React.FC<{
             {team.today_services_count} service{team.today_services_count === 1 ? '' : 's'}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
+          <div className="min-w-0 rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
             <p className="text-xs font-medium text-[var(--color-text-secondary)]">Staff Service Value</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
               {formatCurrency(team.today_service_value)}
             </p>
           </div>
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+          <div className="min-w-0 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
             <p className="text-xs font-medium text-emerald-800">Staff Earnings</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
               {formatCurrency(team.today_staff_earnings)}
             </p>
           </div>
@@ -1056,16 +1056,16 @@ export const TeamPerformanceSection: React.FC<{
             {team.month_services_count} service{team.month_services_count === 1 ? '' : 's'}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
+          <div className="min-w-0 rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
             <p className="text-xs font-medium text-[var(--color-text-secondary)]">Staff Service Value</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
               {formatCurrency(team.month_service_value)}
             </p>
           </div>
-          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+          <div className="min-w-0 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
             <p className="text-xs font-medium text-emerald-800">Staff Earnings</p>
-            <p className="mt-1 text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
+            <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
               {formatCurrency(team.month_staff_earnings)}
             </p>
           </div>
@@ -1108,7 +1108,7 @@ export const TeamPerformanceSection: React.FC<{
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs">
                   <div className="rounded-lg bg-[var(--color-surface-bg)] p-2">
                     <p className="text-[10px] uppercase font-semibold text-gray-500">
                       Today ({staff.today_services_count} svc)

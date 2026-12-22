@@ -674,7 +674,7 @@ const PreviewPayrollModal: React.FC<{
             </tbody>
           </TableShell>
 
-          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-gray-50 p-4 sm:grid-cols-4">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-gray-50 p-3.5 sm:p-4 sm:grid-cols-4">
             <div>
               <p className="text-xs text-gray-500 uppercase font-semibold">Total Base</p>
               <p className="text-lg font-bold text-gray-900">{inr(previewData.total_base_salary)}</p>
@@ -831,7 +831,7 @@ const MonthlySalaryTab: React.FC = () => {
       </div>
 
       <div className="flex flex-col gap-3 rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 shadow-soft md:flex-row md:items-end md:justify-between">
-        <div className="grid grid-cols-2 gap-3 sm:max-w-md">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 sm:max-w-md">
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-bold uppercase tracking-wide text-gray-500">Month</label>
             <Select

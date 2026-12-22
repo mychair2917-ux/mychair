@@ -112,7 +112,7 @@ export const StaffBottomNav: React.FC = () => {
                 </div>
                 <span
                   className={cn(
-                    'mt-1 text-[11px] leading-none transition-all',
+                    'mt-1 max-w-full truncate px-0.5 text-[11px] leading-none transition-all',
                     isActive ? 'font-bold text-[var(--color-brand-gold-dark)]' : 'font-medium'
                   )}
                 >

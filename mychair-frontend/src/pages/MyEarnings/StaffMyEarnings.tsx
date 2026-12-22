@@ -109,7 +109,7 @@ const SectionCard: React.FC<{ children: React.ReactNode; className?: string }> =
 }) => (
   <div
     className={cn(
-      'rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-5 shadow-soft',
+      'min-w-0 rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-5 shadow-soft',
       className
     )}
   >
@@ -410,7 +410,7 @@ const StaffMyEarnings: React.FC = () => {
                   onChange={(e) => setYear(Number(e.target.value))}
                   options={yearOptions()}
                 />
-                <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] px-3 py-2 text-xs font-medium text-gray-500 flex items-center justify-center">
+                <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] px-3 py-2 text-xs font-medium text-gray-500 flex min-h-10 sm:min-h-8 [@media(min-width:1440px)]:min-h-10 items-center justify-center">
                   {period === 'custom' ? 'Custom dates' : `${monthName} ${year}`}
                 </div>
               </div>
@@ -475,18 +475,18 @@ const StaffMyEarnings: React.FC = () => {
                     {(summary?.today_services_count ?? 0) === 1 ? '' : 's'}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-3.5">
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
+                  <div className="min-w-0 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-3.5">
                     <p className="text-xs font-medium text-[var(--color-text-secondary)]">
                       Total Service Value
                     </p>
-                    <p className="mt-1 text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+                    <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
                       {formatCurrency(summary?.today_service_value ?? 0)}
                     </p>
                   </div>
-                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
+                  <div className="min-w-0 rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
                     <p className="text-xs font-medium text-emerald-800">My Earnings</p>
-                    <p className="mt-1 text-xl font-bold tabular-nums text-emerald-700">
+                    <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
                       {formatCurrency(summary?.today_earnings ?? 0)}
                     </p>
                   </div>
@@ -508,18 +508,18 @@ const StaffMyEarnings: React.FC = () => {
                     {(summary?.month_services_count ?? 0) === 1 ? '' : 's'}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-3.5">
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
+                  <div className="min-w-0 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-3.5">
                     <p className="text-xs font-medium text-[var(--color-text-secondary)]">
                       Total Service Value
                     </p>
-                    <p className="mt-1 text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
+                    <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-[var(--color-text-primary)]">
                       {formatCurrency(summary?.month_service_value ?? 0)}
                     </p>
                   </div>
-                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
+                  <div className="min-w-0 rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3.5">
                     <p className="text-xs font-medium text-emerald-800">My Earnings</p>
-                    <p className="mt-1 text-xl font-bold tabular-nums text-emerald-700">
+                    <p className="mt-1 break-words text-lg sm:text-xl font-bold tabular-nums text-emerald-700">
                       {formatCurrency(summary?.month_earnings_to_date ?? 0)}
                     </p>
                   </div>
@@ -527,7 +527,7 @@ const StaffMyEarnings: React.FC = () => {
               </SectionCard>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-6">
               <MetricCard
                 label="Today's Earnings"
                 value={formatCurrency(summary?.today_earnings ?? 0)}
@@ -709,8 +709,8 @@ const StaffMyEarnings: React.FC = () => {
                         key={day.date}
                         className="rounded-2xl border border-[var(--color-border-soft)] p-4"
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <div>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
                             <p className="font-semibold text-[var(--color-text-primary)]">
                               {formatDateDMY(day.date)}
                             </p>
@@ -756,8 +756,8 @@ const StaffMyEarnings: React.FC = () => {
                         key={item.id}
                         className="rounded-2xl border border-[var(--color-border-soft)] p-4"
                       >
-                        <div className="flex items-start justify-between gap-4">
-                          <div>
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span
                                 className={cn(
@@ -834,7 +834,7 @@ const StaffMyEarnings: React.FC = () => {
                   </strong>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:w-80">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 sm:w-80">
                 <Select
                   value={txItemType}
                   onChange={(e) => setTxItemType(e.target.value)}
@@ -881,7 +881,7 @@ const StaffMyEarnings: React.FC = () => {
                         </div>
                         <EarningStatusBadge status={item.earning_status} />
                       </div>
-                      <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] pt-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-soft)] pt-2 text-xs">
                         <span>
                           Service Value: <strong>{formatCurrency(item.net_amount)}</strong>
                         </span>
@@ -1034,7 +1034,7 @@ const StaffMyEarnings: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs">
                       <div className="rounded-xl bg-[var(--color-surface-bg)] p-2.5 border border-[var(--color-border-soft)]">
                         <p className="text-[10px] uppercase font-semibold text-gray-500">Services</p>
                         <p className="mt-0.5 font-semibold text-gray-900">{formatCurrency(row.service_earnings)}</p>
@@ -1124,7 +1124,7 @@ const StaffMyEarnings: React.FC = () => {
 
         {tab === 'wallet' && (
           <div className="space-y-4 sm:space-y-5">
-            <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
               <MetricCard
                 label="Wallet Balance"
                 value={formatCurrency(wallet?.balance ?? 0)}
@@ -1340,7 +1340,7 @@ const StaffMyEarnings: React.FC = () => {
                           <span className="text-xs text-gray-600 font-medium">Final Paid Net</span>
                           <span className="text-base font-bold text-gray-900">{formatCurrency(item.final_paid_amount)}</span>
                         </div>
-                        <div className="grid grid-cols-2 gap-2 text-xs text-gray-600">
+                        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 text-xs text-gray-600">
                           <div>
                             <span className="text-[10px] text-gray-500 block uppercase">Base Salary</span>
                             <span className="font-semibold text-gray-800">{formatCurrency(item.base_salary)}</span>
@@ -1522,8 +1522,8 @@ const StaffMyEarnings: React.FC = () => {
                         key={item.name}
                         className="rounded-2xl border border-[var(--color-border-soft)] p-4"
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <div>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
                             <p className="font-semibold text-[var(--color-text-primary)]">{item.name}</p>
                             <p className="text-xs text-gray-500">{item.count} completed billings</p>
                           </div>
@@ -1557,8 +1557,8 @@ const StaffMyEarnings: React.FC = () => {
                         key={item.name}
                         className="rounded-2xl border border-[var(--color-border-soft)] p-4"
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <div>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
                             <p className="font-semibold text-[var(--color-text-primary)]">{item.name}</p>
                             <p className="text-xs text-gray-500">{item.count} completed billings</p>
                           </div>
@@ -1623,7 +1623,7 @@ const StaffMyEarnings: React.FC = () => {
                 Each tip entry linked to its invoice and payout status.
               </p>
               <div className="mt-4 overflow-x-auto">
-                <table className="min-w-full text-sm">
+                <table className="min-w-full whitespace-nowrap text-sm">
                   <thead className="bg-[var(--color-surface-bg)] text-xs font-bold uppercase tracking-wide text-gray-500">
                     <tr>
                       <th className="px-3 py-2.5 text-left">Invoice</th>

@@ -50,7 +50,7 @@ const ModalContent: React.FC<ModalContentProps> = ({ children }) => {
             {...getFloatingProps()}
             className={cn(
               modalProps.className,
-              'max-h-[90dvh] max-h-[90vh] overflow-y-auto custom-scrollbar'
+              'max-w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden custom-scrollbar'
             )}
             onClick={(e) => e.stopPropagation()}
           >

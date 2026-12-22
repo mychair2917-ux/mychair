@@ -73,7 +73,7 @@ export const MonthSelector: React.FC<MonthSelectorProps> = ({
     <div
       id={`${idPrefix}-container`}
       className={cn(
-        'inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--color-border-strong)] bg-white p-1.5 shadow-xs',
+        'inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--color-border-strong)] bg-white p-1.5 shadow-xs',
         className
       )}
     >

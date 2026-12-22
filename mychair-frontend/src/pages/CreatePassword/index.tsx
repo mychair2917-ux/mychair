@@ -167,7 +167,7 @@ const CreatePassword: React.FC = () => {
   if (!token) {
     return (
       <AuthShell>
-        <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-7 py-8 text-center shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
+        <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-5 py-6 text-center shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
           <p className="text-sm text-red-600">Invalid invitation link. No token provided.</p>
         </div>
       </AuthShell>
@@ -177,7 +177,7 @@ const CreatePassword: React.FC = () => {
   if (isValidating) {
     return (
       <AuthShell>
-        <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-7 py-8 text-center shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
+        <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-5 py-6 text-center shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
           <p className="text-sm text-[var(--color-text-secondary)]">Validating invitation...</p>
         </div>
       </AuthShell>
@@ -187,7 +187,7 @@ const CreatePassword: React.FC = () => {
   if (validationError || !salonInfo?.is_valid) {
     return (
       <AuthShell>
-        <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-7 py-8 text-center shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
+        <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-5 py-6 text-center shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
           <p className="text-sm text-red-600">
             {(validationError as { data?: ApiErrorResponse })?.data?.message ||
               'This invitation link is invalid or has expired.'}
@@ -199,7 +199,7 @@ const CreatePassword: React.FC = () => {
 
   return (
     <AuthShell>
-      <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-7 py-8 shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
+      <div className="rounded-[20px] border border-[var(--color-border-soft)] bg-white px-5 py-6 shadow-[0_12px_40px_rgba(31,31,30,0.06)] sm:px-9 sm:py-10">
         <div className="mb-8 flex flex-col items-center text-center">
           <img
             src="/images/logo.png"

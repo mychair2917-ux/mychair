@@ -183,7 +183,7 @@ const LeaveManagement: React.FC = () => {
               : 'Apply for leave and track your request status.'}
           </p>
         </div>
-        <Button onClick={() => setIsApplyOpen(true)} className="min-h-[44px] self-start sm:self-auto">
+        <Button onClick={() => setIsApplyOpen(true)} className="min-h-[44px] w-full sm:w-auto">
           <CalendarPlus className="mr-2 h-4 w-4" />
           Apply Leave
         </Button>
@@ -265,7 +265,7 @@ const LeaveManagement: React.FC = () => {
             : 'Historical approved and rejected leave records'
         }
       >
-        <div className="mb-4 grid gap-3 lg:grid-cols-[1fr_auto_auto_auto_auto_auto]">
+        <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_auto_auto_auto_auto_auto]">
           <CommonSearch
             placeholder="Search history..."
             onDebouncedChange={(value) => {
@@ -309,7 +309,7 @@ const LeaveManagement: React.FC = () => {
               setHistoryStatus(event.target.value);
               setHistoryPage(1);
             }}
-            className="rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-sm"
+            className="h-10 sm:h-8 [@media(min-width:1440px)]:h-10 w-full rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-sm"
           >
             <option value="">Approved & Rejected</option>
             <option value={LEAVE_STATUS.APPROVED}>Approved</option>

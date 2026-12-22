@@ -152,7 +152,7 @@ const EmployeeAttendanceSelectorInner: React.FC<EmployeeAttendanceSelectorProps>
 
         {/* Directory Results */}
         {isLoading ? (
-          <div className="grid gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, idx) => (
               <div
                 key={idx}
@@ -180,7 +180,7 @@ const EmployeeAttendanceSelectorInner: React.FC<EmployeeAttendanceSelectorProps>
             )}
           </div>
         ) : (
-          <div className="grid gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
             {filteredEmployees.map((employee) => {
               const isSelected = selectedEmployee?.id === employee.id;
               const initials = getInitials(employee.full_name);
@@ -190,7 +190,7 @@ const EmployeeAttendanceSelectorInner: React.FC<EmployeeAttendanceSelectorProps>
                   type="button"
                   onClick={() => onSelect(isSelected ? null : employee)}
                   className={cn(
-                    'group relative flex items-start gap-3.5 rounded-3xl border p-4 text-left transition-all duration-200 focus:outline-none',
+                    'group relative flex min-w-0 w-full items-start gap-3.5 rounded-3xl border p-4 text-left transition-all duration-200 focus:outline-none',
                     isSelected
                       ? 'border-[var(--color-brand-gold)] bg-[var(--color-surface-muted)] shadow-card ring-1 ring-[var(--color-brand-gold)]/40'
                       : 'border-[var(--color-border-soft)] bg-white hover:border-[var(--color-brand-gold-light)] hover:shadow-soft'

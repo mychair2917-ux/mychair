@@ -171,12 +171,12 @@ const InvitesTable: React.FC<InvitesTableProps> = ({
 
       {/* Pagination */}
       {!isLoading && total > 0 && (
-        <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3">
+        <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-gray-500">
             Showing <span className="font-medium">{startItem}–{endItem}</span> of{' '}
             <span className="font-medium">{total}</span> invitations
           </p>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               type="button"
               variant="ghost"

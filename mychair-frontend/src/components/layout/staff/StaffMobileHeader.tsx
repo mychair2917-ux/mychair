@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, User } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 
@@ -28,6 +28,17 @@ export const StaffMobileHeader: React.FC = () => {
   const selectedSalonId = useAppSelector((state) => state.auth.selectedSalonId);
   const displayName = getUserDisplayName(user);
   const [isNotificationDrawerOpen, setIsNotificationDrawerOpen] = useState(false);
+  const notificationMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (!notificationMenuRef.current?.contains(event.target as Node)) {
+        setIsNotificationDrawerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   const { data: unreadData } = useGetUnreadNotificationCountQuery({
     salon_id: selectedSalonId || undefined,
@@ -64,21 +75,31 @@ export const StaffMobileHeader: React.FC = () => {
         </div>
 
         {/* Right: Notification Bell & Profile Avatar */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {/* Notification Button with Badge */}
-          <button
-            type="button"
-            onClick={() => setIsNotificationDrawerOpen((prev) => !prev)}
-            aria-label="Notifications"
-            className="relative flex h-10 w-10 items-center justify-center rounded-xl text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text-primary)] transition"
-          >
-            <Bell className="h-5 w-5" />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white shadow-2xs animate-pulse">
-                {unreadCount > 99 ? '99+' : unreadCount}
-              </span>
+          <div ref={notificationMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setIsNotificationDrawerOpen((prev) => !prev)}
+              aria-label="Notifications"
+              className="relative flex h-10 w-10 items-center justify-center rounded-xl text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text-primary)] transition"
+            >
+              <Bell className="h-5 w-5" />
+              {unreadCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white shadow-2xs animate-pulse">
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            {/* Shared Realtime Notification Drawer */}
+            {isNotificationDrawerOpen && (
+              <NotificationDrawer
+                onClose={() => setIsNotificationDrawerOpen(false)}
+                className="top-[64px]"
+              />
             )}
-          </button>
+          </div>
 
           {/* User Profile Avatar Link */}
           <Link
@@ -96,11 +117,6 @@ export const StaffMobileHeader: React.FC = () => {
           </Link>
         </div>
       </header>
-
-      {/* Shared Realtime Notification Drawer */}
-      {isNotificationDrawerOpen && (
-        <NotificationDrawer onClose={() => setIsNotificationDrawerOpen(false)} />
-      )}
     </>
   );
 };

@@ -48,7 +48,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
         onBlur={handleBlur}
         className={cn(
           'border-input bg-background ring-offset-background',
-          'file:text-foreground focus-visible:ring-ring flex h-4 w-full',
+          'file:text-foreground focus-visible:ring-ring flex h-10 w-full min-w-0',
           'rounded-[7px] border px-3 py-2 text-base file:border-0',
           'file:bg-transparent file:text-sm file:font-medium',
           'focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none',

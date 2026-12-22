@@ -98,23 +98,23 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
       aria-modal="true"
       aria-label={`Invoice ${detail.invoice_number}`}
     >
-      <div className="relative flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white shadow-2xl print:max-h-none print:rounded-none print:border-0 print:shadow-none">
+      <div className="relative flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white shadow-2xl print:max-h-none print:rounded-none print:border-0 print:shadow-none">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] px-6 py-4 print:bg-white">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-[var(--color-brand-gold-dark)] border border-amber-200/70">
+        <div className="flex flex-col gap-3 border-b border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4 print:bg-white">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-[var(--color-brand-gold-dark)] border border-amber-200/70">
               <ReceiptText className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="text-base font-extrabold tracking-wide text-[var(--color-text-primary)]">
+            <div className="min-w-0">
+              <h2 className="truncate text-sm sm:text-base font-extrabold tracking-wide text-[var(--color-text-primary)]">
                 MYCHAIR – CUSTOMER INVOICE
               </h2>
-              <p className="text-xs text-[var(--color-text-secondary)]">
+              <p className="truncate text-xs text-[var(--color-text-secondary)]">
                 Invoice #{detail.invoice_number} · {formatDateTimeIST(detail.created_at)}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 print:hidden">
+          <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
             <Button
               type="button"
               variant="outline"
@@ -146,7 +146,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({ detail, 
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto px-6 py-5 space-y-5">
+        <div className="overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 space-y-5">
           {/* Salon & Customer details */}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-gray-50/70 p-4">

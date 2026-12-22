@@ -215,7 +215,7 @@ export const ProductShowcase: React.FC = () => {
               </div>
 
               {/* Metric Chips */}
-              <div className="grid grid-cols-3 gap-3 pt-4 border-t border-slate-100">
+              <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">
                 {activeModule.metrics.map((metric, idx) => (
                   <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-100">
                     <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">{metric.label}</div>

@@ -125,7 +125,7 @@ const SectionCard: React.FC<{ children: React.ReactNode; className?: string }> =
 }) => (
   <div
     className={cn(
-      'rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-5 shadow-soft',
+      'min-w-0 overflow-hidden rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-5 shadow-soft',
       className
     )}
   >
@@ -353,13 +353,13 @@ const OverviewTab: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {cards.map((card) => (
           <MetricCard key={card.label} {...card} />
         ))}
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <SectionCard>
           <h3 className="text-lg font-bold text-[var(--color-text-primary)]">
             Monthly New Customers
@@ -367,7 +367,7 @@ const OverviewTab: React.FC = () => {
           <p className="text-sm text-[var(--color-text-secondary)]">
             New signups over the last 6 months.
           </p>
-          <div className="mt-4 rounded-2xl bg-[var(--color-surface-bg)] p-3">
+          <div className="mt-4 min-w-0 overflow-hidden rounded-2xl bg-[var(--color-surface-bg)] p-3">
             <ReactECharts option={newCustomersChart} style={{ height: 240 }} />
           </div>
         </SectionCard>
@@ -379,7 +379,7 @@ const OverviewTab: React.FC = () => {
           <p className="text-sm text-[var(--color-text-secondary)]">
             Points issued monthly over the last 6 months.
           </p>
-          <div className="mt-4 rounded-2xl bg-[var(--color-surface-bg)] p-3">
+          <div className="mt-4 min-w-0 overflow-hidden rounded-2xl bg-[var(--color-surface-bg)] p-3">
             <ReactECharts option={rewardTrendChart} style={{ height: 240 }} />
           </div>
         </SectionCard>
@@ -752,9 +752,9 @@ const CustomerProfile: React.FC<CustomerProfileProps> = ({ customerId, onClose }
         className="absolute inset-0 bg-black/30 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="relative z-10 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
+      <div className="relative z-10 flex h-full w-full max-w-[100vw] sm:max-w-xl flex-col bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] p-5">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] p-4 sm:p-5">
           <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
             Customer Profile
           </h2>
@@ -767,7 +767,7 @@ const CustomerProfile: React.FC<CustomerProfileProps> = ({ customerId, onClose }
           </button>
         </div>
 
-        <div className="custom-scrollbar flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="custom-scrollbar flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
           {isLoading && (
             <div className="space-y-4 animate-pulse">
               {Array.from({ length: 4 }).map((_, i) => (
@@ -797,7 +797,7 @@ const CustomerProfile: React.FC<CustomerProfileProps> = ({ customerId, onClose }
                   <MembershipBadge customer={detail} />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 p-3 bg-white/80 rounded-xl border border-slate-100 text-xs mb-3">
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 p-3 bg-white/80 rounded-xl border border-slate-100 text-xs mb-3">
                   <div>
                     <span className="block text-slate-400 font-medium">Valid From</span>
                     <span className="font-semibold text-slate-800">
@@ -861,7 +861,7 @@ const CustomerProfile: React.FC<CustomerProfileProps> = ({ customerId, onClose }
               {/* Basic Info */}
               <SectionCard>
                 <h3 className="mb-3 font-bold text-[var(--color-text-primary)]">Basic Info</h3>
-                <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                <dl className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-x-4 gap-y-2 text-sm">
                   {[
                     ['Name', detail.full_name],
                     ['Mobile', detail.phone],
@@ -928,7 +928,7 @@ const CustomerProfile: React.FC<CustomerProfileProps> = ({ customerId, onClose }
               {/* Analytics */}
               <SectionCard>
                 <h3 className="mb-3 font-bold text-[var(--color-text-primary)]">Analytics</h3>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
                   {[
                     { label: 'Total Visits', value: detail.total_visits },
                     { label: 'Total Spend', value: formatCurrency(detail.total_spent) },
@@ -1592,8 +1592,8 @@ const RewardSettingsTab: React.FC = () => {
           </button>
         </div>
         {settings?.is_enabled && (
-          <div className="mt-4 flex items-end gap-4 border-t border-[var(--color-border-soft)] pt-4">
-            <div className="flex-1 max-w-xs">
+          <div className="mt-4 flex flex-col sm:flex-row sm:items-end gap-3 sm:gap-4 border-t border-[var(--color-border-soft)] pt-4">
+            <div className="w-full sm:flex-1 sm:max-w-xs">
               <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500">
                 Default Points per Appointment
               </label>
@@ -1777,7 +1777,7 @@ const CustomerAnalyticsPage: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--color-surface-bg)] p-4 md:p-6 xl:p-8">
+    <div className="min-h-screen bg-[var(--color-surface-bg)] p-3.5 sm:p-5 md:p-6 xl:p-8">
       <div className="mx-auto max-w-[1600px] space-y-5">
         {/* Header */}
         <SectionCard className="bg-white/90 backdrop-blur">

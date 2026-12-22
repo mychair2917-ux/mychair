@@ -774,7 +774,7 @@ const Services: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 p-6 md:p-8">
+    <div className="min-h-screen bg-gray-50 p-3.5 sm:p-6 md:p-8">
       <div className="mb-8 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-[var(--color-brand-gold)]/10 px-3 py-1 text-xs font-semibold text-[var(--color-brand-gold-dark)]">
@@ -839,7 +839,7 @@ const Services: React.FC = () => {
       ) : activeTab === 'services' ? (
         <div className="space-y-6">
           <div className="overflow-hidden rounded-3xl border border-gray-200 bg-white shadow-sm transition-all duration-200 hover:shadow-md">
-            <div className="border-b border-gray-100 bg-gradient-to-r from-gray-50/80 via-white to-amber-50/30 px-6 py-5 sm:px-7">
+            <div className="border-b border-gray-100 bg-gradient-to-r from-gray-50/80 via-white to-amber-50/30 px-4 py-4 sm:px-7 sm:py-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--color-brand-gold)]/10 text-[var(--color-brand-gold-dark)] shadow-xs">
@@ -871,7 +871,7 @@ const Services: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-6 sm:p-7 space-y-6">
+            <div className="p-4 sm:p-7 space-y-6">
               {duplicateExists && (
                 <div className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs font-medium text-amber-800 shadow-xs">
                   <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
@@ -879,8 +879,8 @@ const Services: React.FC = () => {
                 </div>
               )}
 
-              <div className="grid gap-6 lg:grid-cols-12">
-                <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-gray-100 bg-gray-50/50 p-4 sm:p-5 transition-colors focus-within:border-[var(--color-brand-gold)]/50 focus-within:bg-white">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                <div className="min-w-0 lg:col-span-5 flex flex-col justify-between rounded-2xl border border-gray-100 bg-gray-50/50 p-4 sm:p-5 transition-colors focus-within:border-[var(--color-brand-gold)]/50 focus-within:bg-white">
                   <FormField label="Service Name" name="serviceName" required>
                     <div className="space-y-3 pt-1">
                       <div>
@@ -931,7 +931,7 @@ const Services: React.FC = () => {
                   </FormField>
                 </div>
 
-                <div className="lg:col-span-4 flex flex-col justify-between rounded-2xl border border-gray-100 bg-gray-50/50 p-4 sm:p-5 transition-colors focus-within:border-[var(--color-brand-gold)]/50 focus-within:bg-white space-y-4">
+                <div className="min-w-0 lg:col-span-4 flex flex-col justify-between rounded-2xl border border-gray-100 bg-gray-50/50 p-4 sm:p-5 transition-colors focus-within:border-[var(--color-brand-gold)]/50 focus-within:bg-white space-y-4">
                   <div>
                     <span className="mb-2 block text-[11px] font-semibold tracking-wider text-gray-400 uppercase">Pricing Options</span>
                     <div className="space-y-4">
@@ -972,7 +972,7 @@ const Services: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="lg:col-span-3 flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-gradient-to-b from-white to-gray-50/70 p-4 sm:p-5 shadow-xs">
+                <div className="min-w-0 lg:col-span-3 flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-gradient-to-b from-white to-gray-50/70 p-4 sm:p-5 shadow-xs">
                   <div className="space-y-3">
                     <span className="block text-[11px] font-semibold tracking-wider text-gray-400 uppercase">Service Summary</span>
                     <div className="rounded-xl border border-gray-200/60 bg-white p-3.5 space-y-2">
@@ -1127,7 +1127,7 @@ const Services: React.FC = () => {
         <FeatureLockTabGate featureKey="inventory_products">
         <div className="space-y-6">
           <div className="overflow-hidden rounded-3xl border border-gray-200 bg-white shadow-sm transition-all duration-200 hover:shadow-md">
-            <div className="border-b border-gray-100 bg-gradient-to-r from-gray-50/80 via-white to-amber-50/30 px-6 py-5 sm:px-7">
+            <div className="border-b border-gray-100 bg-gradient-to-r from-gray-50/80 via-white to-amber-50/30 px-4 py-4 sm:px-7 sm:py-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--color-brand-gold)]/10 text-[var(--color-brand-gold-dark)] shadow-xs">
@@ -1149,7 +1149,7 @@ const Services: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-6 sm:p-7 space-y-6">
+            <div className="p-4 sm:p-7 space-y-6">
               {duplicateProductExists && (
                 <div className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs font-medium text-amber-800 shadow-xs">
                   <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
@@ -1444,7 +1444,7 @@ const Services: React.FC = () => {
         confirmLabel="Save changes"
         isLoading={false}
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button type="button" variant="secondary" onClick={() => setEditingService(null)}>
               Cancel
             </Button>
@@ -1539,7 +1539,7 @@ const Services: React.FC = () => {
         confirmLabel="Save changes"
         isLoading={false}
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button type="button" variant="secondary" onClick={() => setEditingProduct(null)}>
               Cancel
             </Button>
@@ -1652,7 +1652,7 @@ const Services: React.FC = () => {
         subtitle="This will remove the selected service from this salon."
         onClose={() => setDeletingService(null)}
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button type="button" variant="secondary" onClick={() => setDeletingService(null)}>
               Cancel
             </Button>
@@ -1682,7 +1682,7 @@ const Services: React.FC = () => {
         subtitle="This will remove the selected product from this salon."
         onClose={() => setDeletingProduct(null)}
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button type="button" variant="secondary" onClick={() => setDeletingProduct(null)}>
               Cancel
             </Button>
@@ -1712,7 +1712,7 @@ const Services: React.FC = () => {
         subtitle={`This will remove ${selectedServiceIds.length} selected services from this salon.`}
         onClose={() => setIsBulkDeletingServicesModalOpen(false)}
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button type="button" variant="secondary" onClick={() => setIsBulkDeletingServicesModalOpen(false)}>
               Cancel
             </Button>
@@ -1738,7 +1738,7 @@ const Services: React.FC = () => {
         subtitle={`This will remove ${selectedProductIds.length} selected products from this salon.`}
         onClose={() => setIsBulkDeletingProductsModalOpen(false)}
         footer={
-          <div className="flex justify-end gap-3">
+          <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
             <Button type="button" variant="secondary" onClick={() => setIsBulkDeletingProductsModalOpen(false)}>
               Cancel
             </Button>

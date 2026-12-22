@@ -743,8 +743,8 @@ const AppointmentListTab: React.FC<{
   return (
     <div className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white shadow-soft overflow-hidden">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border-soft)] p-5">
-        <div className="relative flex-1 min-w-48">
+      <div className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border-soft)] p-3.5 sm:p-5">
+        <div className="relative w-full min-w-0 flex-1 sm:min-w-48">
           <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-text-tertiary)]" />
           <Input
             placeholder="Search client name or phone..."
@@ -759,7 +759,7 @@ const AppointmentListTab: React.FC<{
           onChange={handleMonthChange}
           idPrefix="appointments-history-month-selector"
         />
-        <div className="w-48">
+        <div className="w-full sm:w-48">
           <Select
             aria-label="Filter by payment status"
             value={paymentStatusFilter}
@@ -774,7 +774,7 @@ const AppointmentListTab: React.FC<{
             placeholder="Filter payment status"
           />
         </div>
-        <div className="w-48">
+        <div className="w-full sm:w-48">
           <Select
             aria-label="Filter by payment method"
             value={paymentMethodFilter}
@@ -1072,12 +1072,12 @@ const AppointmentListTab: React.FC<{
       {/* Pagination */}
       {
         !isLoading && total > 0 && (
-          <div className="flex items-center justify-between border-t border-gray-100 px-4 py-3">
+          <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-gray-500">
               Showing <span className="font-medium">{startItem}–{endItem}</span> of{' '}
               <span className="font-medium">{total}</span> entries
             </p>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
                 variant="ghost"
@@ -2407,7 +2407,7 @@ const Appointments: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--color-surface-bg)]/30 p-4 md:p-6 lg:p-8">
+    <div className="min-h-screen bg-[var(--color-surface-bg)]/30 p-3.5 sm:p-5 md:p-6 lg:p-8">
       <div className="mx-auto max-w-[1600px] space-y-6">
         {/* Page header */}
         <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
@@ -2435,27 +2435,27 @@ const Appointments: React.FC = () => {
             </Button>
 
             {/* Tab switcher - top-right */}
-            <div className="flex items-center rounded-2xl border border-[var(--color-border-soft)] bg-white p-1 shadow-soft">
+            <div className="flex w-full sm:w-auto items-center rounded-2xl border border-[var(--color-border-soft)] bg-white p-1 shadow-soft">
               <button
                 type="button"
                 onClick={() => setActiveTab('entry')}
-                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${activeTab === 'entry'
+                className={`flex flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold transition-all ${activeTab === 'entry'
                   ? 'bg-[var(--color-brand-gold)] text-white shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                   }`}
               >
-                <ReceiptText className="h-4 w-4" />
+                <ReceiptText className="h-4 w-4 shrink-0" />
                 Billing Entry
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('list')}
-                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all ${activeTab === 'list'
+                className={`flex flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold transition-all ${activeTab === 'list'
                   ? 'bg-[var(--color-brand-gold)] text-white shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                   }`}
               >
-                <ClipboardList className="h-4 w-4" />
+                <ClipboardList className="h-4 w-4 shrink-0" />
                 History & Bills
               </button>
             </div>
@@ -2471,11 +2471,11 @@ const Appointments: React.FC = () => {
           <div className="space-y-6">
             <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(420px,1fr)_340px]">
               {/* Entry form */}
-              <main className="space-y-6">
-                <section id="billing-form-section" className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+              <main className="min-w-0 space-y-6">
+                <section id="billing-form-section" className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
                   {/* Appointment Link Bar */}
                   <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)]/60 p-3.5">
-                    <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-3">
                       <label className="text-xs text-[var(--color-text-secondary)] font-semibold uppercase tracking-wide">Appointment:</label>
                       <select
                         value={selectedAppointmentForBilling?.id || ''}
@@ -2488,7 +2488,7 @@ const Appointments: React.FC = () => {
                             if (found) handleSelectAppointmentForBilling(found);
                           }
                         }}
-                        className="rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-brand-gold)] focus:ring-1 focus:ring-[var(--color-brand-gold)]"
+                        className="min-w-0 max-w-full flex-1 sm:flex-initial rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-brand-gold)] focus:ring-1 focus:ring-[var(--color-brand-gold)]"
                       >
                         <option value="">-- Direct Walk-in --</option>
                         {selectedAppointmentForBilling &&
@@ -2548,8 +2548,8 @@ const Appointments: React.FC = () => {
                       Add
                     </Button>
                   </div>
-                  <form onSubmit={handleClientSearch} className="flex gap-2 relative">
-                    <div ref={dropdownRef} className="relative flex-1">
+                  <form onSubmit={handleClientSearch} className="relative flex flex-wrap gap-2 sm:flex-nowrap">
+                    <div ref={dropdownRef} className="relative min-w-0 flex-1">
                       <Input
                         placeholder="Phone number or client name"
                         value={clientSearch}
@@ -2736,7 +2736,7 @@ const Appointments: React.FC = () => {
                           onChange={(event) => setClientForm({ ...clientForm, name: event.target.value })}
                         />
                         <div>
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap gap-2 sm:flex-nowrap">
                             <Input
                               placeholder="Phone / Mobile *"
                               value={clientForm.phone}
@@ -2769,7 +2769,7 @@ const Appointments: React.FC = () => {
                           value={clientForm.email}
                           onChange={(event) => setClientForm({ ...clientForm, email: event.target.value })}
                         />
-                        <div className="flex items-end gap-3">
+                        <div className="flex flex-wrap items-end gap-3">
                           <div className="min-w-0 flex-1">
                             <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Gender *</label>
                             <Select
@@ -2829,8 +2829,8 @@ const Appointments: React.FC = () => {
                   )}
                 </section>
 
-                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
-                  <div className="mb-4 flex items-center justify-between">
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
+                  <div className="mb-4 flex items-center justify-between gap-2">
                     <div>
                       <h2 className="font-bold text-[var(--color-text-primary)] text-base">Services</h2>
                       <p className="text-sm text-[var(--color-text-secondary)]">Add multiple service with assigned staff.</p>
@@ -2935,7 +2935,7 @@ const Appointments: React.FC = () => {
                   </div>
                 </section>
 
-                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="font-bold text-[var(--color-text-primary)] text-base">Tips</h2>
@@ -3012,8 +3012,8 @@ const Appointments: React.FC = () => {
                   </div>
                 </section>
 
-                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
-                  <div className="mb-4 flex items-center justify-between">
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
+                  <div className="mb-4 flex items-center justify-between gap-2">
                     <div>
                       <h2 className="font-bold text-[var(--color-text-primary)] text-base">Products</h2>
                       <p className="text-sm text-[var(--color-text-secondary)]">Add products with quantity and sold-by staff.</p>
@@ -3096,7 +3096,7 @@ const Appointments: React.FC = () => {
                   </div>
                 </section>
 
-                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="font-bold text-[var(--color-text-primary)] text-base">Tips</h2>
@@ -3173,7 +3173,7 @@ const Appointments: React.FC = () => {
                   </div>
                 </section>
 
-                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+                <section className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
                   <h2 className="font-bold text-[var(--color-text-primary)] text-base">Previous history</h2>
                   {!selectedClient ? (
                     <p className="mt-3 text-sm text-[var(--color-text-secondary)]">Select a client to view previous services.</p>
@@ -3228,7 +3228,7 @@ const Appointments: React.FC = () => {
               </main>
 
               {/* Bill summary */}
-              <aside className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-6 shadow-soft xl:sticky xl:top-6 xl:self-start">
+              <aside className="min-w-0 rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft xl:sticky xl:top-6 xl:self-start">
                 <div className="mb-4 flex items-center gap-2">
                   <ReceiptText className="h-5 w-5 text-[var(--color-brand-gold)]" />
                   <h2 className="font-bold text-[var(--color-text-primary)] text-lg">Bill summary</h2>
@@ -3556,7 +3556,7 @@ const Appointments: React.FC = () => {
             </div>
           </ModalBody>
           <ModalFooter>
-            <div className="flex justify-end gap-3">
+            <div className="flex w-full flex-col-reverse justify-end gap-2.5 sm:flex-row sm:gap-3">
               <Button
                 variant="outline"
                 type="button"

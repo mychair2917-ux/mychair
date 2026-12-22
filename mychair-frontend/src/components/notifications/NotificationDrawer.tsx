@@ -14,6 +14,7 @@ import { FeatureLockTabGate } from '../featureLock/FeatureLockGuard';
 
 interface NotificationDrawerProps {
   onClose: () => void;
+  className?: string;
 }
 
 const NotificationDrawerContent = ({ onClose }: NotificationDrawerProps) => {
@@ -95,8 +96,10 @@ const NotificationDrawerContent = ({ onClose }: NotificationDrawerProps) => {
   );
 };
 
-const NotificationDrawer = ({ onClose }: NotificationDrawerProps) => (
-  <div className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-[360px]">
+const NotificationDrawer = ({ onClose, className }: NotificationDrawerProps) => (
+  <div
+    className={`fixed inset-x-3 top-[80px] z-50 sm:absolute sm:inset-x-auto sm:right-0 sm:top-[calc(100%+0.75rem)] sm:w-[360px] ${className ?? ''}`}
+  >
     <FeatureLockTabGate
       featureKey="notifications_communication"
       compact

@@ -87,7 +87,7 @@ const CommonDropdown: React.FC<CommonDropdownProps> = ({
     : placeholder;
 
   return (
-    <div ref={containerRef} className={cn('relative w-full', className)}>
+    <div ref={containerRef} className={cn('relative min-w-0 w-full', className)}>
       {label && <label className="mb-1.5 block text-xs font-semibold text-[var(--color-text-secondary)]">{label}</label>}
       <button
         type="button"

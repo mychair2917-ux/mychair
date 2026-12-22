@@ -42,8 +42,8 @@ const ModalHeader = React.forwardRef<HTMLElement, React.HTMLProps<HTMLElement>>(
         ref={ref}
         id={headerId}
         className={cn(
-          'flex font-bold text-gray-900',
-          'px-6 pt-6 pb-3 sm:px-10 sm:pt-9 sm:pb-6',
+          'flex min-w-0 font-bold text-gray-900',
+          'px-4 pt-5 pb-3 pr-12 sm:px-10 sm:pt-9 sm:pb-6 sm:pr-14',
           className
         )}
         {...others}

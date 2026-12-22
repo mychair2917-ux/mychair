@@ -365,8 +365,8 @@ const Profile: React.FC = () => {
 
   return (
     <div className="space-y-4 p-3.5 sm:space-y-6 sm:p-6 md:p-8">
-      <CommonCard className="overflow-hidden">
-        <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between p-6">
+      <CommonCard className="overflow-hidden" bodyClassName="p-4 sm:p-6">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
             <div className="relative h-24 w-24 shrink-0 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface-bg)] p-0.5 shadow-sm overflow-hidden">
               {isAvatarBusy ? (
@@ -579,9 +579,9 @@ const InfoRow: React.FC<{ icon: React.ElementType; label: string; value: string 
     <div className="rounded-2xl bg-white p-2 text-[var(--color-brand-gold-dark)] shadow-sm">
       <Icon className="h-4 w-4" />
     </div>
-    <div className="min-w-0">
+    <div className="min-w-0 flex-1">
       <p className="text-xs font-medium uppercase tracking-[0.12em] text-[var(--color-text-secondary)]">{label}</p>
-      <p className="mt-1 text-sm font-medium text-[var(--color-text-primary)]">{value}</p>
+      <p className="mt-1 break-all text-sm font-medium text-[var(--color-text-primary)]">{value}</p>
     </div>
   </div>
 );

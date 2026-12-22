@@ -914,7 +914,7 @@ const OwnerSalonEarnings: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="mt-3 grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="rounded-xl bg-white p-3 shadow-xs">
                     <p className="text-xs font-medium text-gray-500">Gross / Net Sales</p>
                     <p className="mt-0.5 text-sm font-bold text-gray-900">
@@ -1165,11 +1165,11 @@ const OwnerSalonEarnings: React.FC = () => {
               </TableShell>
 
               {transactions.pages > 1 && (
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-sm text-gray-500">
                     Page {transactions.page} of {transactions.pages} · {transactions.total} bills
                   </p>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="secondary"

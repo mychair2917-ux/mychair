@@ -247,7 +247,7 @@ const NotificationsCommunication: React.FC = () => {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`flex min-w-fit items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors ${
+              className={`flex min-w-fit shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors ${
                 activeTab === tab.id
                   ? 'bg-[var(--color-brand-gold-dark)] text-white'
                   : 'text-gray-600 hover:bg-[var(--color-surface-bg)]'
@@ -302,7 +302,7 @@ const NotificationsCommunication: React.FC = () => {
             )}
           </div>
           {(notificationsQuery.data?.data.pages ?? 1) > 1 && (
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
               <Button disabled={notificationPage === 1} onClick={() => setNotificationPage((page) => Math.max(1, page - 1))}>Previous</Button>
               <Button disabled={notificationPage >= (notificationsQuery.data?.data.pages ?? 1)} onClick={() => setNotificationPage((page) => page + 1)}>Next</Button>
             </div>
@@ -362,8 +362,8 @@ const NotificationsCommunication: React.FC = () => {
                 const progress = totalJobs ? Math.min(100, Math.round((completedJobs / totalJobs) * 100)) : 0;
                 return (
                   <div key={item.id} className="rounded-2xl border border-gray-200 p-4">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
                         <p className="font-semibold text-gray-900">{item.name}</p>
                         <p className="text-xs text-gray-500">{item.communication_type} • {item.audience}</p>
                       </div>
@@ -507,8 +507,8 @@ const NotificationsCommunication: React.FC = () => {
               </label>
             ))}
           </div>
-          <div className="mt-6 overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
+          <div className="mt-6 overflow-x-auto custom-scrollbar">
+            <table className="w-full min-w-[540px] sm:min-w-[780px] text-left text-sm">
               <thead>
                 <tr className="border-b border-gray-200 text-xs uppercase text-gray-500">
                   <th className="py-3">Alert Type</th>

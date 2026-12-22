@@ -135,7 +135,7 @@ const Invite: React.FC = () => {
     !acceptedSearch;
 
   return (
-    <div className="p-6 md:p-8">
+    <div className="p-3.5 sm:p-6 md:p-8">
       <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-[var(--color-text-primary)] md:text-3xl">
@@ -159,7 +159,7 @@ const Invite: React.FC = () => {
       </div>
 
       {isInitialEmpty && (
-        <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-8 shadow-sm">
+        <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-5 sm:p-8 shadow-sm">
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-brand-gold)]/10">
               <MailPlus className="h-8 w-8 text-[var(--color-brand-gold)]" />

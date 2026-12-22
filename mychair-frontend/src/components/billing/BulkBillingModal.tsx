@@ -350,16 +350,16 @@ export const BulkBillingModal: React.FC<BulkBillingModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-3 backdrop-blur-sm sm:p-4 md:p-6 animate-in fade-in duration-200">
-      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-[2rem] border border-[var(--color-border-soft)] bg-white shadow-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl sm:rounded-[2rem] border border-[var(--color-border-soft)] bg-white shadow-2xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] bg-white px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--color-brand-gold-light)]/20 text-[var(--color-brand-gold-dark)]">
-              <FileSpreadsheet className="h-6 w-6" />
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border-soft)] bg-white px-4 py-3.5 sm:items-center sm:px-6 sm:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--color-brand-gold-light)]/20 text-[var(--color-brand-gold-dark)]">
+              <FileSpreadsheet className="h-5 w-5 sm:h-6 sm:w-6" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold text-[var(--color-text-primary)]">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-xl font-bold text-[var(--color-text-primary)]">
                   Bulk Billing Upload
                 </h2>
                 <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold tracking-wide uppercase text-amber-800">
@@ -381,12 +381,12 @@ export const BulkBillingModal: React.FC<BulkBillingModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 px-6">
+        <div className="custom-scrollbar flex overflow-x-auto border-b border-[var(--color-border-soft)] bg-[var(--color-surface-bg)]/60 px-4 sm:px-6">
           <button
             type="button"
             onClick={() => setActiveTab('import')}
             className={cn(
-              'flex items-center gap-2 border-b-2 py-3 px-4 text-sm font-semibold transition',
+              'flex shrink-0 whitespace-nowrap items-center gap-2 border-b-2 py-3 px-4 text-sm font-semibold transition',
               activeTab === 'import'
                 ? 'border-[var(--color-brand-gold)] text-[var(--color-brand-gold-dark)]'
                 : 'border-transparent text-gray-500 hover:text-gray-800'
@@ -402,7 +402,7 @@ export const BulkBillingModal: React.FC<BulkBillingModalProps> = ({
               refetchBatches();
             }}
             className={cn(
-              'flex items-center gap-2 border-b-2 py-3 px-4 text-sm font-semibold transition',
+              'flex shrink-0 whitespace-nowrap items-center gap-2 border-b-2 py-3 px-4 text-sm font-semibold transition',
               activeTab === 'history'
                 ? 'border-[var(--color-brand-gold)] text-[var(--color-brand-gold-dark)]'
                 : 'border-transparent text-gray-500 hover:text-gray-800'
@@ -414,7 +414,7 @@ export const BulkBillingModal: React.FC<BulkBillingModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="custom-scrollbar flex-1 overflow-y-auto p-6">
+        <div className="custom-scrollbar flex-1 overflow-y-auto p-4 sm:p-6">
           {activeTab === 'import' ? (
             <div>
               {/* STAGE 1: FILE SELECTION */}
@@ -777,7 +777,7 @@ export const BulkBillingModal: React.FC<BulkBillingModalProps> = ({
                       ))}
                     </div>
 
-                    <div className="relative min-w-[240px]">
+                    <div className="relative min-w-0 flex-1 sm:min-w-[240px]">
                       <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
                       <input
                         type="text"
@@ -1278,7 +1278,7 @@ export const BulkBillingModal: React.FC<BulkBillingModalProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-3 text-xs">
               <div className="col-span-2 sm:col-span-1">
                 <label className="font-semibold text-gray-700">Client Name *</label>
                 <input

@@ -259,16 +259,16 @@ const CommonTable = <T,>({
   };
 
   return (
-    <section className={cn('overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white shadow-card', className)}>
+    <section className={cn('min-w-0 overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white shadow-card', className)}>
       {(title || subtitle || filters || enableGlobalSearch) && (
-        <div className="flex flex-col gap-4 border-b border-[var(--color-border-soft)] p-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-4 border-b border-[var(--color-border-soft)] p-3.5 sm:p-4 lg:flex-row lg:items-center lg:justify-between">
           {(title || subtitle) && (
-            <div>
+            <div className="min-w-0">
               {title && <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">{title}</h2>}
               {subtitle && <p className="mt-1 text-sm text-[var(--color-text-secondary)]">{subtitle}</p>}
             </div>
           )}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
             {enableGlobalSearch && (
               <CommonSearch
                 value={globalSearch}

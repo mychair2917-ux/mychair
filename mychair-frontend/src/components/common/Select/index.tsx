@@ -19,7 +19,7 @@ const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
         ref={ref}
         className={cn(
           'border-input bg-background ring-offset-background',
-          'flex h-4 w-full rounded-[7px] border px-3 py-2 text-base',
+          'flex h-10 w-full min-w-0 rounded-[7px] border px-3 py-2 text-base',
           'focus-visible:ring-ring focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none',
           'disabled:cursor-not-allowed disabled:opacity-50 sm:h-8 md:text-sm [@media(min-width:1440px)]:h-10',
           className

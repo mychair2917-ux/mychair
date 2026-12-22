@@ -203,7 +203,7 @@ const AdminSubscriptionManagement = () => {
   }, [featureCatalog, featureSearch]);
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-8 p-4 md:p-8">
+    <div className="mx-auto max-w-[1600px] space-y-6 sm:space-y-8 p-3.5 sm:p-5 md:p-8">
       {/* Header */}
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
@@ -228,11 +228,11 @@ const AdminSubscriptionManagement = () => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-[var(--color-border-soft)]">
+      <div className="custom-scrollbar flex overflow-x-auto border-b border-[var(--color-border-soft)]">
         <button
           type="button"
           onClick={() => setActiveTab('subscriptions')}
-          className={`flex items-center gap-2 border-b-2 px-6 py-3 font-semibold text-sm transition-colors ${
+          className={`flex shrink-0 whitespace-nowrap items-center gap-2 border-b-2 px-4 sm:px-6 py-3 font-semibold text-sm transition-colors ${
             activeTab === 'subscriptions'
               ? 'border-[var(--color-brand-gold)] text-[var(--color-brand-gold)]'
               : 'border-transparent text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -244,7 +244,7 @@ const AdminSubscriptionManagement = () => {
         <button
           type="button"
           onClick={() => setActiveTab('plans')}
-          className={`flex items-center gap-2 border-b-2 px-6 py-3 font-semibold text-sm transition-colors ${
+          className={`flex shrink-0 whitespace-nowrap items-center gap-2 border-b-2 px-4 sm:px-6 py-3 font-semibold text-sm transition-colors ${
             activeTab === 'plans'
               ? 'border-[var(--color-brand-gold)] text-[var(--color-brand-gold)]'
               : 'border-transparent text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -549,11 +549,11 @@ const AdminSubscriptionManagement = () => {
         title={`Manage Plan Features — ${currentSelectedPlan?.display_name || selectedPlanKey}`}
         size="xl"
         footer={
-          <div className="flex items-center justify-between w-full">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between w-full">
             <div className="text-xs text-[var(--color-text-secondary)] font-medium">
               {selectedFeatures.length} of {featureCatalog.length} features selected
             </div>
-            <div className="flex gap-3">
+            <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3">
               <Button variant="secondary" onClick={() => setSelectedPlanKey(null)}>
                 Cancel
               </Button>
@@ -577,7 +577,7 @@ const AdminSubscriptionManagement = () => {
                   </span>
                 </div>
               </div>
-              <div className="flex items-center gap-4 text-sm text-gray-700">
+              <div className="flex flex-wrap items-center gap-4 text-sm text-gray-700">
                 <div>
                   <span className="text-xs text-gray-500 block">Status</span>
                   <span className="font-semibold text-emerald-700">{currentSelectedPlan.status}</span>
@@ -694,15 +694,15 @@ const OwnerSubscriptionManagement = () => {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-8 p-4 md:p-8">
+    <div className="mx-auto max-w-5xl space-y-6 sm:space-y-8 p-3.5 sm:p-5 md:p-8">
       <div>
-        <h1 className="text-3xl font-bold text-[var(--color-text-primary)]">Subscription Management</h1>
-        <p className="mt-1 text-[var(--color-text-secondary)]">
+        <h1 className="text-2xl sm:text-3xl font-bold text-[var(--color-text-primary)]">Subscription Management</h1>
+        <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
           View your current plan and billing history. Contact your administrator to renew.
         </p>
       </div>
 
-      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
         <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
           <Shield className="h-5 w-5 text-[var(--color-brand-gold)]" />
           Current Subscription
@@ -733,7 +733,7 @@ const OwnerSubscriptionManagement = () => {
         </div>
       </section>
 
-      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
         <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
           <CreditCard className="h-5 w-5 text-[var(--color-brand-gold)]" />
           Available Plans
@@ -757,7 +757,7 @@ const OwnerSubscriptionManagement = () => {
         </div>
       </section>
 
-      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-6 shadow-soft">
+      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-soft">
         <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
           <Calendar className="h-5 w-5 text-[var(--color-brand-gold)]" />
           Billing History
@@ -781,7 +781,7 @@ const OwnerSubscriptionManagement = () => {
         )}
       </section>
 
-      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-6">
+      <section className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] p-4 sm:p-6">
         <h2 className="mb-2 flex items-center gap-2 font-semibold">
           <Mail className="h-4 w-4 text-[var(--color-brand-gold)]" />
           Contact Support

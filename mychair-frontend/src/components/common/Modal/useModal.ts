@@ -83,7 +83,7 @@ export function useModal({
 
   const getModalCloseButtonProps = () => ({
     className: cn(
-      'absolute right-5 top-5 cursor-pointer p-1 text-gray-600',
+      'absolute right-3.5 top-3.5 sm:right-5 sm:top-5 cursor-pointer p-1 text-gray-600',
       fromNullable(classNames)
         .map((closeButton) => closeButton.closeButton)
         .getOrElseValue('')

@@ -23,7 +23,7 @@ const Settings: React.FC = () => {
     resolveAuthorizedWhatsAppSalonId(user, selectedSalonId, orgId) || undefined;
 
   return (
-    <div className="min-h-screen space-y-6 bg-[var(--color-surface-bg)] p-4 text-[var(--color-text-primary)] sm:p-6">
+    <div className="min-h-screen space-y-6 bg-[var(--color-surface-bg)] p-3.5 text-[var(--color-text-primary)] sm:p-6">
       <div>
         <h1 className="text-2xl font-semibold text-[var(--color-text-primary)]">Settings</h1>
         <p className="mt-1 text-sm text-[var(--color-text-secondary)]">

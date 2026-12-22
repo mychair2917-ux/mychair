@@ -369,8 +369,8 @@ export const AppointmentQuickEntry: React.FC<AppointmentQuickEntryProps> = ({
   };
 
   return (
-    <div className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-5 shadow-soft">
-      <div className="mb-5 flex items-center justify-between">
+    <div className="rounded-[1.5rem] border border-[var(--color-border-soft)] bg-white p-4 sm:p-5 shadow-soft">
+      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--color-brand-gold)]/10 text-[var(--color-brand-gold-dark)]">
             <Plus className="h-5 w-5" />
@@ -417,7 +417,7 @@ export const AppointmentQuickEntry: React.FC<AppointmentQuickEntryProps> = ({
               required
             />
             <div>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5 sm:flex-nowrap">
                 <Input
                   placeholder="Phone / Mobile *"
                   value={clientForm.phone}
@@ -451,7 +451,7 @@ export const AppointmentQuickEntry: React.FC<AppointmentQuickEntryProps> = ({
               value={clientForm.email}
               onChange={(event) => setClientForm({ ...clientForm, email: event.target.value })}
             />
-            <div className="flex items-end gap-3 md:col-span-2">
+            <div className="flex flex-wrap items-end gap-3 md:col-span-2">
               <div className="min-w-0 flex-1">
                 <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">Gender *</label>
                 <Select

@@ -873,7 +873,7 @@ export const TipsManagementSection: React.FC<TipsManagementSectionProps> = ({
         >
           <form
             onSubmit={handleRecordPayout}
-            className="w-full max-w-md rounded-3xl border border-[var(--color-border-soft)] bg-white p-6 shadow-2xl space-y-4"
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-[var(--color-border-soft)] bg-white p-4 sm:p-6 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] pb-3">
               <div>
@@ -915,7 +915,7 @@ export const TipsManagementSection: React.FC<TipsManagementSectionProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-gray-600">
                   Payment Date

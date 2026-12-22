@@ -78,7 +78,7 @@ const summaryConfig = [
 const AttendanceSummaryCards: React.FC<AttendanceSummaryCardsProps> = ({ summary, loading }) => {
   if (loading) {
     return (
-      <div className="grid gap-3.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-6">
         {Array.from({ length: 6 }).map((_, index) => (
           <div
             key={index}
@@ -96,14 +96,14 @@ const AttendanceSummaryCards: React.FC<AttendanceSummaryCardsProps> = ({ summary
   return (
     <div className="space-y-4">
       {/* 6 Metric cards */}
-      <div className="grid gap-3.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-6">
         {summaryConfig.map((card) => {
           const Icon = card.icon;
           const value = summary?.[card.key] ?? 0;
           return (
             <div
               key={card.key}
-              className={`group relative overflow-hidden rounded-3xl border ${card.borderColor} ${card.bgTone} p-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft`}
+              className={`group relative min-w-0 overflow-hidden rounded-3xl border ${card.borderColor} ${card.bgTone} p-3 sm:p-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft`}
             >
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-secondary)]">
@@ -131,8 +131,8 @@ const AttendanceSummaryCards: React.FC<AttendanceSummaryCardsProps> = ({ summary
       {/* Aggregate Theme Cards */}
       <div className="grid gap-3.5 sm:grid-cols-2">
         <CommonCard className="!shadow-soft">
-          <div className="flex items-center justify-between p-1">
-            <div className="flex items-center gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-1">
+            <div className="flex min-w-0 items-center gap-3.5">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--color-surface-muted)] text-[var(--color-brand-gold-dark)] border border-[var(--color-border-soft)]">
                 <CalendarCheck className="h-5 w-5" />
               </div>
@@ -148,8 +148,8 @@ const AttendanceSummaryCards: React.FC<AttendanceSummaryCardsProps> = ({ summary
         </CommonCard>
 
         <CommonCard className="!shadow-soft">
-          <div className="flex items-center justify-between p-1">
-            <div className="flex items-center gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-1">
+            <div className="flex min-w-0 items-center gap-3.5">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--color-surface-muted)] text-[var(--color-brand-gold-dark)] border border-[var(--color-border-soft)]">
                 <Users className="h-5 w-5" />
               </div>

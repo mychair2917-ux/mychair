@@ -131,7 +131,7 @@ const Employees: React.FC = () => {
   };
 
   return (
-    <div className="p-6 md:p-8">
+    <div className="p-3.5 sm:p-6 md:p-8">
       <div className="mb-8">
         <h1 className="text-2xl font-bold text-[var(--color-text-primary)] md:text-3xl">
           Employees

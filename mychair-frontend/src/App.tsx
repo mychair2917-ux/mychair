@@ -26,7 +26,7 @@ function AuthenticatedShell() {
       <div
         className={cn(
           'flex min-h-dvh min-w-0 flex-col transition-[padding] duration-300 ease-in-out',
-          isSidebarOpen && isDesktop ? 'pl-72' : 'pl-[4.5rem]'
+          isDesktop ? (isSidebarOpen ? 'pl-72' : 'pl-[4.5rem]') : 'pl-0'
         )}
       >
         <Header />

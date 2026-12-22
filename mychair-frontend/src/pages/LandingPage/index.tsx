@@ -31,7 +31,7 @@ const LandingPage: React.FC = () => {
   };
 
   return (
-    <div className="w-full min-h-screen bg-white text-slate-900 font-sans selection:bg-sky-500 selection:text-white antialiased">
+    <div className="w-full min-h-screen overflow-x-hidden bg-white text-slate-900 font-sans selection:bg-sky-500 selection:text-white antialiased">
       {/* Fixed Sticky Header */}
       <LandingNavbar onContactClick={handleContactClick} />
 

@@ -107,7 +107,7 @@ const MarkAttendanceCard: React.FC<MarkAttendanceCardProps> = ({ employee }) => 
     >
       <div className="space-y-6 p-1 sm:p-2">
         {/* Status Info Banner matching app theme */}
-        <div className="grid gap-4 rounded-3xl border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] p-5 sm:grid-cols-3">
+        <div className="grid gap-4 rounded-3xl border border-[var(--color-border-soft)] bg-[var(--color-surface-muted)] p-3.5 sm:p-5 sm:grid-cols-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white text-[var(--color-brand-gold-dark)] border border-[var(--color-border-soft)] shadow-xs">
               <Calendar className="h-5 w-5" />
@@ -202,7 +202,7 @@ const MarkAttendanceCard: React.FC<MarkAttendanceCardProps> = ({ employee }) => 
         )}
 
         {/* Punch Time Details */}
-        <div className="grid gap-4 rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-4 rounded-3xl border border-[var(--color-border-soft)] bg-white p-3.5 sm:p-5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200/60">
               <LogIn className="h-4.5 w-4.5" />
