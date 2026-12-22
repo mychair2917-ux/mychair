@@ -1,13 +1,10 @@
-import base64
-import binascii
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from fastapi import UploadFile
 
 from app.auth.rbac_config import ROLE_SALON_ADMIN, ROLE_SALON_OWNER, ROLE_SUPER_ADMIN, normalize_role
-from app.core.config import settings
 from app.core.exceptions import PermissionDeniedException
 from app.core.security import get_password_hash, verify_password
 from app.models.salon import Salon
@@ -15,6 +12,7 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.schemas.profile import ChangePasswordRequest, ProfileResponse, ProfileUpdateRequest
+from app.services.avatar_storage import AvatarStorageService
 from app.services.permission_service import PermissionService
 from app.utils.image_type import detect_image_type
 from app.utils.url import normalize_public_url
@@ -39,7 +37,7 @@ class ProfileService:
         self.avatar_dir = (
             Path(__file__).resolve().parents[2] / "uploads" / "avatars"
         )
-        self.avatar_dir.mkdir(parents=True, exist_ok=True)
+        self.storage = AvatarStorageService(legacy_dir=self.avatar_dir)
 
     @staticmethod
     def _full_name(user: User) -> str:
@@ -183,21 +181,27 @@ class ProfileService:
         if raw_ct and raw_ct not in ALLOWED_MIME_TYPES:
             raise PermissionDeniedException(detail="Only PNG, JPEG, and WEBP images are allowed")
         content = await file.read()
-        stored_path = self._write_avatar_bytes(current_user, content)
-        self._delete_avatar_file(current_user.avatar)
+        previous_avatar = current_user.avatar
+        stored_path = await self._store_avatar_bytes(current_user, content)
         current_user.avatar = stored_path
         current_user.updated_by = str(current_user.id)
         await current_user.save()
+        if previous_avatar and previous_avatar != stored_path:
+            await self.storage.delete_avatar(previous_avatar)
         return await self.to_profile_response(current_user)
 
     async def remove_avatar(self, current_user: User) -> ProfileResponse:
-        self._delete_avatar_file(current_user.avatar)
+        previous_avatar = current_user.avatar
         current_user.avatar = None
         current_user.updated_by = str(current_user.id)
         await current_user.save()
+        await self.storage.delete_avatar(previous_avatar)
         return await self.to_profile_response(current_user)
 
-    def _write_avatar_bytes(self, current_user: User, content: bytes) -> str:
+    async def read_avatar_file(self, file_name: str) -> Optional[Tuple[bytes, str]]:
+        return await self.storage.read_avatar(file_name)
+
+    async def _store_avatar_bytes(self, current_user: User, content: bytes) -> str:
         if not content:
             raise PermissionDeniedException(detail="Avatar image is required")
         if len(content) > MAX_AVATAR_SIZE_BYTES:
@@ -206,23 +210,7 @@ class ProfileService:
         if image_type not in ALLOWED_IMAGE_TYPES:
             raise PermissionDeniedException(detail="Unsupported image format. Allowed formats: PNG, JPEG, WEBP")
         extension = "jpg" if image_type == "jpeg" else image_type
+        mime_type = f"image/{image_type}"
         file_name = f"{current_user.id}-{uuid.uuid4().hex}.{extension}"
-        file_path = self.avatar_dir / file_name
-        with open(file_path, "wb") as output:
-            output.write(content)
-        public_base = f"{settings.BACKEND_PUBLIC_URL.rstrip('/')}{settings.API_V1_STR.rstrip('/')}"
-        return f"{public_base}/profile/avatar-files/{file_name}"
-
-    def _delete_avatar_file(self, avatar_path: Optional[str]) -> None:
-        if not avatar_path:
-            return
-        file_name = avatar_path.rsplit("/", 1)[-1]
-        if not file_name:
-            return
-        file_path = self.avatar_dir / file_name
-        try:
-            if file_path.exists():
-                file_path.unlink()
-        except OSError:
-            pass
+        return await self.storage.save_avatar(file_name, content, mime_type)
 

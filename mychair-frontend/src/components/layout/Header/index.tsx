@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import NotificationDrawer from '../../notifications/NotificationDrawer';
 import { showSalonBranchSelector } from '../../../config/rbac';
-import { CommonDropdown } from '../../common';
+import { CommonDropdown, UserAvatar } from '../../common';
 import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { getUserDisplayName, setSelectedSalonId } from '../../../redux/slices/auth/authSlice';
 import { baseApi } from '../../../redux/slices/api/baseApi';
@@ -186,18 +186,14 @@ const Header: React.FC = () => {
               </div>
             )}
             <div className="h-10 w-10 rounded-full bg-gradient-to-tr from-[var(--color-brand-gold-dark)] to-[var(--color-brand-gold-light)] p-[2px] shadow-sm">
-              <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white bg-white">
-                {user?.avatar ? (
-                  <img
-                    src={resolveMediaUrl(user.avatar)}
-                    alt={displayName || 'User avatar'}
-                    className="h-full w-full rounded-full object-cover"
-                  />
-                ) : (
-                  <span className="text-sm font-bold text-[var(--color-brand-gold-dark)]">
-                    {(displayName[0] || '?').toUpperCase()}
-                  </span>
-                )}
+              <div className="flex h-full w-full items-center justify-center rounded-full border-2 border-white bg-white overflow-hidden">
+                <UserAvatar
+                  src={user?.avatar ? resolveMediaUrl(user.avatar) : null}
+                  alt={displayName || 'User avatar'}
+                  imgClassName="h-full w-full rounded-full object-cover"
+                  fallbackClassName="flex h-full w-full items-center justify-center text-sm font-bold text-[var(--color-brand-gold-dark)]"
+                  fallback={(displayName[0] || '?').toUpperCase()}
+                />
               </div>
             </div>
             <ChevronDown

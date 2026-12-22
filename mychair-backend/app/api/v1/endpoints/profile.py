@@ -1,7 +1,4 @@
-from pathlib import Path
-
-from fastapi import APIRouter, Body, Depends, File, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Body, Depends, File, Request, Response, UploadFile
 
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.feature_lock import FEATURE_LOCK_TOKEN_HEADER
@@ -88,18 +85,15 @@ async def remove_avatar(
 
 @router.get("/avatar-files/{file_name}")
 async def get_avatar_file(file_name: str):
-    avatar_dir = profile_service.avatar_dir
-    file_path = avatar_dir / file_name
-    if not file_path.exists() or not file_path.is_file():
+    result = await profile_service.read_avatar_file(file_name)
+    if result is None:
         raise ResourceNotFoundException(detail="Avatar file not found")
-    suffix = file_path.suffix.lower()
-    if suffix == ".png":
-        media_type = "image/png"
-    elif suffix == ".webp":
-        media_type = "image/webp"
-    else:
-        media_type = "image/jpeg"
-    return FileResponse(Path(file_path), media_type=media_type)
+    content, media_type = result
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 @router.get("/feature-lock")

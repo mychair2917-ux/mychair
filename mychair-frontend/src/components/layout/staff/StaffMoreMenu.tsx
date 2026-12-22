@@ -2,6 +2,7 @@ import React from 'react';
 import { Download, LogOut, X } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 
+import { UserAvatar } from '../../common';
 import { useAuthActions } from '../../../hooks/useAuthActions';
 import { usePWAInstall } from '../../../hooks/usePWAInstall';
 import { useAppSelector } from '../../../redux/hooks';
@@ -49,13 +50,13 @@ export const StaffMoreMenu: React.FC<StaffMoreMenuProps> = ({ isOpen, onClose, i
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] pb-4">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] overflow-hidden">
-              {avatarUrl ? (
-                <img src={avatarUrl} alt={displayName} className="h-full w-full object-cover" />
-              ) : (
-                <span className="text-sm font-bold text-[var(--color-brand-gold-dark)]">
-                  {displayName ? displayName.charAt(0).toUpperCase() : 'S'}
-                </span>
-              )}
+              <UserAvatar
+                src={avatarUrl}
+                alt={displayName}
+                imgClassName="h-full w-full object-cover"
+                fallbackClassName="flex h-full w-full items-center justify-center text-sm font-bold text-[var(--color-brand-gold-dark)]"
+                fallback={displayName ? displayName.charAt(0).toUpperCase() : 'S'}
+              />
             </div>
             <div>
               <p className="font-bold text-sm text-[var(--color-text-primary)]">{displayName}</p>

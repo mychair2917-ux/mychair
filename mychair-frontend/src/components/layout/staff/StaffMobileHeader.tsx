@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Bell, User } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 
+import { UserAvatar } from '../../common';
 import NotificationDrawer from '../../notifications/NotificationDrawer';
 import { useAppSelector } from '../../../redux/hooks';
 import { getUserDisplayName } from '../../../redux/slices/auth/authSlice';
@@ -85,13 +86,13 @@ export const StaffMobileHeader: React.FC = () => {
             aria-label="View Profile"
             className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] overflow-hidden shadow-2xs transition hover:ring-2 hover:ring-[var(--color-brand-gold)]"
           >
-            {avatarUrl ? (
-              <img src={avatarUrl} alt={displayName} className="h-full w-full object-cover" />
-            ) : (
-              <span className="text-xs font-bold text-[var(--color-brand-gold-dark)]">
-                {displayName ? displayName.charAt(0).toUpperCase() : <User className="h-4 w-4" />}
-              </span>
-            )}
+            <UserAvatar
+              src={avatarUrl}
+              alt={displayName}
+              imgClassName="h-full w-full object-cover"
+              fallbackClassName="flex h-full w-full items-center justify-center text-xs font-bold text-[var(--color-brand-gold-dark)]"
+              fallback={displayName ? displayName.charAt(0).toUpperCase() : <User className="h-4 w-4" />}
+            />
           </Link>
         </div>
       </header>

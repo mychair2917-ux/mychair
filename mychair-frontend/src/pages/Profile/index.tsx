@@ -12,7 +12,7 @@ import {
 
 import { useAuthActions } from '../../hooks/useAuthActions';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
-import { Button, CommonCard, EmptyState, FormField, Input, PageLoader, PasswordInput, Select } from '../../components/common';
+import { Button, CommonCard, EmptyState, FormField, Input, PageLoader, PasswordInput, Select, UserAvatar } from '../../components/common';
 import FeatureSecuritySection from '../../components/featureLock/FeatureSecuritySection';
 import { showToast } from '../../components/common/Toast/toastService';
 import { useAppSelector } from '../../redux/hooks';
@@ -128,6 +128,13 @@ const Profile: React.FC = () => {
       setAvatarPreview(null);
     }
   }, [profile]);
+
+  useEffect(() => {
+    if (!avatarPreview || !avatarPreview.startsWith('blob:')) return;
+    return () => {
+      URL.revokeObjectURL(avatarPreview);
+    };
+  }, [avatarPreview]);
 
   const displayAvatar = avatarPreview || resolveMediaUrl(profile?.avatar) || resolveMediaUrl(authUser?.avatar) || null;
   const displayName = formatPersonName(
@@ -366,16 +373,14 @@ const Profile: React.FC = () => {
                 <div className="flex h-full w-full items-center justify-center rounded-full bg-[var(--color-surface-bg)] text-[var(--color-brand-gold-dark)]">
                   <span className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--color-brand-gold-dark)] border-t-transparent" />
                 </div>
-              ) : displayAvatar ? (
-                <img
+              ) : (
+                <UserAvatar
                   src={displayAvatar}
                   alt={displayName}
-                  className="h-full w-full rounded-full object-cover"
+                  imgClassName="h-full w-full rounded-full object-cover"
+                  fallbackClassName="flex h-full w-full items-center justify-center rounded-full bg-[var(--color-border-soft)] text-2xl font-bold uppercase text-[var(--color-text-secondary)]"
+                  fallback={(displayName[0] || 'U').toUpperCase()}
                 />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center rounded-full bg-[var(--color-border-soft)] text-2xl font-bold uppercase text-[var(--color-text-secondary)]">
-                  {(displayName[0] || 'U').toUpperCase()}
-                </div>
               )}
             </div>
 

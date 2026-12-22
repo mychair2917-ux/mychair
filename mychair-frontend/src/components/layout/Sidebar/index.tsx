@@ -7,6 +7,7 @@ import {
   isSidebarItemLocked,
 } from '../../../config/featureLock';
 import { canApproveLeave, getSidebarNavItems, isSuperAdmin } from '../../../config/rbac';
+import { UserAvatar } from '../../common';
 import { useFeatureLockAccess } from '../../featureLock/FeatureLockGuard';
 import { resolveMediaUrl } from '../../../utils/media';
 import { useAuthActions } from '../../../hooks/useAuthActions';
@@ -453,17 +454,13 @@ const Sidebar: React.FC = () => {
             title={displayName || 'User'}
           >
             <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[rgba(255,255,255,0.16)] bg-[rgba(255,255,255,0.08)]">
-              {user?.avatar ? (
-                <img
-                  src={resolveMediaUrl(user.avatar)}
-                  alt={displayName || 'User avatar'}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-sm font-semibold text-white">
-                  {(displayName[0] || 'U').toUpperCase()}
-                </div>
-              )}
+              <UserAvatar
+                src={user?.avatar ? resolveMediaUrl(user.avatar) : null}
+                alt={displayName || 'User avatar'}
+                imgClassName="h-full w-full object-cover"
+                fallbackClassName="flex h-full w-full items-center justify-center text-sm font-semibold text-white"
+                fallback={(displayName[0] || 'U').toUpperCase()}
+              />
             </div>
             {isSidebarOpen && (
               <div className="ml-3 min-w-0 flex-1">

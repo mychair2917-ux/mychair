@@ -23,3 +23,25 @@ def test_normalize_public_url_relative():
     
     assert normalize_public_url(relative_path_with_slash) == expected
     assert normalize_public_url(relative_path_without_slash) == expected
+
+
+def test_normalize_public_url_rewrites_legacy_localhost_urls(monkeypatch):
+    monkeypatch.setattr(settings, "BACKEND_PUBLIC_URL", "https://api.mychair.co.in")
+    assert (
+        normalize_public_url("http://localhost:8000/api/v1/profile/avatar-files/abc.png")
+        == "https://api.mychair.co.in/api/v1/profile/avatar-files/abc.png"
+    )
+    assert (
+        normalize_public_url("http://127.0.0.1:8000/api/v1/profile/avatar-files/abc.png")
+        == "https://api.mychair.co.in/api/v1/profile/avatar-files/abc.png"
+    )
+
+    monkeypatch.setattr(settings, "BACKEND_PUBLIC_URL", "")
+    assert (
+        normalize_public_url("http://localhost:8000/api/v1/profile/avatar-files/abc.png")
+        == "/api/v1/profile/avatar-files/abc.png"
+    )
+    assert (
+        normalize_public_url("/api/v1/profile/avatar-files/abc.png")
+        == "/api/v1/profile/avatar-files/abc.png"
+    )

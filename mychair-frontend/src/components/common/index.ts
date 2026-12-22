@@ -19,6 +19,7 @@ export { default as MonthSelector, MONTH_NAMES } from './MonthSelector';
 export { ToastContainer, toast, showToast } from './Toast/exports';
 export type { ToastOptions, ToastType } from './Toast/exports';
 export { default as Typography } from './Typography';
+export { default as UserAvatar } from './UserAvatar';
 export { default as Button, CommonButton } from './Button';
 export { default as FormField } from './FormField';
 export { default as CommonCard } from './Card';

@@ -63,6 +63,7 @@ export const profileApi = baseApi.injectEndpoints({
       async onQueryStarted(_, { dispatch, queryFulfilled }) {
         const { data } = await queryFulfilled;
         if (data?.data) {
+          dispatch(profileApi.util.upsertQueryData('getProfile', undefined, data));
           dispatch(updateAuthUser(mapProfileToAuthUser(data.data)));
         }
       },
@@ -88,6 +89,7 @@ export const profileApi = baseApi.injectEndpoints({
       async onQueryStarted(_, { dispatch, queryFulfilled }) {
         const { data } = await queryFulfilled;
         if (data?.data) {
+          dispatch(profileApi.util.upsertQueryData('getProfile', undefined, data));
           dispatch(updateAuthUser(mapProfileToAuthUser(data.data)));
         }
       },
@@ -102,6 +104,7 @@ export const profileApi = baseApi.injectEndpoints({
       async onQueryStarted(_, { dispatch, queryFulfilled }) {
         const { data } = await queryFulfilled;
         if (data?.data) {
+          dispatch(profileApi.util.upsertQueryData('getProfile', undefined, data));
           dispatch(updateAuthUser(mapProfileToAuthUser(data.data)));
         }
       },

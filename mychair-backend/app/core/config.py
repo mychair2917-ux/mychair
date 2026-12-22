@@ -95,6 +95,17 @@ class Settings(BaseSettings):
     BACKEND_PUBLIC_URL: str = Field(default="")
     PUBLIC_ASSET_DIR: str = Field(default="public")
 
+    # Persistent shared object storage for uploaded avatars ("auto", "s3", or "gridfs")
+    AVATAR_STORAGE_PROVIDER: str = Field(default="auto")
+    AVATAR_GRIDFS_BUCKET: str = Field(default="avatars")
+    S3_ENDPOINT_URL: str = Field(default="")
+    S3_BUCKET: str = Field(default="")
+    S3_REGION: str = Field(default="auto")
+    S3_ACCESS_KEY_ID: str = Field(default="")
+    S3_SECRET_ACCESS_KEY: str = Field(default="")
+    S3_KEY_PREFIX: str = Field(default="avatars")
+    S3_PUBLIC_BASE_URL: str = Field(default="")
+
     # WhatsApp Cloud API & Meta Embedded Signup
     WHATSAPP_API_VERSION: str = Field(default="v20.0")
     WHATSAPP_PHONE_NUMBER_ID: str = Field(default="")
@@ -325,6 +336,16 @@ class Settings(BaseSettings):
 
         if not self.META_OAUTH_REDIRECT_URI or not self.META_OAUTH_REDIRECT_URI.strip():
             self.META_OAUTH_REDIRECT_URI = "https://mychair.co.in/admin/settings"
+
+        normalized_storage = (self.AVATAR_STORAGE_PROVIDER or "auto").strip().lower()
+        if normalized_storage not in {"auto", "s3", "gridfs"}:
+            raise ValueError("AVATAR_STORAGE_PROVIDER must be one of: auto, s3, gridfs")
+        self.AVATAR_STORAGE_PROVIDER = normalized_storage
+        if normalized_storage == "s3":
+            if not (self.S3_BUCKET and self.S3_ACCESS_KEY_ID and self.S3_SECRET_ACCESS_KEY):
+                raise ValueError(
+                    "S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY are required when AVATAR_STORAGE_PROVIDER=s3"
+                )
 
         if is_production:
             if self.SECRET_KEY == _DEFAULT_SECRET:

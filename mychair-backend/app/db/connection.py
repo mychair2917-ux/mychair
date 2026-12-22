@@ -154,6 +154,13 @@ def is_db_initialized() -> bool:
     return _db_initialized
 
 
+def get_database():
+    """Returns the active Motor AsyncIOMotorDatabase instance."""
+    if not _db_initialized or _mongo_client is None:
+        raise RuntimeError("MongoDB database is not initialized")
+    return _mongo_client[settings.MONGODB_DB_NAME]
+
+
 async def ping_db() -> bool:
     """Lightweight liveness probe against the active MongoDB pool."""
     if not _db_initialized or _mongo_client is None:
