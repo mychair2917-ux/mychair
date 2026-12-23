@@ -764,3 +764,47 @@ class TestFeatureLockEndToEndScenarios:
             "/api/v1/dashboard",
             headers={FEATURE_LOCK_TOKEN_HEADER: token},
         ).status_code == 403
+
+    def test_stalled_redis_times_out_cleanly_and_preserves_db_lockout(
+        self, api_client, monkeypatch
+    ):
+        import asyncio
+        from datetime import timedelta
+        from app.utils.timezone import now_utc
+
+        client, store = api_client
+        owner = make_fake_user(user_id="owner-redis-stall", role=ROLE_SALON_OWNER)
+        _set_active_user(owner)
+
+        store["owner-redis-stall"] = FakeFeatureLockConfig(
+            user_id="owner-redis-stall",
+            tenant_id="salon-1",
+            role=ROLE_SALON_OWNER,
+            pin_hash=hash_pin("1234"),
+            is_enabled=True,
+            locked_features=["dashboard"],
+            locked_until=now_utc() + timedelta(minutes=3),
+        )
+
+        class HangingRedis:
+            async def ttl(self, _key: str) -> int:
+                await asyncio.sleep(5)
+                return 0
+
+            async def get(self, _key: str):
+                await asyncio.sleep(5)
+                return None
+
+        monkeypatch.setattr(fl_module, "REDIS_OP_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(
+            fl_module,
+            "redis_client",
+            SimpleNamespace(is_initialized=True, redis=HangingRedis()),
+        )
+
+        res = client.get("/api/v1/profile/feature-lock")
+        assert res.status_code == 200
+        payload = res.json()["data"]
+        assert payload["is_enabled"] is True
+        assert payload["lockout_remaining_seconds"] > 0
+

@@ -1,8 +1,10 @@
 import { HTTP_METHODS } from '../../../constants';
 import { collectTagsForFeatures } from '../../../config/featureLock';
+import type { RootState } from '../../store';
 import { API_PATHS } from '../api/apiPaths';
 import { baseApi } from '../api/baseApi';
 import { ApiResponse } from '../api/Types';
+import { executeFeatureLockStatusQuery } from './featureLockQuery';
 import {
   clearAllFeatureGrants,
   grantFeatureUnlock,
@@ -21,20 +23,24 @@ import {
 export const featureLockApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
     getFeatureLockStatus: builder.query<FeatureLockStatusResponse, void>({
-      query: () => ({
-        url: API_PATHS.PROFILE.FEATURE_LOCK,
-        method: HTTP_METHODS.GET,
-      }),
+      keepUnusedDataFor: 0,
       providesTags: ['FeatureLock'],
-      async onQueryStarted(_, { dispatch, queryFulfilled }) {
-        try {
-          const { data } = await queryFulfilled;
-          if (data?.data) {
-            dispatch(setFeatureLockStatus(data.data));
-          }
-        } catch {
-          // Keep existing state if fetch fails
-        }
+      async queryFn(_arg, api, _extraOptions, baseQuery) {
+        const state = api.getState() as RootState;
+        return executeFeatureLockStatusQuery({
+          url: API_PATHS.PROFILE.FEATURE_LOCK,
+          hasToken: Boolean(state.auth?.token),
+          signal: api.signal,
+          baseQuery,
+          onStatusSuccess: (statusData) => {
+            api.dispatch(setFeatureLockStatus(statusData));
+          },
+          onDiagnosticLog: (event) => {
+            if (import.meta.env.DEV) {
+              console.info('[featureLock]', event);
+            }
+          },
+        });
       },
     }),
     setFeatureLockPin: builder.mutation<FeatureLockStatusResponse, SetFeatureLockPinRequest>({

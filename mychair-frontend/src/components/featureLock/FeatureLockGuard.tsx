@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Lock, RefreshCw } from 'lucide-react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router';
 
 import {
@@ -21,22 +21,12 @@ import {
   FeatureUnlockGrant,
   revokeFeatureGrant,
 } from '../../redux/slices/featureLock/featureLockSlice';
-import { Button, PageLoader } from '../common';
+import { cn } from '../../utils/cn';
+import { Button, Modal, ModalBody, ModalFooter, PageLoader } from '../common';
+import { deriveFeatureLockAccessState, hasValidFeatureGrant } from './featureLockAccess';
 import PinVerificationModal from './PinVerificationModal';
 
-export function hasValidFeatureGrant(
-  activeGrants: Record<string, FeatureUnlockGrant>,
-  featureKey: string | null | undefined,
-  now = Date.now()
-): boolean {
-  if (!featureKey) return false;
-  return Object.values(activeGrants).some(
-    (grant) =>
-      Boolean(grant?.token) &&
-      grant.expiresAt > now &&
-      (grant.featureKey === featureKey || grant.allowedFeatures.includes(featureKey))
-  );
-}
+export { hasValidFeatureGrant };
 
 export function useFeatureLockAccess(featureKey: string | null | undefined) {
   const { token, user } = useAppSelector((state) => state.auth);
@@ -46,31 +36,217 @@ export function useFeatureLockAccess(featureKey: string | null | undefined) {
 
   const isEligible = Boolean(token) && isFeatureLockEligibleRole(user?.role);
 
-  const { isError, refetch } = useGetFeatureLockStatusQuery(undefined, {
+  const { isError, isFetching, refetch } = useGetFeatureLockStatusQuery(undefined, {
     skip: !isEligible,
+    refetchOnReconnect: true,
   });
+
+  const [hasPreviousError, setHasPreviousError] = useState(false);
+
+  useEffect(() => {
+    if (!isEligible || !featureKey || loaded) {
+      setHasPreviousError(false);
+    } else if (isError) {
+      setHasPreviousError(true);
+    }
+  }, [isEligible, featureKey, loaded, isError]);
 
   const isLockedFeature =
     isEligible && isFeatureEffectivelyLocked(featureKey, isEnabled, lockedFeatures);
-  const hasGrant = Boolean(featureKey && hasValidFeatureGrant(activeGrants, featureKey));
-  const isCheckingStatus = isEligible && Boolean(featureKey) && !loaded && !isError;
-  const isBlockedByError = isEligible && Boolean(featureKey) && !loaded && isError;
-  const needsPin = isEligible && loaded && isLockedFeature && !hasGrant;
-  const canRender =
-    !isEligible || !featureKey ? true : loaded && (!isLockedFeature || hasGrant);
 
-  return {
+  const access = deriveFeatureLockAccessState({
     isEligible,
+    featureKey,
     loaded,
     isLockedFeature,
-    hasGrant,
-    isCheckingStatus,
-    isBlockedByError,
-    needsPin,
-    canRender,
+    activeGrants,
+    isError,
+    isFetching,
+    hasPreviousError,
+  });
+
+  return {
+    ...access,
     refetchStatus: refetch,
   };
 }
+
+interface SecurityStatusErrorContentProps {
+  titleId?: string;
+  featureLabel?: string;
+  compact?: boolean;
+}
+
+const SecurityStatusErrorContent: React.FC<SecurityStatusErrorContentProps> = ({
+  titleId,
+  featureLabel,
+  compact = false,
+}) => (
+  <div
+    className={cn(
+      'min-w-0',
+      compact ? 'flex items-start gap-3 sm:items-center' : 'flex flex-col items-center text-center'
+    )}
+  >
+    <div
+      className={cn(
+        'flex shrink-0 items-center justify-center rounded-2xl border border-amber-500/25 bg-amber-50 text-amber-600 shadow-sm [[data-theme=dark]_&]:border-amber-400/30 [[data-theme=dark]_&]:bg-amber-950/50 [[data-theme=dark]_&]:text-amber-300',
+        compact ? 'h-11 w-11' : 'mb-4 h-14 w-14'
+      )}
+    >
+      <ShieldAlert className={compact ? 'h-5 w-5' : 'h-6 w-6'} aria-hidden="true" />
+    </div>
+    <div className={cn('min-w-0', compact ? 'text-left' : 'text-center')}>
+      <h2
+        id={titleId}
+        className={cn(
+          'font-bold text-[var(--color-text-primary)] break-words [[data-theme=dark]_&]:text-[#f8f7f3]',
+          compact ? 'text-base' : 'text-lg sm:text-xl'
+        )}
+      >
+        Unable to Verify Security Status
+      </h2>
+      <p className="mt-2 text-sm leading-relaxed text-[var(--color-text-secondary)] break-words [[data-theme=dark]_&]:text-[#cbc6bb]">
+        We could not verify whether this feature requires PIN protection. Please retry before
+        continuing.
+      </p>
+      {featureLabel && !compact && (
+        <span className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-[var(--color-surface-bg)] px-3 py-1 text-xs font-semibold text-[var(--color-text-primary)] [[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#252522] [[data-theme=dark]_&]:text-[#f8f7f3]">
+          <Lock
+            className="h-3 w-3 shrink-0 text-[var(--color-brand-gold-dark)] [[data-theme=dark]_&]:text-[var(--color-brand-gold-light)]"
+            aria-hidden="true"
+          />
+          <span className="truncate">{featureLabel}</span>
+        </span>
+      )}
+    </div>
+  </div>
+);
+
+interface SecurityStatusErrorCardProps {
+  featureLabel?: string;
+  compact?: boolean;
+  isRetrying: boolean;
+  onRetry: () => void;
+  onOpenPopup?: () => void;
+}
+
+const SecurityStatusErrorCard: React.FC<SecurityStatusErrorCardProps> = ({
+  featureLabel,
+  compact = false,
+  isRetrying,
+  onRetry,
+  onOpenPopup,
+}) => (
+  <div
+    role="alert"
+    aria-live="polite"
+    className={cn(
+      'w-full min-w-0',
+      compact
+        ? 'flex flex-col gap-4 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-card)] p-4 shadow-card sm:flex-row sm:items-center sm:justify-between sm:p-5 [[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#1c1c1a]'
+        : 'mx-auto flex w-full max-w-md flex-col items-center rounded-3xl border border-[var(--color-border-soft)] bg-[var(--color-surface-card)] p-5 text-center shadow-card sm:p-8 [[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#1c1c1a]'
+    )}
+  >
+    <SecurityStatusErrorContent featureLabel={featureLabel} compact={compact} />
+
+    <div
+      className={cn(
+        'flex w-full shrink-0 flex-col-reverse gap-2.5 sm:w-auto sm:flex-row sm:items-center',
+        !compact && 'mt-5 sm:justify-center'
+      )}
+    >
+      {onOpenPopup && !compact && (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={onOpenPopup}
+          disabled={isRetrying}
+          className="w-full sm:w-auto [[data-theme=dark]_&]:border-white/15 [[data-theme=dark]_&]:bg-[#272724] [[data-theme=dark]_&]:text-[#f8f7f3] [[data-theme=dark]_&]:hover:bg-[#32322e]"
+        >
+          View Details
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="primary"
+        size={compact ? 'sm' : 'md'}
+        isLoading={isRetrying}
+        loadingText="Retrying..."
+        disabled={isRetrying}
+        onClick={onRetry}
+        leftIcon={<RefreshCw className="h-4 w-4" />}
+        className="w-full sm:w-auto"
+      >
+        Retry
+      </Button>
+    </div>
+  </div>
+);
+
+interface SecurityStatusErrorModalProps {
+  open: boolean;
+  featureLabel: string;
+  isRetrying: boolean;
+  onRetry: () => void;
+  onClose: () => void;
+}
+
+const SecurityStatusErrorModal: React.FC<SecurityStatusErrorModalProps> = ({
+  open,
+  featureLabel,
+  isRetrying,
+  onRetry,
+  onClose,
+}) => {
+  const titleId = useId();
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      size="sm"
+      isShowIcon={false}
+      outsidePress={false}
+      escapeKey={!isRetrying}
+      aria-labelledby={titleId}
+      className={cn(
+        'w-full max-w-[min(28rem,calc(100vw-1.5rem))] sm:max-w-md',
+        'rounded-3xl border border-[var(--color-border-soft)] bg-[var(--color-surface-card)] shadow-card',
+        'max-h-[calc(100dvh-1.5rem)] sm:max-h-[90dvh]',
+        '[[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#1c1c1a]'
+      )}
+    >
+      <ModalBody className="px-5 pt-6 pb-4 sm:px-6 sm:pt-7">
+        <SecurityStatusErrorContent titleId={titleId} featureLabel={featureLabel} />
+      </ModalBody>
+
+      <ModalFooter className="flex-col-reverse gap-2.5 border-t border-[var(--color-border-soft)]/70 px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end sm:px-6 [[data-theme=dark]_&]:border-white/10">
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={onClose}
+          disabled={isRetrying}
+          className="w-full sm:w-auto [[data-theme=dark]_&]:border-white/15 [[data-theme=dark]_&]:bg-[#272724] [[data-theme=dark]_&]:text-[#f8f7f3] [[data-theme=dark]_&]:hover:bg-[#32322e]"
+        >
+          Dismiss
+        </Button>
+        <Button
+          type="button"
+          variant="primary"
+          isLoading={isRetrying}
+          loadingText="Retrying..."
+          disabled={isRetrying}
+          onClick={onRetry}
+          leftIcon={<RefreshCw className="h-4 w-4" />}
+          className="w-full sm:w-auto"
+        >
+          Retry
+        </Button>
+      </ModalFooter>
+    </Modal>
+  );
+};
 
 interface FeatureLockGuardProps {
   module?: ModuleKey;
@@ -88,18 +264,26 @@ export const FeatureLockGuard: React.FC<FeatureLockGuardProps> = ({ module, chil
     isEligible,
     isCheckingStatus,
     isBlockedByError,
+    isRetrying,
     needsPin,
     canRender,
     refetchStatus,
   } = useFeatureLockAccess(featureKey);
 
   const [promptOpen, setPromptOpen] = useState(true);
+  const [errorModalOpen, setErrorModalOpen] = useState(true);
 
   useEffect(() => {
     if (needsPin) {
       setPromptOpen(true);
     }
   }, [needsPin, featureKey, location.pathname]);
+
+  useEffect(() => {
+    if (isBlockedByError) {
+      setErrorModalOpen(true);
+    }
+  }, [isBlockedByError, featureKey, location.pathname]);
 
   if (!isEligible || !featureKey) {
     return children;
@@ -110,30 +294,35 @@ export const FeatureLockGuard: React.FC<FeatureLockGuardProps> = ({ module, chil
   }
 
   if (isBlockedByError) {
+    const resolvedLabel = getFeatureLabel(featureKey);
+    const handleRetry = () => {
+      if (isRetrying) return;
+      void refetchStatus();
+    };
+
     return (
-      <div className="flex min-h-[50vh] items-center justify-center p-6">
-        <div className="max-w-md rounded-3xl border border-[var(--color-border-soft)] bg-white p-6 text-center shadow-card">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-50 text-amber-600">
-            <Lock className="h-5 w-5" />
-          </div>
-          <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
-            Unable to Verify Security Status
-          </h2>
-          <p className="mt-1.5 text-sm text-[var(--color-text-secondary)]">
-            We could not verify whether this feature requires PIN protection. Please retry before
-            continuing.
-          </p>
-          <Button
-            type="button"
-            variant="primary"
-            onClick={() => refetchStatus()}
-            leftIcon={<RefreshCw className="h-4 w-4" />}
-            className="mt-4"
-          >
-            Retry
-          </Button>
+      <>
+        <div className="flex min-h-[50vh] w-full items-center justify-center px-[max(0.75rem,env(safe-area-inset-left))] py-6 pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6">
+          <SecurityStatusErrorCard
+            featureLabel={resolvedLabel}
+            isRetrying={isRetrying}
+            onRetry={handleRetry}
+            onOpenPopup={!errorModalOpen ? () => setErrorModalOpen(true) : undefined}
+          />
         </div>
-      </div>
+
+        <SecurityStatusErrorModal
+          open={errorModalOpen}
+          featureLabel={resolvedLabel}
+          isRetrying={isRetrying}
+          onRetry={handleRetry}
+          onClose={() => {
+            if (!isRetrying) {
+              setErrorModalOpen(false);
+            }
+          }}
+        />
+      </>
     );
   }
 
@@ -216,7 +405,8 @@ export const FeatureLockTabGate: React.FC<FeatureLockTabGateProps> = ({
   const { activeGrants } = useAppSelector((state) => state.featureLock);
   const [revokeRemoteToken] = useRevokeFeatureLockTokenMutation();
 
-  const { isCheckingStatus, needsPin, canRender } = useFeatureLockAccess(featureKey);
+  const { isCheckingStatus, isBlockedByError, isRetrying, needsPin, canRender, refetchStatus } =
+    useFeatureLockAccess(featureKey);
   const [modalOpen, setModalOpen] = useState(autoPrompt);
 
   const directGrantRef = useRef<FeatureUnlockGrant | undefined>(undefined);
@@ -247,6 +437,21 @@ export const FeatureLockTabGate: React.FC<FeatureLockTabGateProps> = ({
       </div>
     ) : (
       <PageLoader />
+    );
+  }
+
+  if (isBlockedByError) {
+    return (
+      <SecurityStatusErrorCard
+        featureLabel={featureLabel || getFeatureLabel(featureKey)}
+        compact={compact}
+        isRetrying={isRetrying}
+        onRetry={() => {
+          if (!isRetrying) {
+            void refetchStatus();
+          }
+        }}
+      />
     );
   }
 

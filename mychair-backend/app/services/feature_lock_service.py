@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -49,6 +50,7 @@ from app.schemas.feature_lock import (
 from app.utils.timezone import make_aware, now_utc, to_utc_iso
 
 logger = logging.getLogger("feature_lock")
+REDIS_OP_TIMEOUT_SECONDS = 2.0
 
 # In-memory fallback stores for active JTIs and attempt tracking when Redis is unavailable (e.g. unit tests)
 # _memory_active_jtis: { jti: (user_id, expire_epoch) }
@@ -130,12 +132,21 @@ class FeatureLockService:
 
         if redis_client.is_initialized and redis_client.redis is not None:
             try:
-                ttl = await redis_client.redis.ttl(self._redis_lockout_key(user_id))
+                ttl = await asyncio.wait_for(
+                    redis_client.redis.ttl(self._redis_lockout_key(user_id)),
+                    timeout=REDIS_OP_TIMEOUT_SECONDS,
+                )
                 if ttl and ttl > 0:
                     max_remaining = max(max_remaining, int(ttl))
             except Exception as exc:
                 logger.warning("Redis lockout TTL lookup failed: %s", exc)
         else:
+            entry = _memory_attempts.get(user_id)
+            if entry and entry[2] > now_ts:
+                max_remaining = max(max_remaining, int(entry[2] - now_ts))
+
+        # Preserve in-memory fallback lockout if Redis timed out or failed while DB has no lockout
+        if max_remaining == 0:
             entry = _memory_attempts.get(user_id)
             if entry and entry[2] > now_ts:
                 max_remaining = max(max_remaining, int(entry[2] - now_ts))
@@ -264,7 +275,10 @@ class FeatureLockService:
             return False
         if redis_client.is_initialized and redis_client.redis is not None:
             try:
-                stored = await redis_client.redis.get(self._redis_jti_key(jti))
+                stored = await asyncio.wait_for(
+                    redis_client.redis.get(self._redis_jti_key(jti)),
+                    timeout=REDIS_OP_TIMEOUT_SECONDS,
+                )
                 return stored == user_id
             except Exception as exc:
                 logger.warning("Redis JTI lookup failed, checking memory fallback: %s", exc)
@@ -341,6 +355,7 @@ class FeatureLockService:
             await self._revoke_single_jti(str(user.id), str(jti))
 
     async def get_status(self, user: User) -> FeatureLockStatusResponse:
+        started = time.perf_counter()
         normalized_role = normalize_role(user.role)
         if not is_feature_lock_eligible_role(normalized_role):
             return FeatureLockStatusResponse(
@@ -352,12 +367,36 @@ class FeatureLockService:
                 catalog=[],
             )
 
+        db_started = time.perf_counter()
         config = await self._get_config(user)
+        db_ms = (time.perf_counter() - db_started) * 1000
+
         has_pin = bool(config and config.pin_hash)
         is_enabled = bool(config and config.is_enabled and has_pin)
         locked_features = list(config.locked_features) if config else []
         effective_locked = expand_effective_locked_features(locked_features) if is_enabled else []
+
+        redis_started = time.perf_counter()
         lockout_remaining = await self._get_lockout_remaining_seconds(str(user.id), config)
+        redis_ms = (time.perf_counter() - redis_started) * 1000
+        total_ms = (time.perf_counter() - started) * 1000
+
+        if total_ms > 500:
+            logger.warning(
+                "Slow feature_lock.get_status: total=%.1fms db=%.1fms redis=%.1fms role=%s",
+                total_ms,
+                db_ms,
+                redis_ms,
+                normalized_role,
+            )
+        else:
+            logger.debug(
+                "feature_lock.get_status: total=%.1fms db=%.1fms redis=%.1fms role=%s",
+                total_ms,
+                db_ms,
+                redis_ms,
+                normalized_role,
+            )
 
         return FeatureLockStatusResponse(
             is_eligible=True,

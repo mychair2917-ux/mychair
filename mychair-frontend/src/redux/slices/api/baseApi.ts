@@ -1,11 +1,12 @@
 import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react';
-import type { BaseQueryFn, FetchArgs, FetchBaseQueryError } from '@reduxjs/toolkit/query';
+import type { FetchArgs } from '@reduxjs/toolkit/query';
 import type { RootState } from '../../store';
 import { API_BASE_URL } from '../../../config/api';
 import { resolveFeatureKeysForApiUrl } from '../../../config/featureLock';
 import { logout, setRefreshedTokens, setSubscriptionExpired } from '../auth/authSlice';
 import { revokeFeatureGrant } from '../featureLock/featureLockSlice';
 import { API_PATHS } from './apiPaths';
+import { createBaseQueryWithAuthHandling } from './authBaseQuery';
 
 function findGrantTokenForUrl(state: RootState, url: string | undefined): string | null {
   if (!url || !state.featureLock?.isEnabled) return null;
@@ -81,65 +82,43 @@ function attachFeatureLockHeader(
   };
 }
 
-const baseQueryWithAuthHandling: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryError> = async (
-  args,
-  api,
-  extraOptions
-) => {
-  const preparedArgs = attachFeatureLockHeader(args, api.getState() as RootState);
-  let result = await rawBaseQuery(preparedArgs, api, extraOptions);
-
-  if (result.error?.status === 401) {
-    const state = api.getState() as RootState;
-    const refreshToken = state.auth.refreshToken;
-    if (refreshToken) {
-      const refreshResult = await rawBaseQuery(
-        {
-          url: API_PATHS.AUTH_REFRESH,
-          method: 'POST',
-          body: { refresh_token: refreshToken },
-        },
-        api,
-        extraOptions
-      );
-
-      const refreshData = refreshResult.data as
-        | { success?: boolean; message?: string; data?: { access_token: string; refresh_token: string } }
-        | undefined;
-
-      if (refreshData?.success && refreshData.data?.access_token) {
-        api.dispatch(
-          setRefreshedTokens({
-            token: refreshData.data.access_token,
-            refreshToken: refreshData.data.refresh_token,
-          })
-        );
-        const retryArgs = attachFeatureLockHeader(args, api.getState() as RootState);
-        result = await rawBaseQuery(retryArgs, api, extraOptions);
-      } else if (refreshData?.message === 'SUBSCRIPTION_EXPIRED') {
-        api.dispatch(setSubscriptionExpired(true));
-      } else {
-        api.dispatch(logout());
-      }
-    } else {
-      api.dispatch(logout());
+const baseQueryWithAuthHandling = createBaseQueryWithAuthHandling(rawBaseQuery, {
+  refreshUrl: API_PATHS.AUTH_REFRESH,
+  skipRefreshUrls: [
+    API_PATHS.AUTH_REFRESH,
+    API_PATHS.AUTH.LOGIN,
+    API_PATHS.AUTH.SALON_OWNER_LOGIN,
+    API_PATHS.AUTH.GOOGLE_OAUTH,
+    '/auth/team/login',
+  ],
+  getAuthState: (state) => {
+    const auth = (state as RootState).auth;
+    return {
+      token: auth.token,
+      refreshToken: auth.refreshToken,
+      subscriptionExpired: auth.subscriptionExpired,
+    };
+  },
+  attachFeatureLockHeader: (args, state) => attachFeatureLockHeader(args, state as RootState),
+  onRefreshedTokens: (api, tokens) => {
+    api.dispatch(setRefreshedTokens(tokens));
+  },
+  onSubscriptionExpired: (api) => {
+    api.dispatch(setSubscriptionExpired(true));
+  },
+  onLogout: (api) => {
+    api.dispatch(logout());
+    api.dispatch(baseApi.util.resetApiState());
+  },
+  onFeatureLockedError: (api, featureKey) => {
+    api.dispatch(revokeFeatureGrant(featureKey));
+  },
+  onDiagnosticLog: (event) => {
+    if (import.meta.env.DEV) {
+      console.info('[auth]', event);
     }
-  }
-
-  if (result.error?.status === 403) {
-    const errPayload = result.error.data as
-      | { data?: { error_code?: string; feature_key?: string } }
-      | undefined;
-    if (
-      errPayload?.data?.error_code === 'FEATURE_LOCKED' &&
-      errPayload.data.feature_key
-    ) {
-      api.dispatch(revokeFeatureGrant(errPayload.data.feature_key));
-    }
-  }
-
-  return result;
-};
+  },
+});
 
 export const baseApi = createApi({
   reducerPath: 'api',

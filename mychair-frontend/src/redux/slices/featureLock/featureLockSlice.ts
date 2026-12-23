@@ -108,7 +108,11 @@ const featureLockSlice = createSlice({
   extraReducers: (builder) => {
     builder
       .addCase(logout, () => initialState)
-      .addCase(setCredentials, () => initialState);
+      .addCase(setCredentials, () => initialState)
+      .addMatcher(
+        (action) => action.type === 'api/resetApiState',
+        () => initialState
+      );
   },
 });
 

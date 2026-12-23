@@ -7,6 +7,7 @@ import { showToast } from '../../components/common/Toast/toastService';
 import { getApiErrorMessage } from '../../utils/apiErrors';
 import { ROUTE_PATHS } from '../../constants';
 import { setCredentials } from '../../redux/slices/auth/authSlice';
+import { baseApi } from '../../redux/slices/api/baseApi';
 import { useSalonOwnerLoginMutation } from '../../redux/slices/salonOwner/salonOwnerApi';
 import { SalonOwnerLoginRequest } from '../../redux/slices/salonOwner/Types';
 import { SalonOwnerLoginSchema } from '../../validations/InvitationSchema';
@@ -29,6 +30,8 @@ const SalonOwnerLogin: React.FC = () => {
       const response = await salonOwnerLogin({ ...values, password: hashedPassword }).unwrap();
       if (response.success && response.data) {
         const { access_token, refresh_token, role, salon_id, email, username, id } = response.data;
+        // Clear any previous session's RTK Query cache after login succeeds, before storing new credentials
+        dispatch(baseApi.util.resetApiState());
         dispatch(
           setCredentials({
             user: {

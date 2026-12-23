@@ -77,6 +77,8 @@ logger = logging.getLogger("db")
 MONGO_MAX_RETRIES = 5
 MONGO_STARTUP_BUDGET_SECONDS = 60
 MONGO_SERVER_SELECTION_TIMEOUT_MS = 5000
+MONGO_CONNECT_TIMEOUT_MS = 5000
+MONGO_SOCKET_TIMEOUT_MS = 10000
 
 BEANIE_MODELS = [
     BulkBillingBatch,
@@ -182,6 +184,8 @@ async def _connect_db_once() -> None:
         pending_client = AsyncIOMotorClient(
             settings.MONGODB_URI,
             serverSelectionTimeoutMS=MONGO_SERVER_SELECTION_TIMEOUT_MS,
+            connectTimeoutMS=MONGO_CONNECT_TIMEOUT_MS,
+            socketTimeoutMS=MONGO_SOCKET_TIMEOUT_MS,
             tz_aware=True,
         )
         pending_client.append_metadata = lambda *args, **kwargs: None

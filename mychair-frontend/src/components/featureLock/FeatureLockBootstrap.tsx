@@ -100,7 +100,10 @@ const FeatureLockBootstrap: React.FC = () => {
 
   const isEligible = Boolean(token) && isFeatureLockEligibleRole(user?.role);
 
-  useGetFeatureLockStatusQuery(undefined, { skip: !isEligible });
+  useGetFeatureLockStatusQuery(undefined, {
+    skip: !isEligible,
+    refetchOnReconnect: true,
+  });
   const [revokeRemoteToken] = useRevokeFeatureLockTokenMutation();
 
   const activeGrantsRef = useRef(activeGrants);

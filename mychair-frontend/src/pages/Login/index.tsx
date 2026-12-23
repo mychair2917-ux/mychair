@@ -6,6 +6,7 @@ import { Eye, EyeOff, Lock, Mail } from 'lucide-react';
 import { Button } from '../../components/common';
 import { ROLES, ROUTE_PATHS } from '../../constants';
 import { setCredentials } from '../../redux/slices/auth/authSlice';
+import { baseApi } from '../../redux/slices/api/baseApi';
 import { useLoginMutation } from '../../redux/slices/auth/authApi';
 
 import { hashPassword } from '../../utils/crypto';
@@ -45,6 +46,9 @@ const Login: React.FC<LoginProps> = ({ isLoggedOut }) => {
     try {
       const hashedPassword = await hashPassword(password);
       const response = await login({ email, password: hashedPassword }).unwrap();
+
+      // Clear any previous session's RTK Query cache after login succeeds, before storing new credentials
+      dispatch(baseApi.util.resetApiState());
 
       // Store credentials
       dispatch(
