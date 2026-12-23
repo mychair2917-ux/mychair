@@ -320,222 +320,216 @@ export function getSidebarNavItems(
 
   const allItems: SidebarNavItem[] = isSuperAdmin(role)
     ? [
+      {
+        name: 'Dashboard',
+        module: MODULES.DASHBOARD,
+        path: `/${ROUTE_PATHS.ADMIN_DASHBOARD}`,
+        icon: LayoutDashboard,
+      },
+      {
+        name: 'Invite',
+        module: MODULES.INVITE,
+        path: `/${ROUTE_PATHS.ADMIN_INVITE}`,
+        icon: MailPlus,
+      },
+      {
+        name: 'New Billing',
+        module: MODULES.APPOINTMENTS,
+        path: `/${ROUTE_PATHS.ADMIN_APPOINTMENTS}`,
+        icon: ReceiptText,
+      },
+      {
+        name: 'Appointments',
+        module: MODULES.APPOINTMENT_REGISTER,
+        path: `/${ROUTE_PATHS.ADMIN_APPOINTMENT_REGISTER}`,
+        icon: CalendarDays,
+      },
+      {
+        name: 'Staff Management',
+        module: MODULES.EMPLOYEES,
+        icon: UserCog,
+        children: [
+          {
+            name: 'Employees',
+            module: MODULES.EMPLOYEES,
+            path: `/${ROUTE_PATHS.ADMIN_SALON_EMPLOYEES}`,
+          },
+          {
+            name: 'Attendance',
+            module: MODULES.ATTENDANCE,
+            path: `/${ROUTE_PATHS.ADMIN_ATTENDANCE}`,
+          },
+          {
+            name: 'Leave',
+            module: MODULES.LEAVE,
+            path: `/${ROUTE_PATHS.ADMIN_LEAVE}`,
+          },
+          {
+            name: 'My Earnings',
+            module: MODULES.MY_EARNINGS,
+            path: `/${ROUTE_PATHS.ADMIN_MY_EARNINGS}`,
+          },
+        ],
+      },
+      {
+        name: 'Customer Analytics',
+        module: MODULES.CUSTOMER_ANALYTICS,
+        path: `/${ROUTE_PATHS.ADMIN_CUSTOMER_ANALYTICS}`,
+        icon: LineChart,
+      },
+      {
+        name: 'Products & Inventory',
+        module: MODULES.PRODUCTS_INVENTORY,
+        path: `/${ROUTE_PATHS.ADMIN_PRODUCTS_INVENTORY}`,
+        icon: Package,
+      },
+      {
+        name: 'Finance',
+        module: MODULES.BILLING_FINANCE,
+        path: `/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`,
+        icon: Wallet,
+        children: financeChildren(
+          `/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`,
+          role,
+          permissions,
+          enabledFeatures,
+          'Billing History'
+        ),
+      },
+      {
+        name: 'Set-up Salon',
+        module: MODULES.SERVICES,
+        path: `/${ROUTE_PATHS.ADMIN_SALON_SERVICES}`,
+        icon: Store,
+      },
+      {
+        name: 'Subscriptions',
+        module: MODULES.SUBSCRIPTION_MANAGEMENT,
+        path: `/${ROUTE_PATHS.ADMIN_SUBSCRIPTION_MANAGEMENT}`,
+        icon: CreditCard,
+      },
+      ...(canShowRolesPermissionsSidebar(role)
+        ? [
+          {
+            name: 'Role & Permissions',
+            module: MODULES.ROLES_PERMISSIONS,
+            path: `/${ROUTE_PATHS.ADMIN_ROLES_PERMISSIONS}`,
+            icon: Shield,
+          },
+        ]
+        : []),
+      {
+        name: 'Notification',
+        module: MODULES.NOTIFICATIONS_COMMUNICATION,
+        path: `/${ROUTE_PATHS.ADMIN_NOTIFICATIONS_COMMUNICATION}`,
+        icon: Bell,
+      },
+      {
+        name: 'Profile',
+        module: MODULES.PROFILE,
+        path: `/${ROUTE_PATHS.ADMIN_PROFILE}`,
+        icon: Users,
+      },
+    ]
+    : orgId
+      ? [
         {
           name: 'Dashboard',
           module: MODULES.DASHBOARD,
-          path: `/${ROUTE_PATHS.ADMIN_DASHBOARD}`,
+          path: orgPath(orgId, ROUTE_PATHS.DASHBOARD),
           icon: LayoutDashboard,
         },
+
         {
           name: 'Invite',
           module: MODULES.INVITE,
-          path: `/${ROUTE_PATHS.ADMIN_INVITE}`,
+          path:
+            normalized === ROLES.SALON_OWNER
+              ? `/${ROUTE_PATHS.SALON_INVITE}`
+              : orgPath(orgId, ROUTE_PATHS.ORG_INVITE),
           icon: MailPlus,
         },
         {
-          name: 'New Billing',
+          name: 'Billing',
           module: MODULES.APPOINTMENTS,
-          path: `/${ROUTE_PATHS.ADMIN_APPOINTMENTS}`,
+          path: orgPath(orgId, ROUTE_PATHS.APPOINTMENTS),
           icon: ReceiptText,
         },
         {
           name: 'Appointments',
           module: MODULES.APPOINTMENT_REGISTER,
-          path: `/${ROUTE_PATHS.ADMIN_APPOINTMENT_REGISTER}`,
+          path: orgPath(orgId, ROUTE_PATHS.APPOINTMENT_REGISTER),
           icon: CalendarDays,
         },
         {
-          name: 'Staff Management',
-          module: MODULES.EMPLOYEES,
-          icon: UserCog,
-          children: [
-            {
-              name: 'Employees',
-              module: MODULES.EMPLOYEES,
-              path: `/${ROUTE_PATHS.ADMIN_SALON_EMPLOYEES}`,
-            },
-            {
-              name: 'Attendance',
-              module: MODULES.ATTENDANCE,
-              path: `/${ROUTE_PATHS.ADMIN_ATTENDANCE}`,
-            },
-            {
-              name: 'Leave',
-              module: MODULES.LEAVE,
-              path: `/${ROUTE_PATHS.ADMIN_LEAVE}`,
-            },
-            {
-              name: 'My Earnings',
-              module: MODULES.MY_EARNINGS,
-              path: `/${ROUTE_PATHS.ADMIN_MY_EARNINGS}`,
-            },
-          ],
+          name: 'My Earnings',
+          module: MODULES.MY_EARNINGS,
+          path: orgPath(orgId, ROUTE_PATHS.MY_EARNINGS),
+          icon: HandCoins,
         },
         {
-          name: 'Salon Set-up',
+          name: 'Attendance',
+          module: MODULES.ATTENDANCE,
+          path: orgPath(orgId, ROUTE_PATHS.ATTENDANCE),
+          icon: ClipboardCheck,
+        },
+        {
+          name: 'Leave',
+          module: MODULES.LEAVE,
+          path: orgPath(orgId, ROUTE_PATHS.LEAVE),
+          icon: Palmtree,
+        },
+        {
+          name: 'Salon Management',
           module: MODULES.SALON_MANAGEMENT,
           icon: Store,
-          children: [
-            {
-              name: 'Set-up Services',
-              module: MODULES.SERVICES,
-              path: `/${ROUTE_PATHS.ADMIN_SALON_SERVICES}`,
-            },
-          ],
+          children: salonManagementChildren(
+            role,
+            orgPath(orgId, ROUTE_PATHS.SALON_EMPLOYEES),
+            orgPath(orgId, ROUTE_PATHS.SALON_SERVICES),
+            orgPath(orgId, ROUTE_PATHS.PRODUCTS_INVENTORY),
+            permissions,
+            enabledFeatures
+          ),
         },
-        {
-          name: 'Products & Inventory',
-          module: MODULES.PRODUCTS_INVENTORY,
-          path: `/${ROUTE_PATHS.ADMIN_PRODUCTS_INVENTORY}`,
-          icon: Package,
-        },
-        ...(canShowRolesPermissionsSidebar(role)
-          ? [
-              {
-                name: 'Role & Permissions',
-                module: MODULES.ROLES_PERMISSIONS,
-                path: `/${ROUTE_PATHS.ADMIN_ROLES_PERMISSIONS}`,
-                icon: Shield,
-              },
-            ]
-          : []),
+
         {
           name: 'Subscription Management',
           module: MODULES.SUBSCRIPTION_MANAGEMENT,
-          path: `/${ROUTE_PATHS.ADMIN_SUBSCRIPTION_MANAGEMENT}`,
+          path: orgPath(orgId, ROUTE_PATHS.SUBSCRIPTION_MANAGEMENT),
           icon: CreditCard,
         },
         {
-          name: 'Finance',
+          name: 'Billing & Finance',
           module: MODULES.BILLING_FINANCE,
-          path: `/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`,
+          path: orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
           icon: Wallet,
           children: financeChildren(
-            `/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`,
+            orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
             role,
             permissions,
-            enabledFeatures,
-            'Billing History'
+            enabledFeatures
           ),
         },
         {
           name: 'Customer Analytics',
           module: MODULES.CUSTOMER_ANALYTICS,
-          path: `/${ROUTE_PATHS.ADMIN_CUSTOMER_ANALYTICS}`,
+          path: orgPath(orgId, ROUTE_PATHS.CUSTOMER_ANALYTICS),
           icon: LineChart,
         },
         {
           name: 'Notifications & Communication',
           module: MODULES.NOTIFICATIONS_COMMUNICATION,
-          path: `/${ROUTE_PATHS.ADMIN_NOTIFICATIONS_COMMUNICATION}`,
+          path: orgPath(orgId, ROUTE_PATHS.NOTIFICATIONS_COMMUNICATION),
           icon: Bell,
         },
         {
           name: 'Profile',
           module: MODULES.PROFILE,
-          path: `/${ROUTE_PATHS.ADMIN_PROFILE}`,
+          path: orgPath(orgId, ROUTE_PATHS.PROFILE),
           icon: Users,
         },
       ]
-    : orgId
-      ? [
-          {
-            name: 'Dashboard',
-            module: MODULES.DASHBOARD,
-            path: orgPath(orgId, ROUTE_PATHS.DASHBOARD),
-            icon: LayoutDashboard,
-          },
-
-          {
-            name: 'Invite',
-            module: MODULES.INVITE,
-            path:
-              normalized === ROLES.SALON_OWNER
-                ? `/${ROUTE_PATHS.SALON_INVITE}`
-                : orgPath(orgId, ROUTE_PATHS.ORG_INVITE),
-            icon: MailPlus,
-          },
-          {
-            name: 'Billing',
-            module: MODULES.APPOINTMENTS,
-            path: orgPath(orgId, ROUTE_PATHS.APPOINTMENTS),
-            icon: ReceiptText,
-          },
-          {
-            name: 'Appointments',
-            module: MODULES.APPOINTMENT_REGISTER,
-            path: orgPath(orgId, ROUTE_PATHS.APPOINTMENT_REGISTER),
-            icon: CalendarDays,
-          },
-          {
-            name: 'My Earnings',
-            module: MODULES.MY_EARNINGS,
-            path: orgPath(orgId, ROUTE_PATHS.MY_EARNINGS),
-            icon: HandCoins,
-          },
-          {
-            name: 'Attendance',
-            module: MODULES.ATTENDANCE,
-            path: orgPath(orgId, ROUTE_PATHS.ATTENDANCE),
-            icon: ClipboardCheck,
-          },
-          {
-            name: 'Leave',
-            module: MODULES.LEAVE,
-            path: orgPath(orgId, ROUTE_PATHS.LEAVE),
-            icon: Palmtree,
-          },
-          {
-            name: 'Salon Management',
-            module: MODULES.SALON_MANAGEMENT,
-            icon: Store,
-            children: salonManagementChildren(
-              role,
-              orgPath(orgId, ROUTE_PATHS.SALON_EMPLOYEES),
-              orgPath(orgId, ROUTE_PATHS.SALON_SERVICES),
-              orgPath(orgId, ROUTE_PATHS.PRODUCTS_INVENTORY),
-              permissions,
-              enabledFeatures
-            ),
-          },
-
-          {
-            name: 'Subscription Management',
-            module: MODULES.SUBSCRIPTION_MANAGEMENT,
-            path: orgPath(orgId, ROUTE_PATHS.SUBSCRIPTION_MANAGEMENT),
-            icon: CreditCard,
-          },
-          {
-            name: 'Billing & Finance',
-            module: MODULES.BILLING_FINANCE,
-            path: orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
-            icon: Wallet,
-            children: financeChildren(
-              orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
-              role,
-              permissions,
-              enabledFeatures
-            ),
-          },
-          {
-            name: 'Customer Analytics',
-            module: MODULES.CUSTOMER_ANALYTICS,
-            path: orgPath(orgId, ROUTE_PATHS.CUSTOMER_ANALYTICS),
-            icon: LineChart,
-          },
-          {
-            name: 'Notifications & Communication',
-            module: MODULES.NOTIFICATIONS_COMMUNICATION,
-            path: orgPath(orgId, ROUTE_PATHS.NOTIFICATIONS_COMMUNICATION),
-            icon: Bell,
-          },
-          {
-            name: 'Profile',
-            module: MODULES.PROFILE,
-            path: orgPath(orgId, ROUTE_PATHS.PROFILE),
-            icon: Users,
-          },
-        ]
       : [];
 
   return allItems
