@@ -42,15 +42,15 @@ const ModalContent: React.FC<ModalContentProps> = ({ children }) => {
 
   return (
     <FloatingPortal>
-      <FloatingOverlay className="relative z-50 grid place-items-center bg-black/60 p-3 sm:p-6 overflow-y-auto" lockScroll>
+      <FloatingOverlay className="relative z-50 grid grid-cols-[minmax(0,1fr)] place-items-center bg-black/60 p-3 sm:p-6 overflow-y-auto" lockScroll>
         <FloatingFocusManager context={context} initialFocus={refs.floating}>
           <div
             ref={handleElementRef}
             {...modalProps}
             {...getFloatingProps()}
             className={cn(
-              modalProps.className,
-              'max-w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden custom-scrollbar'
+              'max-w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden custom-scrollbar',
+              modalProps.className
             )}
             onClick={(e) => e.stopPropagation()}
           >

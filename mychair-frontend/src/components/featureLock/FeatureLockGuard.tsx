@@ -341,15 +341,15 @@ export const FeatureLockGuard: React.FC<FeatureLockGuardProps> = ({ module, chil
   if (needsPin) {
     return (
       <>
-        <div className="flex min-h-[55vh] items-center justify-center p-6">
-          <div className="w-full max-w-md rounded-3xl border border-[var(--color-border-soft)] bg-white p-8 text-center shadow-card">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--color-brand-gold-soft)]/60 text-[var(--color-brand-gold-dark)]">
+        <div className="flex min-h-[55vh] w-full items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-md rounded-3xl border border-[var(--color-border-soft)] bg-[var(--color-surface-card)] p-6 text-center shadow-card sm:p-8 [[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#1c1c1a]">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--color-brand-gold)]/25 bg-[var(--color-brand-gold)]/12 text-[var(--color-brand-gold-dark)] [[data-theme=dark]_&]:border-[var(--color-brand-gold)]/30 [[data-theme=dark]_&]:bg-[var(--color-brand-gold)]/18 [[data-theme=dark]_&]:text-[var(--color-brand-gold-light)]">
               <Lock className="h-6 w-6" aria-hidden="true" />
             </div>
-            <h2 className="text-xl font-bold text-[var(--color-text-primary)]">
+            <h2 className="text-lg font-bold text-[var(--color-text-primary)] sm:text-xl [[data-theme=dark]_&]:text-[#f8f7f3]">
               Protected Feature
             </h2>
-            <p className="mt-2 text-sm text-[var(--color-text-secondary)]">
+            <p className="mt-2 text-sm text-[var(--color-text-secondary)] break-words [[data-theme=dark]_&]:text-[#cbc6bb]">
               {getFeatureLabel(featureKey)} is PIN-protected. Enter your 4-digit PIN to view this
               page.
             </p>
@@ -462,19 +462,19 @@ export const FeatureLockTabGate: React.FC<FeatureLockTabGateProps> = ({
         <div
           className={
             compact
-              ? 'flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-card'
-              : 'flex min-h-[280px] flex-col items-center justify-center rounded-3xl border border-[var(--color-border-soft)] bg-white p-8 text-center shadow-card'
+              ? 'flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-surface-card)] p-4 shadow-card sm:p-5 [[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#1c1c1a]'
+              : 'flex min-h-[280px] flex-col items-center justify-center rounded-3xl border border-[var(--color-border-soft)] bg-[var(--color-surface-card)] p-6 text-center shadow-card sm:p-8 [[data-theme=dark]_&]:border-white/10 [[data-theme=dark]_&]:bg-[#1c1c1a]'
           }
         >
           <div className={compact ? 'flex items-center gap-3' : 'flex flex-col items-center'}>
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--color-brand-gold-soft)]/60 text-[var(--color-brand-gold-dark)]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[var(--color-brand-gold)]/25 bg-[var(--color-brand-gold)]/12 text-[var(--color-brand-gold-dark)] [[data-theme=dark]_&]:border-[var(--color-brand-gold)]/30 [[data-theme=dark]_&]:bg-[var(--color-brand-gold)]/18 [[data-theme=dark]_&]:text-[var(--color-brand-gold-light)]">
               <Lock className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className={compact ? 'text-left' : 'mt-3 text-center'}>
-              <h3 className="text-base font-bold text-[var(--color-text-primary)]">
+              <h3 className="text-base font-bold text-[var(--color-text-primary)] [[data-theme=dark]_&]:text-[#f8f7f3]">
                 {resolvedLabel} is Protected
               </h3>
-              <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
+              <p className="mt-0.5 text-sm text-[var(--color-text-secondary)] [[data-theme=dark]_&]:text-[#cbc6bb]">
                 Enter your 4-digit PIN to access this section.
               </p>
             </div>
