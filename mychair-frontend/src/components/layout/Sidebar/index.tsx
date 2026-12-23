@@ -83,11 +83,20 @@ const Sidebar: React.FC = () => {
       subStatus?.enabled_features
     );
     if (pendingCount > 0) {
+      const badge = String(pendingCount);
       return items.map((item) => {
         if (item.name === 'Leave') {
           return {
             ...item,
-            badge: String(pendingCount),
+            badge,
+          };
+        }
+        if (item.children?.some((child) => child.name === 'Leave')) {
+          return {
+            ...item,
+            children: item.children.map((child) =>
+              child.name === 'Leave' ? { ...child, badge } : child
+            ),
           };
         }
         return item;
@@ -356,6 +365,11 @@ const Sidebar: React.FC = () => {
                                   )}
                                 >
                                   <span className="truncate">{child.name}</span>
+                                  {child.badge && (
+                                    <span className="ml-auto shrink-0 rounded-full bg-[var(--color-brand-gold)] px-2 py-0.5 text-[10px] font-bold text-white">
+                                      {child.badge}
+                                    </span>
+                                  )}
                                   {childLocked && (
                                     <Lock
                                       className="h-3 w-3 shrink-0 text-[var(--color-brand-gold)]"

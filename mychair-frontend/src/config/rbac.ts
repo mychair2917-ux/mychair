@@ -8,10 +8,12 @@ import {
   LayoutDashboard,
   LineChart,
   MailPlus,
+  Package,
   Palmtree,
   ReceiptText,
   Shield,
   Store,
+  UserCog,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -220,6 +222,7 @@ export interface SidebarNavChild {
   module: ModuleKey;
   path: string;
   permissionKey?: string;
+  badge?: string;
 }
 
 export interface SidebarNavItem {
@@ -264,10 +267,11 @@ function financeChildren(
   basePath: string,
   role: string | undefined,
   permissions?: PermissionMap | null,
-  enabledFeatures?: string[] | null
+  enabledFeatures?: string[] | null,
+  billsLabel = 'History and Billing'
 ): SidebarNavChild[] {
   const items: { name: string; key: string; segment: string }[] = [
-    { name: 'History and Billing', key: BILLING_PERMISSION_KEYS.BILLS, segment: 'bills' },
+    { name: billsLabel, key: BILLING_PERMISSION_KEYS.BILLS, segment: 'bills' },
     { name: 'Staff Tips', key: BILLING_PERMISSION_KEYS.BILLS, segment: 'tips' },
     { name: 'Payroll', key: BILLING_PERMISSION_KEYS.PAYROLL, segment: 'payroll' },
     { name: 'Expenses', key: BILLING_PERMISSION_KEYS.EXPENSES, segment: 'expenses' },
@@ -329,7 +333,7 @@ export function getSidebarNavItems(
           icon: MailPlus,
         },
         {
-          name: 'Billing',
+          name: 'New Billing',
           module: MODULES.APPOINTMENTS,
           path: `/${ROUTE_PATHS.ADMIN_APPOINTMENTS}`,
           icon: ReceiptText,
@@ -341,35 +345,49 @@ export function getSidebarNavItems(
           icon: CalendarDays,
         },
         {
-          name: 'My Earnings',
-          module: MODULES.MY_EARNINGS,
-          path: `/${ROUTE_PATHS.ADMIN_MY_EARNINGS}`,
-          icon: HandCoins,
+          name: 'Staff Management',
+          module: MODULES.EMPLOYEES,
+          icon: UserCog,
+          children: [
+            {
+              name: 'Employees',
+              module: MODULES.EMPLOYEES,
+              path: `/${ROUTE_PATHS.ADMIN_SALON_EMPLOYEES}`,
+            },
+            {
+              name: 'Attendance',
+              module: MODULES.ATTENDANCE,
+              path: `/${ROUTE_PATHS.ADMIN_ATTENDANCE}`,
+            },
+            {
+              name: 'Leave',
+              module: MODULES.LEAVE,
+              path: `/${ROUTE_PATHS.ADMIN_LEAVE}`,
+            },
+            {
+              name: 'My Earnings',
+              module: MODULES.MY_EARNINGS,
+              path: `/${ROUTE_PATHS.ADMIN_MY_EARNINGS}`,
+            },
+          ],
         },
         {
-          name: 'Attendance',
-          module: MODULES.ATTENDANCE,
-          path: `/${ROUTE_PATHS.ADMIN_ATTENDANCE}`,
-          icon: ClipboardCheck,
-        },
-        {
-          name: 'Leave',
-          module: MODULES.LEAVE,
-          path: `/${ROUTE_PATHS.ADMIN_LEAVE}`,
-          icon: Palmtree,
-        },
-        {
-          name: 'Salon Management',
+          name: 'Salon Set-up',
           module: MODULES.SALON_MANAGEMENT,
           icon: Store,
-          children: salonManagementChildren(
-            role,
-            `/${ROUTE_PATHS.ADMIN_SALON_EMPLOYEES}`,
-            `/${ROUTE_PATHS.ADMIN_SALON_SERVICES}`,
-            `/${ROUTE_PATHS.ADMIN_PRODUCTS_INVENTORY}`,
-            permissions,
-            enabledFeatures
-          ),
+          children: [
+            {
+              name: 'Set-up Services',
+              module: MODULES.SERVICES,
+              path: `/${ROUTE_PATHS.ADMIN_SALON_SERVICES}`,
+            },
+          ],
+        },
+        {
+          name: 'Products & Inventory',
+          module: MODULES.PRODUCTS_INVENTORY,
+          path: `/${ROUTE_PATHS.ADMIN_PRODUCTS_INVENTORY}`,
+          icon: Package,
         },
         ...(canShowRolesPermissionsSidebar(role)
           ? [
@@ -388,11 +406,17 @@ export function getSidebarNavItems(
           icon: CreditCard,
         },
         {
-          name: 'Billing & Finance',
+          name: 'Finance',
           module: MODULES.BILLING_FINANCE,
           path: `/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`,
           icon: Wallet,
-          children: financeChildren(`/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`, role, permissions, enabledFeatures),
+          children: financeChildren(
+            `/${ROUTE_PATHS.ADMIN_BILLING_FINANCE}`,
+            role,
+            permissions,
+            enabledFeatures,
+            'Billing History'
+          ),
         },
         {
           name: 'Customer Analytics',
