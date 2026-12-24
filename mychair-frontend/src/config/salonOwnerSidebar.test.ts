@@ -221,14 +221,13 @@ test('Super Admin and all other roles retain their existing sidebar configuratio
       [
         'Dashboard',
         'Invite',
-        'Billing',
-        'Appointments',
-        'My Earnings',
-        'Attendance',
-        'Leave',
-        'Salon Management',
+        'New Billing',
+        'Appointment',
+        'Staff Management',
         'Customer Analytics',
-        'Notifications & Communication',
+        'Products & Inventory',
+        'Set-up Salon',
+        'Notification',
         'Profile',
       ]
     );

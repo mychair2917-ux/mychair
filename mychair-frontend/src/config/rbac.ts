@@ -308,6 +308,127 @@ export function resolveEmployeeListTenantId(
   return candidate;
 }
 
+function buildOrgStandardSidebarItems(
+  orgId: string,
+  role: string | undefined,
+  invitePath: string,
+  permissions?: PermissionMap | null,
+  enabledFeatures?: string[] | null
+): SidebarNavItem[] {
+  return [
+    {
+      name: 'Dashboard',
+      module: MODULES.DASHBOARD,
+      path: orgPath(orgId, ROUTE_PATHS.DASHBOARD),
+      icon: LayoutDashboard,
+    },
+    {
+      name: 'Invite',
+      module: MODULES.INVITE,
+      path: invitePath,
+      icon: MailPlus,
+    },
+    {
+      name: 'New Billing',
+      module: MODULES.APPOINTMENTS,
+      path: orgPath(orgId, ROUTE_PATHS.APPOINTMENTS),
+      icon: ReceiptText,
+    },
+    {
+      name: 'Appointment',
+      module: MODULES.APPOINTMENT_REGISTER,
+      path: orgPath(orgId, ROUTE_PATHS.APPOINTMENT_REGISTER),
+      icon: CalendarDays,
+    },
+    {
+      name: 'Staff Management',
+      module: MODULES.EMPLOYEES,
+      icon: UserCog,
+      children: [
+        {
+          name: 'Employees',
+          module: MODULES.EMPLOYEES,
+          path: orgPath(orgId, ROUTE_PATHS.SALON_EMPLOYEES),
+        },
+        {
+          name: 'Attendance',
+          module: MODULES.ATTENDANCE,
+          path: orgPath(orgId, ROUTE_PATHS.ATTENDANCE),
+        },
+        {
+          name: 'Leave',
+          module: MODULES.LEAVE,
+          path: orgPath(orgId, ROUTE_PATHS.LEAVE),
+        },
+        {
+          name: 'My Earnings',
+          module: MODULES.MY_EARNINGS,
+          path: orgPath(orgId, ROUTE_PATHS.MY_EARNINGS),
+        },
+      ],
+    },
+    {
+      name: 'Customer Analytics',
+      module: MODULES.CUSTOMER_ANALYTICS,
+      path: orgPath(orgId, ROUTE_PATHS.CUSTOMER_ANALYTICS),
+      icon: LineChart,
+    },
+    {
+      name: 'Products & Inventory',
+      module: MODULES.PRODUCTS_INVENTORY,
+      path: orgPath(orgId, ROUTE_PATHS.PRODUCTS_INVENTORY),
+      icon: Package,
+    },
+    {
+      name: 'Finance',
+      module: MODULES.BILLING_FINANCE,
+      path: orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
+      icon: Wallet,
+      children: financeChildren(
+        orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
+        role,
+        permissions,
+        enabledFeatures,
+        'Billing History'
+      ),
+    },
+    {
+      name: 'Set-up Salon',
+      module: MODULES.SERVICES,
+      path: orgPath(orgId, ROUTE_PATHS.SALON_SERVICES),
+      icon: Store,
+    },
+    {
+      name: 'Subscriptions',
+      module: MODULES.SUBSCRIPTION_MANAGEMENT,
+      path: orgPath(orgId, ROUTE_PATHS.SUBSCRIPTION_MANAGEMENT),
+      icon: CreditCard,
+    },
+    ...(canShowRolesPermissionsSidebar(role)
+      ? [
+          {
+            name: 'Role & Permissions',
+            module: MODULES.ROLES_PERMISSIONS,
+            path: orgPath(orgId, ROUTE_PATHS.ROLES_PERMISSIONS),
+            icon: Shield,
+          },
+        ]
+      : []),
+    {
+      name: 'Notification',
+      module: MODULES.NOTIFICATIONS_COMMUNICATION,
+      path: orgPath(orgId, ROUTE_PATHS.NOTIFICATIONS_COMMUNICATION),
+      icon: Bell,
+    },
+    {
+      name: 'Profile',
+      module: MODULES.PROFILE,
+      path: orgPath(orgId, ROUTE_PATHS.PROFILE),
+      icon: Users,
+    },
+  ];
+}
+
 /** Build sidebar navigation for the current user context. */
 export function getSidebarNavItems(
   role: string | undefined,
@@ -431,119 +552,16 @@ export function getSidebarNavItems(
         icon: Users,
       },
     ]
-    : orgId && normalized === ROLES.SALON_OWNER
-      ? [
-        {
-          name: 'Dashboard',
-          module: MODULES.DASHBOARD,
-          path: orgPath(orgId, ROUTE_PATHS.DASHBOARD),
-          icon: LayoutDashboard,
-        },
-        {
-          name: 'Invite',
-          module: MODULES.INVITE,
-          path: `/${ROUTE_PATHS.SALON_INVITE}`,
-          icon: MailPlus,
-        },
-        {
-          name: 'New Billing',
-          module: MODULES.APPOINTMENTS,
-          path: orgPath(orgId, ROUTE_PATHS.APPOINTMENTS),
-          icon: ReceiptText,
-        },
-        {
-          name: 'Appointment',
-          module: MODULES.APPOINTMENT_REGISTER,
-          path: orgPath(orgId, ROUTE_PATHS.APPOINTMENT_REGISTER),
-          icon: CalendarDays,
-        },
-        {
-          name: 'Staff Management',
-          module: MODULES.EMPLOYEES,
-          icon: UserCog,
-          children: [
-            {
-              name: 'Employees',
-              module: MODULES.EMPLOYEES,
-              path: orgPath(orgId, ROUTE_PATHS.SALON_EMPLOYEES),
-            },
-            {
-              name: 'Attendance',
-              module: MODULES.ATTENDANCE,
-              path: orgPath(orgId, ROUTE_PATHS.ATTENDANCE),
-            },
-            {
-              name: 'Leave',
-              module: MODULES.LEAVE,
-              path: orgPath(orgId, ROUTE_PATHS.LEAVE),
-            },
-            {
-              name: 'My Earnings',
-              module: MODULES.MY_EARNINGS,
-              path: orgPath(orgId, ROUTE_PATHS.MY_EARNINGS),
-            },
-          ],
-        },
-        {
-          name: 'Customer Analytics',
-          module: MODULES.CUSTOMER_ANALYTICS,
-          path: orgPath(orgId, ROUTE_PATHS.CUSTOMER_ANALYTICS),
-          icon: LineChart,
-        },
-        {
-          name: 'Products & Inventory',
-          module: MODULES.PRODUCTS_INVENTORY,
-          path: orgPath(orgId, ROUTE_PATHS.PRODUCTS_INVENTORY),
-          icon: Package,
-        },
-        {
-          name: 'Finance',
-          module: MODULES.BILLING_FINANCE,
-          path: orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
-          icon: Wallet,
-          children: financeChildren(
-            orgPath(orgId, ROUTE_PATHS.BILLING_FINANCE),
-            role,
-            permissions,
-            enabledFeatures,
-            'Billing History'
-          ),
-        },
-        {
-          name: 'Set-up Salon',
-          module: MODULES.SERVICES,
-          path: orgPath(orgId, ROUTE_PATHS.SALON_SERVICES),
-          icon: Store,
-        },
-        {
-          name: 'Subscriptions',
-          module: MODULES.SUBSCRIPTION_MANAGEMENT,
-          path: orgPath(orgId, ROUTE_PATHS.SUBSCRIPTION_MANAGEMENT),
-          icon: CreditCard,
-        },
-        ...(canShowRolesPermissionsSidebar(role)
-          ? [
-            {
-              name: 'Role & Permissions',
-              module: MODULES.ROLES_PERMISSIONS,
-              path: orgPath(orgId, ROUTE_PATHS.ROLES_PERMISSIONS),
-              icon: Shield,
-            },
-          ]
-          : []),
-        {
-          name: 'Notification',
-          module: MODULES.NOTIFICATIONS_COMMUNICATION,
-          path: orgPath(orgId, ROUTE_PATHS.NOTIFICATIONS_COMMUNICATION),
-          icon: Bell,
-        },
-        {
-          name: 'Profile',
-          module: MODULES.PROFILE,
-          path: orgPath(orgId, ROUTE_PATHS.PROFILE),
-          icon: Users,
-        },
-      ]
+    : orgId && (normalized === ROLES.SALON_OWNER || normalized === ROLES.SALON_MANAGER)
+      ? buildOrgStandardSidebarItems(
+          orgId,
+          role,
+          normalized === ROLES.SALON_OWNER
+            ? `/${ROUTE_PATHS.SALON_INVITE}`
+            : orgPath(orgId, ROUTE_PATHS.ORG_INVITE),
+          permissions,
+          enabledFeatures
+        )
       : orgId
         ? [
         {
@@ -647,7 +665,7 @@ export function getSidebarNavItems(
 
   return allItems
     .map((item) => {
-      if (item.children?.length) {
+      if (item.children) {
         const visibleChildren = item.children.filter((child) => {
           if (child.permissionKey && permissions) {
             return Boolean(permissions[child.permissionKey]);
