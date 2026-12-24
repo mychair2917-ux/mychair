@@ -342,6 +342,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 setTxPage(1);
               }}
               options={PERIOD_OPTIONS}
+              placeholder="Select a period"
             />
             <Select
               className="!h-11 rounded-2xl"
@@ -351,6 +352,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 setTxPage(1);
               }}
               options={MONTH_OPTIONS}
+              placeholder="Select a month"
               disabled={period === 'daily' || period === 'weekly' || period === 'custom'}
             />
             <Select
@@ -361,6 +363,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 setTxPage(1);
               }}
               options={yearOptions()}
+              placeholder="Select a year"
               disabled={period === 'daily' || period === 'weekly' || period === 'custom'}
             />
             <Button
@@ -426,6 +429,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 label: opt.label,
               })) ?? []),
             ]}
+            placeholder="Select a staff member"
           />
           <Select
             className="!h-11 rounded-2xl"
@@ -441,6 +445,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 label: opt.label,
               })) ?? []),
             ]}
+            placeholder="Select a service"
           />
           <Select
             className="!h-11 rounded-2xl"
@@ -456,6 +461,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 label: opt.label,
               })) ?? []),
             ]}
+            placeholder="Select a product"
           />
           <Select
             className="!h-11 rounded-2xl"
@@ -471,6 +477,7 @@ const OwnerSalonEarnings: React.FC = () => {
                 label: opt.label,
               })) ?? []),
             ]}
+            placeholder="Select a payment method"
           />
           <Select
             className="!h-11 rounded-2xl"
@@ -484,6 +491,7 @@ const OwnerSalonEarnings: React.FC = () => {
               { value: 'SERVICE', label: 'Services Only' },
               { value: 'PRODUCT', label: 'Products Only' },
             ]}
+            placeholder="Select a revenue type"
           />
         </div>
       </div>
