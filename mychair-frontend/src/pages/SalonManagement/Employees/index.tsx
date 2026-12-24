@@ -17,6 +17,7 @@ import {
   EMPLOYEE_ROLE_FILTER_OPTIONS,
   EMPLOYEE_ROLE_LABELS,
   EMPLOYEE_STATUS_FILTER_OPTIONS,
+  SUPER_ADMIN_EMPLOYEE_ROLE_FILTER_OPTIONS,
 } from '../../../constants/employees';
 import { ROUTE_PATHS } from '../../../constants';
 import { useAppSelector } from '../../../redux/hooks';
@@ -137,8 +138,9 @@ const Employees: React.FC = () => {
           Employees
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          Managers and staff only (salon owners are not listed here). Super admin platform
-          accounts are excluded.
+          {isSuperAdmin(user?.role)
+            ? 'Salon owners, managers, and staff. Super admin platform accounts are excluded.'
+            : 'Managers and staff only (salon owners are not listed here). Super admin platform accounts are excluded.'}
           {isSuperAdmin(user?.role) && !employeeTenantId && (
             <> Showing employees across all salons.</>
           )}
@@ -165,7 +167,11 @@ const Employees: React.FC = () => {
             <Select
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
-              options={EMPLOYEE_ROLE_FILTER_OPTIONS}
+              options={
+                isSuperAdmin(user?.role)
+                  ? SUPER_ADMIN_EMPLOYEE_ROLE_FILTER_OPTIONS
+                  : EMPLOYEE_ROLE_FILTER_OPTIONS
+              }
               placeholder="All roles"
             />
           </div>

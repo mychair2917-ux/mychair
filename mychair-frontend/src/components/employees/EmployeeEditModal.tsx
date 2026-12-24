@@ -36,6 +36,11 @@ const roleOptions = [
   { value: 'employee', label: 'Staff' },
 ];
 
+const ownerRoleOptions = [
+  { value: 'salon_owner', label: 'Salon Owner' },
+  ...roleOptions,
+];
+
 const EmployeeEditModal: React.FC<EmployeeEditModalProps> = ({
   open,
   employee,
@@ -120,7 +125,12 @@ const EmployeeEditModal: React.FC<EmployeeEditModalProps> = ({
             <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
           </FormField>
           <FormField label="Role" name="role" required>
-            <Select value={role} onChange={(e) => setRole(e.target.value)} options={roleOptions} />
+            <Select
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              options={employee.role === 'salon_owner' ? ownerRoleOptions : roleOptions}
+              disabled={employee.role === 'salon_owner'}
+            />
           </FormField>
           <FormField label="Branch" name="branch_name">
             <Input value={branchName} onChange={(e) => setBranchName(e.target.value)} />

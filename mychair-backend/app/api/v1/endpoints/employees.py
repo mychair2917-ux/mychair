@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from app.api.dependencies.feature_lock import require_feature_unlocked
 from app.api.dependencies.rbac import require_module
 from app.auth.rbac_config import Module
+from app.core.exceptions import PermissionDeniedException
 from app.models.user import User
 from app.schemas.employee import (
     EmployeeListItem,
@@ -42,6 +43,8 @@ async def list_employees(
             page=page,
             limit=limit,
         )
+    except PermissionDeniedException:
+        raise
     except Exception:
         logger.exception("Failed to fetch employees list; returning empty list")
         items = []

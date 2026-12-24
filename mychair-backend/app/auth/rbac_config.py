@@ -136,10 +136,16 @@ def invite_list_roles_visible(actor_role: str) -> Optional[FrozenSet[str]]:
     return frozenset()
 
 
-def employee_list_roles_visible(actor_role: str) -> FrozenSet[str]:
+def employee_list_roles_visible(
+    actor_role: str, *, include_salon_owner: bool = False
+) -> FrozenSet[str]:
     """Roles shown on the Employees page for this actor."""
     normalized = normalize_role(actor_role)
-    if normalized in (ROLE_SUPER_ADMIN, ROLE_SALON_OWNER, ROLE_SALON_ADMIN):
+    if normalized == ROLE_SUPER_ADMIN:
+        if include_salon_owner:
+            return EMPLOYEE_TABLE_ROLES | {ROLE_SALON_OWNER}
+        return EMPLOYEE_TABLE_ROLES
+    if normalized in (ROLE_SALON_OWNER, ROLE_SALON_ADMIN):
         return EMPLOYEE_TABLE_ROLES
     if normalized == ROLE_SALON_MANAGER:
         # Managers can see only staff employees under them

@@ -5,7 +5,6 @@ from beanie import PydanticObjectId
 
 from app.auth.rbac import can_manage_user
 from app.auth.rbac_config import (
-    EMPLOYEE_TABLE_ROLES,
     ROLE_SUPER_ADMIN,
     ROLE_SALON_MANAGER,
     ROLE_EMPLOYEE,
@@ -104,7 +103,9 @@ class EmployeeService:
         page: int = 1,
         limit: int = 100,
     ) -> List[EmployeeListItem]:
-        visible_roles = employee_list_roles_visible(actor.role)
+        visible_roles = employee_list_roles_visible(
+            actor.role, include_salon_owner=True
+        )
         if not visible_roles:
             raise PermissionDeniedException(
                 detail="Your role is not permitted to view employees"
@@ -113,7 +114,7 @@ class EmployeeService:
         resolved_tenant = self._resolve_tenant_id(actor, tenant_id)
         roles = list(visible_roles)
         if role:
-            role = role.strip()
+            role = normalize_role(role) or role.strip()
             if role not in visible_roles:
                 raise PermissionDeniedException(
                     detail=f"Role '{role}' is not available in employee listings"
@@ -203,14 +204,17 @@ class EmployeeService:
         return list(groups.values())
 
     async def _get_employee_in_scope(self, actor: User, user_id: str) -> User:
-        visible_roles = employee_list_roles_visible(actor.role)
+        visible_roles = employee_list_roles_visible(
+            actor.role, include_salon_owner=True
+        )
         if not visible_roles:
             raise PermissionDeniedException(
                 detail="Your role is not permitted to manage employees"
             )
 
         user = await self.repo.get(user_id)
-        if user.role not in EMPLOYEE_TABLE_ROLES:
+        target_role = normalize_role(user.role) or user.role
+        if target_role not in visible_roles:
             raise PermissionDeniedException(detail="User is not an employee record")
 
         normalized = normalize_role(actor.role)
@@ -230,7 +234,9 @@ class EmployeeService:
         self, actor: User, user_id: str, payload: EmployeeUpdate
     ) -> EmployeeListItem:
         target = await self._get_employee_in_scope(actor, user_id)
-        if not can_manage_user(actor.role, target.role, "update"):
+        actor_role = normalize_role(actor.role) or actor.role
+        target_role = normalize_role(target.role) or target.role
+        if not can_manage_user(actor_role, target_role, "update"):
             raise PermissionDeniedException(
                 detail=f"Cannot update user with role '{target.role}'"
             )
@@ -290,7 +296,9 @@ class EmployeeService:
             raise ImmutableResourceException(detail="Passwords do not match")
 
         target = await self._get_employee_in_scope(actor, user_id)
-        if not can_manage_user(actor.role, target.role, "update"):
+        actor_role = normalize_role(actor.role) or actor.role
+        target_role = normalize_role(target.role) or target.role
+        if not can_manage_user(actor_role, target_role, "update"):
             raise PermissionDeniedException(
                 detail=f"Cannot reset password for role '{target.role}'"
             )
