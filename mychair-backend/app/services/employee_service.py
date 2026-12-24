@@ -3,8 +3,9 @@ import logging
 
 from beanie import PydanticObjectId
 
-from app.auth.rbac import can_manage_user
+from app.auth.rbac import can_create_role, can_manage_user
 from app.auth.rbac_config import (
+    ALL_ROLES,
     ROLE_SUPER_ADMIN,
     ROLE_SALON_MANAGER,
     ROLE_EMPLOYEE,
@@ -261,7 +262,16 @@ class EmployeeService:
         if payload.branch_name is not None:
             update_data["branch_name"] = payload.branch_name
         if payload.role is not None:
-            update_data["role"] = payload.role
+            next_role = normalize_role(payload.role)
+            if not next_role or next_role not in ALL_ROLES:
+                raise PermissionDeniedException(
+                    detail=f"Invalid role '{payload.role}'"
+                )
+            if actor_role != ROLE_SUPER_ADMIN and not can_create_role(actor_role, next_role):
+                raise PermissionDeniedException(
+                    detail=f"Cannot assign role '{payload.role}'"
+                )
+            update_data["role"] = next_role
         if payload.is_active is not None:
             update_data["is_active"] = payload.is_active
             update_data["status"] = "ACTIVE" if payload.is_active else "INACTIVE"

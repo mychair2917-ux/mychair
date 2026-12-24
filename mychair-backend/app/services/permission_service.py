@@ -23,12 +23,49 @@ class PermissionService:
     async def _resolve_tenant_id(self, user: User) -> Optional[str]:
         from app.core import tenant_context
 
-        ctx_tenant = tenant_context.get_tenant_id()
-        if ctx_tenant and ctx_tenant != "system":
-            return ctx_tenant
+        # Only super_admin may switch tenant context via X-Tenant-ID.
+        if normalize_role(user.role) == ROLE_SUPER_ADMIN:
+            ctx_tenant = tenant_context.get_tenant_id()
+            if ctx_tenant and ctx_tenant != "system":
+                return ctx_tenant
+            return None
+
         if user.tenant_id and user.tenant_id != "system":
             return user.tenant_id
         return None
+
+    async def _get_target_user(self, user_id: str) -> User:
+        try:
+            target = await User.get(user_id)
+        except Exception:
+            raise ResourceNotFoundException(detail="User not found")
+        if not target or getattr(target, "is_deleted", False):
+            raise ResourceNotFoundException(detail="User not found")
+        return target
+
+    def _assert_actor_can_manage_target_user(
+        self, actor: User, actor_tenant_id: Optional[str], target: User
+    ) -> Optional[str]:
+        actor_role = normalize_role(actor.role)
+        target_role = normalize_role(target.role)
+
+        if actor_role != ROLE_SUPER_ADMIN:
+            # Salon owners may only view/manage Manager and Staff within their own salon.
+            if not target_role or target_role not in CONFIGURABLE_TEMPLATE_ROLES:
+                raise PermissionDeniedException(
+                    detail="Salon owners can only manage Manager and Staff permissions"
+                )
+            if not actor_tenant_id or target.tenant_id != actor_tenant_id:
+                raise PermissionDeniedException(
+                    detail="You cannot manage permissions for users outside your salon"
+                )
+            return target_role
+
+        if actor_tenant_id and target.tenant_id != actor_tenant_id:
+            raise PermissionDeniedException(
+                detail="You cannot manage permissions for users outside your salon"
+            )
+        return target_role
 
     async def _get_role_template(
         self, tenant_id: str, role: str
@@ -89,8 +126,13 @@ class PermissionService:
                 detail=f"Role '{role}' permissions are not configurable"
             )
 
-        defaults = default_permissions_for_role(normalized)
         tenant_id = await self._resolve_tenant_id(actor)
+        if normalize_role(actor.role) != ROLE_SUPER_ADMIN and not tenant_id:
+            raise PermissionDeniedException(
+                detail="No salon associated with your account"
+            )
+
+        defaults = default_permissions_for_role(normalized)
         stored: Dict[str, bool] = {}
         if tenant_id:
             doc = await self._get_role_template(tenant_id, normalized)
@@ -135,25 +177,25 @@ class PermissionService:
         defaults = default_permissions_for_role(normalized)
         return merge_permission_layers(defaults, filtered)
 
-    async def get_user_permissions(
+    async def get_user_permissions_with_role(
         self, actor: User, user_id: str
-    ) -> Tuple[Dict[str, bool], Dict[str, bool], Dict[str, bool]]:
-        """Return role defaults, user overrides, and effective permissions."""
+    ) -> Tuple[str, Dict[str, bool], Dict[str, bool], Dict[str, bool]]:
+        """Return target role, defaults, user overrides, and effective permissions."""
         self._assert_can_manage(actor)
-        target = await User.get(user_id)
-        if not target or target.is_deleted:
-            raise ResourceNotFoundException(detail="User not found")
-
         tenant_id = await self._resolve_tenant_id(actor)
-        if tenant_id and target.tenant_id != tenant_id:
+        if normalize_role(actor.role) != ROLE_SUPER_ADMIN and not tenant_id:
             raise PermissionDeniedException(
-                detail="You cannot manage permissions for users outside your salon"
+                detail="No salon associated with your account"
             )
 
-        normalized = normalize_role(target.role)
+        target = await self._get_target_user(user_id)
+        normalized = self._assert_actor_can_manage_target_user(
+            actor, tenant_id, target
+        )
+
         if normalized in (ROLE_SUPER_ADMIN, ROLE_SALON_OWNER):
             full = self._full_access_permissions()
-            return full, {}, full
+            return target.role, full, {}, full
 
         defaults = default_permissions_for_role(target.role)
         if tenant_id and normalized:
@@ -168,31 +210,35 @@ class PermissionService:
                 stored = doc.permissions
 
         effective = merge_permission_layers(defaults, stored)
+        return target.role, defaults, stored, effective
+
+    async def get_user_permissions(
+        self, actor: User, user_id: str
+    ) -> Tuple[Dict[str, bool], Dict[str, bool], Dict[str, bool]]:
+        """Return role defaults, user overrides, and effective permissions."""
+        _, defaults, stored, effective = await self.get_user_permissions_with_role(
+            actor, user_id
+        )
         return defaults, stored, effective
 
     async def update_user_permissions(
         self, actor: User, user_id: str, permissions: Dict[str, bool]
     ) -> Dict[str, bool]:
         self._assert_can_manage(actor)
-        target = await User.get(user_id)
-        if not target or target.is_deleted:
-            raise ResourceNotFoundException(detail="User not found")
-
         tenant_id = await self._resolve_tenant_id(actor)
-        if tenant_id and target.tenant_id != tenant_id:
-            raise PermissionDeniedException(
-                detail="You cannot manage permissions for users outside your salon"
-            )
-
-        normalized = normalize_role(target.role)
-        if normalized in (ROLE_SUPER_ADMIN, ROLE_SALON_OWNER):
-            raise PermissionDeniedException(
-                detail="Owner and super admin permissions cannot be overridden"
-            )
-
         if not tenant_id:
             raise PermissionDeniedException(
                 detail="Select a salon to manage user permissions"
+            )
+
+        target = await self._get_target_user(user_id)
+        normalized = self._assert_actor_can_manage_target_user(
+            actor, tenant_id, target
+        )
+
+        if normalized in (ROLE_SUPER_ADMIN, ROLE_SALON_OWNER):
+            raise PermissionDeniedException(
+                detail="Owner and super admin permissions cannot be overridden"
             )
 
         filtered = {

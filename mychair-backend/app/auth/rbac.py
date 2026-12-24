@@ -41,7 +41,10 @@ def can_manage_user(actor_role: str, target_role: str, action: str) -> bool:
     if action == "list":
         return actor_role in ("salon_owner", "salon_admin", "salon_manager")
     if action == "delete":
-        return actor_role in ("salon_owner", "salon_admin")
+        return actor_role in ("salon_owner", "salon_admin") and target_role in (
+            "salon_manager",
+            "employee",
+        )
     if action == "create":
         return can_create_role(actor_role, target_role)
     if action == "update":

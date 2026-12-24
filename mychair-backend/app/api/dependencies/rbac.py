@@ -6,7 +6,7 @@ from fastapi import Depends, Path
 
 from app.api.dependencies.auth import get_current_user
 from app.auth.module_permission_registry import can_access_permission
-from app.auth.rbac_config import Module, normalize_role
+from app.auth.rbac_config import Module, ROLE_SALON_OWNER, ROLE_SUPER_ADMIN, normalize_role
 from app.core.exceptions import PermissionDeniedException, TenantAccessDeniedException
 from app.models.user import User
 from app.services.permission_service import PermissionService
@@ -26,6 +26,8 @@ def _can_access_module(
     module: Module,
     merged_permissions: Dict[str, bool],
 ) -> bool:
+    if module == Module.ROLES_PERMISSIONS:
+        return normalize_role(role) in (ROLE_SUPER_ADMIN, ROLE_SALON_OWNER)
     return can_access_permission(role, module.value, merged_permissions)
 
 

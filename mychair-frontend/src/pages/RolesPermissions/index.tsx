@@ -4,6 +4,7 @@ import { ChevronDown, Search, Shield } from 'lucide-react';
 import { useFeatureLockAccess } from '../../components/featureLock/FeatureLockGuard';
 import PermissionToggle from '../../components/permissions/PermissionToggle';
 import { Button, CommonCard, Input, showToast } from '../../components/common';
+import { normalizeRole } from '../../config/rbac';
 import { ROLES } from '../../constants';
 import { useListEmployeesQuery } from '../../redux/slices/employees/employeesApi';
 import {
@@ -52,14 +53,13 @@ const RolesPermissions: React.FC = () => {
   const [updateUserPerms, { isLoading: savingUser }] = useUpdateUserPermissionsMutation();
   const { refetch: refetchMyPerms } = useGetMyPermissionsQuery();
 
-  const employees = employeesRes?.data ?? [];
-  const manageableUsers = useMemo(
-    () =>
-      employees.filter(
-        (e) => e.role === ROLES.SALON_MANAGER || e.role === ROLES.EMPLOYEE
-      ),
-    [employees]
-  );
+  const manageableUsers = useMemo(() => {
+    const employees = employeesRes?.data ?? [];
+    return employees.filter((e) => {
+      const role = normalizeRole(e.role);
+      return role === ROLES.SALON_MANAGER || role === ROLES.EMPLOYEE;
+    });
+  }, [employeesRes?.data]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
